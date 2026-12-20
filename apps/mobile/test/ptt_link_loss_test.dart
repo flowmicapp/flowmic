@@ -37,6 +37,19 @@ import 'support/temp_teardown.dart';
 const Duration _grace = Duration(milliseconds: 80);
 const Duration _pastGrace = Duration(milliseconds: 250);
 
+/// Waits for [done] in real time, up to [limit]. The grace timer fires on time
+/// even on a loaded machine; what it then starts (the capture stop and the
+/// retention write) is real I/O, and a fixed sleep after the grace measured
+/// how busy the machine was rather than what the session did (r0137 baseline:
+/// red under load, green alone).
+Future<void> _waitFor(bool Function() done,
+    {Duration limit = const Duration(seconds: 10)}) async {
+  final DateTime deadline = DateTime.now().add(limit);
+  while (!done() && DateTime.now().isBefore(deadline)) {
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+  }
+}
+
 void main() {
   late Directory tmp;
   late RetainedAudioStore store;
@@ -159,6 +172,9 @@ void main() {
     await recordSomeAudio();
     transport.pushStatus(SocketStatus.disconnected);
     await Future<void>.delayed(_pastGrace);
+    await _waitFor(() => stopReasons.isNotEmpty);
+    expect(stopReasons, hasLength(1),
+        reason: 'positive control: the first dead edge was reported');
     transport.pushStatus(SocketStatus.error);
     transport.pushStatus(SocketStatus.disconnected);
     await Future<void>.delayed(const Duration(milliseconds: 50));
@@ -196,6 +212,25 @@ void main() {
 
   test('a release DURING the grace window takes the normal stop() path and '
       'the local notice stays silent (the gate, pinned)', () async {
+    // This case races the release against the grace, so it needs a grace the
+    // release's real retention write cannot outrun on a loaded machine: its
+    // own session with a 2 s grace instead of the shared 80 ms one.
+    // A fresh rig: disposing a session disposes its capture too.
+    await session.dispose();
+    await transport.close();
+    transport = FakeSocketTransport();
+    recorder = FakeAudioRecorder();
+    capture = AudioCapture(recorder: recorder, spill: spill);
+    const Duration longGrace = Duration(seconds: 2);
+    session = newTestSession(
+      transport: transport,
+      audio: capture,
+      stateMachine: FlowmicStateMachine(sessionDropGrace: longGrace),
+      heartbeatInterval: const Duration(milliseconds: 40),
+    );
+    session.autoStopped.listen(stopReasons.add);
+    transport.pushStatus(SocketStatus.connected);
+    await Future<void>.delayed(Duration.zero);
     await recordSomeAudio();
     transport.pushStatus(SocketStatus.disconnected);
     // Still inside the grace: the FSM holds RECORDING, so pttUp proceeds —
@@ -203,7 +238,7 @@ void main() {
     // and stop() retains the tail (uplink is down).
     await session.pttUp();
     expect(capture.currentState, RecorderState.stopped);
-    await Future<void>.delayed(_pastGrace); // the grace now expires anyway
+    await Future<void>.delayed(longGrace + _pastGrace); // the grace now expires anyway
     expect(stopReasons, isEmpty,
         reason: 'the capture was already down when the grace fired — the '
             'recorder-state gate must not double-report a recording the user '

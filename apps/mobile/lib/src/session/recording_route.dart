@@ -33,6 +33,13 @@
 // computer, the computer's engine changed after a failure of ANOTHER kind (a
 // link drop, an engine error). No fact on the wire tells the phone which kind
 // of engine the computer uses, so nothing here can tell that change apart.
+// ⚠️ Correction (KL-3, 2026-12-16): `stt:engine-status.provider` is that fact.
+//   ③ ENGINE: the recording carries the engine it was recorded for
+//     ([kConfigSnapshotRouteEngine]); an automatic attempt waits for this
+//     session's engine-status before it feeds a byte
+//     (recovery_leg_engine.dart), and a different engine ⇒ held. Recordings
+//     with no engine key (made before KL-3, or with no engine ever seen on
+//     their route) run as before.
 
 import '../audio/retained_audio_manifest.dart';
 import 'instance_probe.dart' show ServerChannel;
@@ -41,6 +48,17 @@ import 'instance_probe.dart' show ServerChannel;
 /// (recording_account.dart) and the variant keys (recovery_identity.dart).
 const String kConfigSnapshotRouteChannel = 'route_channel';
 const String kConfigSnapshotRoutePc = 'route_pc';
+
+/// KL-3 — the engine's own name (`stt:engine-status.provider`, e.g.
+/// `sherpa-local`, `soniox`). Whether it runs on the computer or as a service
+/// is not on the wire; the name is recorded as the relay sent it.
+const String kConfigSnapshotRouteEngine = 'route_engine';
+
+/// The engine [manifest] was recorded for, or null (see [kConfigSnapshotRouteEngine]).
+String? recordedEngineOf(RecordingManifest manifest) {
+  final Object? e = manifest.configSnapshot[kConfigSnapshotRouteEngine];
+  return e is String && e.isNotEmpty ? e : null;
+}
 
 /// The engine's named refusal to open (server-core `STT_CONFIG_MISSING`; the
 /// phone cannot import the TS registry). Read off `JournalAttempt.failureCode`,
@@ -72,6 +90,17 @@ Map<String, Object?> stampRecordingRoute(
 }
 
 /// Why the automatic route will not feed a recording.
+/// PH-5 — the failure code an automatic attempt records when the relay named
+/// no engine for its session within `RecoveryTimeouts.engineStatus` and sent
+/// no refusal either (recovery_leg_engine.dart). A failure, not a hold: it
+/// counts against the automatic budget and writes the backoff.
+const String kEngineNoAnswerCode = 'engine_no_answer';
+
+/// PH-5 — the most recent attempt on [manifest] ended [kEngineNoAnswerCode].
+bool lastAttemptEngineNoAnswer(RecordingManifest manifest) =>
+    manifest.attempts.isNotEmpty &&
+    manifest.attempts.last.failureCode == kEngineNoAnswerCode;
+
 enum RecordingRouteHold {
   none,
 
@@ -80,6 +109,10 @@ enum RecordingRouteHold {
 
   /// An attempt ended with the engine refusing to open for want of a setup.
   engineSetup,
+
+  /// KL-3 — the route now answers with another engine than the one the
+  /// recording was made for.
+  engineChanged,
 }
 
 /// The one reader. The recovery leg (whether to open an automatic attempt) and
@@ -89,10 +122,14 @@ enum RecordingRouteHold {
 /// A part of the current route that is not known (null) never produces
 /// [RecordingRouteHold.routeChanged] — the card must not claim a change nobody
 /// measured. The leg refuses that case separately ([routeUnknownNow]).
+///
+/// KL-3 — [engineNow]: the engine this route last answered with
+/// (`RouteEngineWatch.providerNow`); null ⇒ not known, no engine hold.
 RecordingRouteHold recordingRouteHoldOf(
   RecordingManifest manifest, {
   required ServerChannel? channel,
   required String? pcMachineUid,
+  String? engineNow,
 }) {
   for (final JournalAttempt a in manifest.attempts) {
     if (a.failureCode == kSttConfigMissingCode) {
@@ -111,6 +148,10 @@ RecordingRouteHold recordingRouteHoldOf(
       pcMachineUid.isNotEmpty &&
       recPc != pcMachineUid) {
     return RecordingRouteHold.routeChanged;
+  }
+  final String? recEngine = recordedEngineOf(manifest);
+  if (recEngine != null && engineNow != null && recEngine != engineNow) {
+    return RecordingRouteHold.engineChanged;
   }
   return RecordingRouteHold.none;
 }

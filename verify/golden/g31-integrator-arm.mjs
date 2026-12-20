@@ -26,7 +26,7 @@ import path from 'node:path';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
-import { DatabaseSync } from 'node:sqlite';
+import { openServerDb } from './server-db.mjs';
 import {
   ROOT, startSaasServer, connect, ack, recordAll, saasJwt, verifyRegisteredEmail,
   mailFileDir, mailFileEnv, PASS, FAIL, settleAfter,
@@ -134,7 +134,7 @@ export const G31 = {
         return FAIL(`saas server failed to start: ${e.message}`);
       }
       const url = `http://127.0.0.1:${saas.port}`;
-      db = new DatabaseSync(dbPath);
+      db = openServerDb(dbPath);
       const post = (p, body, headers = {}) => fetch(`${url}${p}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', ...headers },

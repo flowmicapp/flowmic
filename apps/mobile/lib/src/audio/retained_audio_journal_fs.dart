@@ -20,6 +20,9 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'pcm_frame_level.dart'
+    show frameLevelsOffThread, hasSpeechLikeAudioOffThread, pcmBytesDurationMs;
+
 /// An open append handle on one PCM file.
 abstract class JournalFileHandle {
   /// Append [bytes] at the current end of file.
@@ -145,8 +148,12 @@ class IoJournalFileSystem implements JournalFileSystem {
 
   @override
   Future<void> deleteFile(String path) async {
-    final File f = File(path);
-    if (await f.exists()) await f.delete();
+    try {
+      final File f = File(path);
+      if (await f.exists()) await f.delete();
+    } on PathNotFoundException {
+      // Concurrent delete already unlinked this path; treat as idempotent.
+    }
   }
 
   @override
@@ -161,5 +168,56 @@ class IoJournalFileSystem implements JournalFileSystem {
     }
     out.sort();
     return out;
+  }
+}
+
+/// Bounded 64 s PCM speech-level check. Fails closed (`true`) on any missing,
+/// empty, short, zero-frame, or unreadable range so errors never look silent.
+Future<bool> pcmRangeHasSpeechLikeAudio(
+  JournalFileSystem fs,
+  String pcmPath, {
+  int start = 0,
+  int? end,
+  int chunkBytes = 64 * 16000 * 2,
+}) async {
+  try {
+    final int resolvedEnd;
+    if (end != null) {
+      resolvedEnd = end;
+    } else {
+      if (!await fs.exists(pcmPath)) return true;
+      resolvedEnd = await fs.lengthOf(pcmPath);
+    }
+    if (resolvedEnd <= start || start < 0) return true;
+    final List<double> levels = <double>[];
+    int off = start;
+    while (off < resolvedEnd) {
+      final int hi =
+          off + chunkBytes < resolvedEnd ? off + chunkBytes : resolvedEnd;
+      final Uint8List slice = await fs.readRange(pcmPath, off, hi);
+      final int expectedBytes = hi - off;
+      if (slice.isEmpty || slice.length < expectedBytes) return true;
+      levels.addAll(await frameLevelsOffThread(slice));
+      off += slice.length;
+    }
+    if (levels.isEmpty) return true;
+    return await hasSpeechLikeAudioOffThread(
+      Float32List.fromList(levels),
+      durationMs: pcmBytesDurationMs(resolvedEnd - start),
+    );
+  } on Object catch (_) {
+    return true;
+  }
+}
+
+/// Deletes [path] if present, treating [PathNotFoundException] as idempotent.
+Future<void> deleteJournalFileIfPresent(
+  JournalFileSystem fs,
+  String path,
+) async {
+  try {
+    if (await fs.exists(path)) await fs.deleteFile(path);
+  } on PathNotFoundException {
+    // Another deleter removed [path] between exists() and deleteFile().
   }
 }

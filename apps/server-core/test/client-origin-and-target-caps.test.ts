@@ -73,7 +73,7 @@ beforeEach(() => {
 afterEach(() => db.close());
 
 function wirePc(socket: FakeSocket): FakeSocket {
-  registerPcHandlers(socket as unknown as Socket, {
+  registerPcHandlers(socket as unknown as Socket, { sessions: { closeRotated: () => ({ evicted: 0, pairings: [], pcs: [] }) }, pcAbsence: { note: () => {}, clear: () => {} },
     writerOnly: NODE_CAN_WRITE,
     io: {} as Server,
     registry,
@@ -89,7 +89,7 @@ function wirePc(socket: FakeSocket): FakeSocket {
 }
 
 function wireMobile(socket: FakeSocket): FakeSocket {
-  registerMobileHandlers(socket as unknown as Socket, {
+  registerMobileHandlers(socket as unknown as Socket, { sessions: { closeRotated: () => ({ evicted: 0, pairings: [], pcs: [] }) },
     writerOnly: NODE_CAN_WRITE,
     io: {} as Server,
     registry,

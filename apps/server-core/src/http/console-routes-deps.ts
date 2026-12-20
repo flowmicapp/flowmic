@@ -43,9 +43,14 @@ import type { RoomLookup } from './console-device-routes';
 import type { OpsAuditSink } from './ops-audit-trail';
 import type { EmailVerifiedReader } from '../auth/email-verification';
 import type { PasswordResetMailer } from '../mail';
+import type { SessionCloser } from '../socket/session-close';
 
 export interface ConsoleRoutesDeps {
   auth: AuthService;
+  /** NR-233 — POST /api/account/delete closes the live sessions the deletion
+   *  just invalidated (socket/session-close.ts). Required: absent would leave
+   *  them up until they reconnect. */
+  sessions: Pick<SessionCloser, 'closeDead'>;
   billing: BillingService;
   /** D1 §6.2 — the `billing_events` ledger behind GET /api/cloud/billing/events.
    *
@@ -123,6 +128,8 @@ export interface ConsoleRoutesDeps {
    *  register/login limiter (5 / 10-min), a SEPARATE bucket so a legitimate
    *  reset never starves the login budget (and vice-versa). */
   passwordLimiter: RegisterRateLimiter;
+  /** RL-3 — per-account brake on `POST /api/cloud/stt-routings/test` (http/byok-routes.ts). */
+  byokTestLimiter: RegisterRateLimiter;
   /**
    * 🔴 MAIL-1 — the channel that carries a reset token to the human.
    *

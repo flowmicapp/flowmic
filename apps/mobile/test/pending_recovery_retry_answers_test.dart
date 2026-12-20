@@ -35,12 +35,14 @@
 
 import 'dart:async';
 
+import 'package:flowmic/src/session/backfill_runner.dart';
 import 'package:flowmic/src/session/pending_recovery.dart';
 import 'package:flowmic/src/settings/app_settings.dart' show AppLocale;
 import 'package:flowmic/src/settings/app_strings.dart';
 import 'package:flowmic/src/ui/pending_recovery_entry.dart';
 import 'package:flowmic/src/ui/pending_recovery_page.dart';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -62,12 +64,19 @@ class _Source implements PendingRecoverySource {
   Completer<void>? gate;
 
   final List<String> retried = <String>[];
+  int listCalls = 0;
 
   @override
   PendingRetryBlocker? get retryBlocker => blocker;
 
   @override
-  Future<List<PendingRecoveryItem>> list() async => items;
+  int? get nextListChangeAtMs => null; // KL-4: a fixed list never changes by clock
+
+  @override
+  Future<List<PendingRecoveryItem>> list() async {
+    listCalls += 1;
+    return items;
+  }
 
   @override
   Future<PendingRetryOutcome> retryNow(PendingRecoveryItem item) async {
@@ -103,13 +112,18 @@ PendingRecoveryItem _item(
 Future<void> _mount(
   WidgetTester tester,
   PendingRecoverySource source,
-  AppStrings strings,
-) async {
+  AppStrings strings, {
+  ValueListenable<BackfillProgress>? backfill,
+}) async {
   tester.view.physicalSize = const Size(1080, 2400);
   tester.view.devicePixelRatio = 3.0;
   addTearDown(tester.view.reset);
   await tester.pumpWidget(MaterialApp(
-    home: PendingRecoveryPage(source: source, strings: strings),
+    home: PendingRecoveryPage(
+      source: source,
+      strings: strings,
+      backfill: backfill,
+    ),
   ));
   await tester.pumpAndSettle();
 }
@@ -368,6 +382,20 @@ void main() {
       expect(find.text(en.pendingRecoveryEntryWaiting(1)), findsNothing);
     });
 
+    testWidgets('emptyResult alone renders kept rather than waiting',
+        (WidgetTester tester) async {
+      final _Source src = _Source(<PendingRecoveryItem>[
+        _item(PendingRecoveryState.emptyResult, id: 'run-1-r1757000000002'),
+      ]);
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(body: PendingRecoveryEntry(source: src, strings: en)),
+      ));
+      await tester.pumpAndSettle();
+
+      expect(find.text(en.pendingRecoveryEntryKept(1)), findsOneWidget);
+      expect(find.text(en.pendingRecoveryEntryWaiting(1)), findsNothing);
+    });
+
     testWidgets('the door is still absent with nothing behind it',
         (WidgetTester tester) async {
       await tester.pumpWidget(MaterialApp(
@@ -380,6 +408,96 @@ void main() {
       ));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('pendingRecovery.entry')), findsNothing);
+    });
+  });
+
+  group('PH-1: open page follows automatic retry progress', () {
+    testWidgets(
+        '🔴 settled item vanishes from the open page on progress change without a tap',
+        (WidgetTester tester) async {
+      final ValueNotifier<BackfillProgress> progress =
+          ValueNotifier<BackfillProgress>(
+              const BackfillProgress(pendingMs: 6000, running: true));
+      addTearDown(progress.dispose);
+      const String id = 'run-1757000000000000-r1757000000000';
+      final _Source src = _Source(<PendingRecoveryItem>[
+        _item(PendingRecoveryState.waitingAuto, id: id),
+      ]);
+      await _mount(tester, src, en, backfill: progress);
+
+      expect(
+          find.byKey(const ValueKey<String>('pendingRecovery.card.$id')),
+          findsOneWidget);
+      expect(find.byKey(const Key('pendingRecovery.empty')), findsNothing);
+
+      src.items = const <PendingRecoveryItem>[];
+      progress.value = BackfillProgress.idle;
+      await tester.pump();
+      await tester.pump();
+
+      expect(
+          find.byKey(const ValueKey<String>('pendingRecovery.card.$id')),
+          findsNothing);
+      expect(find.byKey(const Key('pendingRecovery.empty')), findsOneWidget);
+    });
+
+    testWidgets(
+        '🔴 progress change while a manual retry is in flight does not interrupt it and reloads on finish',
+        (WidgetTester tester) async {
+      final ValueNotifier<BackfillProgress> progress =
+          ValueNotifier<BackfillProgress>(
+              const BackfillProgress(pendingMs: 12000, running: true));
+      addTearDown(progress.dispose);
+      final Completer<void> gate = Completer<void>();
+      const String retryId = 'run-1757000000000001-r1757000000001';
+      const String autoId = 'run-1757000000000002-r1757000000002';
+      final PendingRecoveryItem retryItem =
+          _item(PendingRecoveryState.emptyResult, id: retryId);
+      final PendingRecoveryItem autoItem =
+          _item(PendingRecoveryState.waitingAuto, id: autoId);
+      final _Source src =
+          _Source(<PendingRecoveryItem>[retryItem, autoItem])..gate = gate;
+      await _mount(tester, src, en, backfill: progress);
+
+      final int callsBeforeTap = src.listCalls;
+      await tester.tap(find.descendant(
+        of: find.byKey(const ValueKey<String>('pendingRecovery.card.$retryId')),
+        matching: find.text(en.pendingRecoveryRetryNow),
+      ));
+      await tester.pump();
+
+      expect(
+          find.byKey(const ValueKey<String>('pendingRecovery.retrying.$retryId')),
+          findsOneWidget);
+      expect(
+          find.byKey(const ValueKey<String>('pendingRecovery.card.$autoId')),
+          findsOneWidget);
+
+      src.items = <PendingRecoveryItem>[retryItem];
+      progress.value = BackfillProgress.idle;
+      await tester.pump();
+      await tester.pump();
+
+      expect(
+          find.byKey(const ValueKey<String>('pendingRecovery.retrying.$retryId')),
+          findsOneWidget);
+      expect(
+          find.byKey(const ValueKey<String>('pendingRecovery.card.$autoId')),
+          findsOneWidget);
+      expect(src.listCalls, callsBeforeTap);
+
+      gate.complete();
+      await tester.pumpAndSettle();
+
+      expect(
+          find.byKey(const ValueKey<String>('pendingRecovery.card.$autoId')),
+          findsNothing);
+      expect(
+          find.byKey(const ValueKey<String>('pendingRecovery.card.$retryId')),
+          findsOneWidget);
+      expect(find.text(en.pendingRecoveryRetrying), findsNothing);
+      expect(find.text(en.pendingRecoveryRetryStillEmpty), findsOneWidget);
+      expect(src.listCalls, callsBeforeTap + 2);
     });
   });
 }

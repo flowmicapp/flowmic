@@ -1,0 +1,9 @@
+/* iOS permission usage descriptions — Deutsch. Same four facts as en.lproj; see Info.plist for the English defaults. */
+
+"NSMicrophoneUsageDescription" = "FlowMic nutzt das Mikrofon, um Gesprochenes in Text umzuwandeln. Der Text wird auf deinem Computer eingegeben oder als Notiz auf deinem Telefon gespeichert.";
+
+"NSCameraUsageDescription" = "FlowMic nutzt die Kamera, um den QR-Code zum Koppeln auf deinem Computer und den QR-Code zum Anmelden auf der FlowMic-Website zu scannen.";
+
+"NSPhotoLibraryUsageDescription" = "FlowMic liest nur die Fotos, die du auswählst, um sie an deinen Computer zu senden oder auf deinem Telefon zu speichern.";
+
+"NSLocalNetworkUsageDescription" = "FlowMic verbindet sich über das lokale Netzwerk direkt mit deinem Computer, damit Gesprochenes ohne Umweg über das Internet dort ankommt.";

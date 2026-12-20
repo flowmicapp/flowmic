@@ -74,17 +74,18 @@
 // there is no default LRPC timeout without an `IMessageFilter`.
 //
 // ⇒ WHAT IS ACTUALLY TRUE, cost stated rather than wished away:
-//   · injections are serialised by `lock_inject_gate()`, so a wedged target leaks
-//     about ONE THREAD PER UTTERANCE for as long as it stays wedged. Uncapped and
-//     uncounted — the forensic line is written AFTER `recv_timeout` returns, so a
-//     leaked thread leaves no trace whatsoever;
-//   · each leaked thread holds an abandoned STA and a marshalled proxy;
-//   · even the HAPPY path abandons one STA per injection.
-// ⇒ An accepted cost of the only bounding mechanism available, not a free lunch. It
-// is bounded in the sense that matters (the user's text is never delayed past the
-// budget) and unbounded in one that mostly does not (threads, against an app that is
-// itself already hung). If this trade is revisited, the honest alternatives are an
-// `IMessageFilter` or one long-lived probe thread — NOT a re-wording of this note.
+//   · injections are serialised by `lock_inject_gate()`, and abandoned COM probe
+//     workers are capped at 2 per foreground window and 8 in total (`WorkerSlots`),
+//     separately for MSAA and UIA, so one wedged app does not stop healthy windows;
+//   · a wedged worker holds an abandoned STA and a marshalled proxy until it
+//     unblocks, then its slot guard releases and [`CoUninitGuard`] uninitialises
+//     COM after all local COM objects drop;
+//   · even the happy path enters and exits one STA per probe via `CoUninitGuard`.
+// ⇒ An accepted cost of the only bounding mechanism available, not a free lunch:
+// user text is never delayed past the budget, and abandoned worker threads are
+// capped at 2 per foreground window / 8 total (`WorkerSlots`). If 4-8 distinct
+// windows hang simultaneously, subsequent probes return unknown until one exits.
+// Any stronger fix requires an `IMessageFilter` or dedicated probe architecture.
 //
 // ⚠️ `catch_unwind` catches RUST PANICS ONLY. An access violation inside a
 // third-party a11y provider is an SEH exception and takes the process down. The list
@@ -134,6 +135,10 @@ pub struct MsaaReading {
     /// 「the guard did not run」 and 「the guard ran and passed」 are indistinguishable
     /// in the forensic line.
     pub name_equals_window_title: bool,
+    /// Foreground window handle at the start of the MSAA walk (`0` = none/not read).
+    pub fg_hwnd: u64,
+    /// Foreground window handle at the end of the MSAA walk (`0` = none/not read).
+    pub fg_after_hwnd: u64,
     /// Wall time of the whole walk.
     pub elapsed_ms: u32,
     /// Why it did not answer, for the log. `""` when it did.
@@ -152,6 +157,8 @@ impl Default for MsaaReading {
             role: 0,
             state: 0,
             name_equals_window_title: false,
+            fg_hwnd: 0,
+            fg_after_hwnd: 0,
             elapsed_ms: 0,
             note: "not attempted",
         }
@@ -159,11 +166,19 @@ impl Default for MsaaReading {
 }
 
 impl MsaaReading {
+    /// True iff this reading belongs to one non-zero foreground window that
+    /// stayed in front before and after the walk.
+    pub fn same_foreground_window(&self) -> bool {
+        self.fg_hwnd != 0 && self.fg_hwnd == self.fg_after_hwnd
+    }
+
     /// One copy-pasteable line, raw numbers included.
     pub fn one_line(&self) -> String {
         format!(
-            "msaa answered={} d={} role=0x{:x} state=0x{:x} shellName={} ms={} {}",
+            "msaa answered={} fg=0x{:x}->0x{:x} d={} role=0x{:x} state=0x{:x} shellName={} ms={} {}",
             self.answered,
+            self.fg_hwnd,
+            self.fg_after_hwnd,
             self.depth,
             self.role,
             self.state,
@@ -195,7 +210,7 @@ pub enum MsaaVerdict {
 /// `docs/decisions/2026-07-30-uia-window-shell-is-not-a-verdict.md`.
 /// ⇒ what we got is the window shell, and the window shell is not a verdict.
 pub fn judge(r: &MsaaReading) -> MsaaVerdict {
-    if !r.answered {
+    if !r.answered || !r.same_foreground_window() {
         return MsaaVerdict::Inconclusive;
     }
     // Shell test 1: `accFocus` never descended, so we are still holding the object
@@ -255,33 +270,52 @@ pub fn upgrade(base: Option<FocusInputState>, msaa: MsaaVerdict) -> Option<Focus
 /// live desktop before anyone quotes it as a cost.
 pub const MSAA_BUDGET_MS: u64 = 120;
 
+#[cfg(any(test, windows))]
+#[path = "msaa_worker_pool.rs"]
+mod worker_pool;
+
+#[cfg(any(test, windows))]
+pub(crate) use worker_pool::*;
+
+#[cfg(any(test, windows))]
+pub(crate) fn msaa_slots() -> &'static std::sync::Arc<WorkerSlots> {
+    static SLOTS: std::sync::OnceLock<std::sync::Arc<WorkerSlots>> = std::sync::OnceLock::new();
+    SLOTS.get_or_init(|| std::sync::Arc::new(WorkerSlots::default()))
+}
+
 /// Read the focus through MSAA, giving up after [`MSAA_BUDGET_MS`].
 ///
 /// The work runs on a thread we are willing to ABANDON. That is the only way to
 /// bound a blocking cross-process COM call: there is no timeout parameter anywhere
 /// in oleacc, and the alternative — letting it run to completion — puts an
 /// unbounded wait between 「the user finishes speaking」 and 「the text lands on screen」.
+/// Up to two unfinished workers per foreground window and eight in total may be
+/// outstanding before new requests return unknown without spawning.
 #[cfg(windows)]
 pub fn read_focus_bounded() -> MsaaReading {
-    use std::sync::mpsc;
-    let (tx, rx) = mpsc::channel();
-    // The thread may outlive this function. It only sends on a channel whose
-    // receiver may be gone, which `send` reports as an error we ignore.
-    std::thread::spawn(move || {
-        let r = std::panic::catch_unwind(read_focus).unwrap_or(MsaaReading {
-            note: "panicked",
-            ..Default::default()
-        });
-        let _ = tx.send(r);
-    });
-    match rx.recv_timeout(std::time::Duration::from_millis(MSAA_BUDGET_MS)) {
-        Ok(r) => r,
-        Err(_) => MsaaReading {
-            note: "budget exceeded — the foreground app did not answer in time",
-            elapsed_ms: MSAA_BUDGET_MS as u32,
-            ..Default::default()
+    // SAFETY: read-only lookup of the foreground handle to key the worker slot.
+    let fg = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow().0 as u64 };
+    run_bounded_worker(
+        msaa_slots(),
+        fg,
+        std::time::Duration::from_millis(MSAA_BUDGET_MS),
+        move || read_focus(fg),
+        WorkerOutcomes {
+            on_refused: |reason: WorkerBusyReason| MsaaReading {
+                note: reason.as_note(),
+                ..Default::default()
+            },
+            on_timeout: || MsaaReading {
+                note: "budget exceeded — the foreground app did not answer in time",
+                elapsed_ms: MSAA_BUDGET_MS as u32,
+                ..Default::default()
+            },
+            on_panic: || MsaaReading {
+                note: "panicked",
+                ..Default::default()
+            },
         },
-    }
+    )
 }
 
 /// Non-Windows builds have no oleacc. Never answers, so [`judge`] is always
@@ -294,16 +328,31 @@ pub fn read_focus_bounded() -> MsaaReading {
     }
 }
 
+/// Calls `CoUninitialize` on drop when `CoInitializeEx` succeeded on this worker
+/// thread; construct BEFORE creating COM objects so it drops AFTER they release.
+#[cfg(windows)]
+pub(crate) struct CoUninitGuard(pub(crate) bool);
+
+#[cfg(windows)]
+impl Drop for CoUninitGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            // SAFETY: paired with a successful `CoInitializeEx` on this worker
+            // thread, dropped after all local COM objects have been released.
+            unsafe { windows::Win32::System::Com::CoUninitialize() };
+        }
+    }
+}
+
 /// The actual COM walk. Windows only.
 ///
-/// ⚠️ COM is initialised PER THREAD and never uninitialised, the same trade
-/// `inject/image.rs` already makes for WIC: `S_FALSE` (already initialised) and
-/// `RPC_E_CHANGED_MODE` (this thread is an MTA) are both fine, so the HRESULT is
-/// deliberately ignored. This runs on a thread we spawned, so it cannot leave an
-/// apartment behind on a pooled Tauri thread.
+/// Initialises COM (`COINIT_APARTMENTTHREADED`) on this worker thread and
+/// pairs every `S_OK`/`S_FALSE` result with `CoUninitialize` via
+/// [`CoUninitGuard`] after all local COM objects drop (including panics).
 #[cfg(windows)]
-fn read_focus() -> MsaaReading {
+pub(crate) fn read_focus(fg_hwnd: u64) -> MsaaReading {
     use windows::core::{Interface, VARIANT};
+    use windows::Win32::Foundation::HWND;
     use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
     use windows::Win32::UI::Accessibility::{AccessibleObjectFromWindow, IAccessible};
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowTextW, OBJID_CLIENT};
@@ -311,82 +360,85 @@ fn read_focus() -> MsaaReading {
     let started = std::time::Instant::now();
     let mut out = MsaaReading::default();
 
-    // SAFETY: every call below is a read. The COM pointers are owned by windows-rs
-    // wrappers that Release on drop; no handle or pointer outlives this function.
+    // SAFETY: every call below is a read. COM is uninitialised via `_com` after
+    // all COM pointers and VARIANTs in the inner scope have dropped.
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-
-        let fg = GetForegroundWindow();
-        if fg.0.is_null() {
-            out.note = "no foreground window";
-            return out;
-        }
-
-        // The window's own title, for the second shell test.
-        let mut buf = [0u16; 256];
-        let n = GetWindowTextW(fg, &mut buf);
-        let title = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
-
-        let mut raw: *mut core::ffi::c_void = std::ptr::null_mut();
-        if AccessibleObjectFromWindow(fg, OBJID_CLIENT.0 as u32, &IAccessible::IID, &mut raw).is_err()
-            || raw.is_null()
+        let _com = CoUninitGuard(CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok());
         {
-            out.note = "AccessibleObjectFromWindow failed";
-            out.elapsed_ms = started.elapsed().as_millis() as u32;
-            return out;
-        }
-        let mut acc = IAccessible::from_raw(raw);
-
-        // Walk `accFocus` down to the element that actually holds focus. Bounded so
-        // a cyclic or adversarial tree cannot spin here.
-        let mut child = VARIANT::from(0i32); // CHILDID_SELF
-        let mut depth = 0u32;
-        // Bounded so a cyclic or adversarial tree cannot spin here — this runs on
-        // the utterance path.
-        for _ in 0..12 {
-            let Ok(f) = acc.accFocus() else { break };
-            match variant_vt(&f) {
-                VT_I4_RAW => {
-                    // A SIMPLE child: the focus is an element with no IAccessible
-                    // of its own, addressed by id against its parent.
-                    let Ok(id) = i32::try_from(&f) else { break };
-                    if id == 0 {
-                        break; // CHILDID_SELF ⇒ this object IS the focus
-                    }
-                    child = VARIANT::from(id);
-                    depth += 1;
-                    break;
-                }
-                VT_DISPATCH_RAW => {
-                    let Some(unk) = variant_dispatch(&f) else { break };
-                    let Ok(next) = unk.cast::<IAccessible>() else { break };
-                    acc = next;
-                    child = VARIANT::from(0i32);
-                    depth += 1;
-                }
-                // VT_EMPTY (nothing focused) and anything unexpected: stop where we
-                // are. `depth` then reports how far we actually got, and depth 0 is
-                // the shell test.
-                _ => break,
+            if fg_hwnd == 0 {
+                out.note = "no foreground window";
+                out.elapsed_ms = started.elapsed().as_millis() as u32;
+                return out;
             }
-        }
+            out.fg_hwnd = fg_hwnd;
+            let fg_now = GetForegroundWindow().0 as u64;
+            if fg_now != fg_hwnd {
+                out.fg_after_hwnd = fg_now;
+                out.elapsed_ms = started.elapsed().as_millis() as u32;
+                out.note = "foreground changed before walk";
+                return out;
+            }
+            let fg = HWND(fg_hwnd as *mut core::ffi::c_void);
 
-        out.answered = true;
-        out.depth = depth;
-        // ⚠️ `i32::try_from(&VARIANT)` is `VariantToInt32`, which COERCES rather than
-        // type-checks. That is stated rather than hidden: a provider answering a
-        // non-numeric type fails and lands on `-1`, and a numeric-but-odd type would
-        // be rounded into a role number that `judge` will not match (it requires an
-        // exact 0x2A). Either way the failure direction is Inconclusive.
-        out.role = acc.get_accRole(&child).ok().and_then(|v| i32::try_from(&v).ok()).unwrap_or(-1);
-        out.state = acc.get_accState(&child).ok().and_then(|v| i32::try_from(&v).ok()).unwrap_or(-1);
-        let name = acc
-            .get_accName(&child)
-            .map(|b| b.to_string())
-            .unwrap_or_default();
-        out.name_equals_window_title = !title.is_empty() && name == title;
-        out.elapsed_ms = started.elapsed().as_millis() as u32;
-        out.note = "";
+            // The window's own title, for the second shell test.
+            let mut buf = [0u16; 256];
+            let n = GetWindowTextW(fg, &mut buf);
+            let title = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
+
+            let mut raw: *mut core::ffi::c_void = std::ptr::null_mut();
+            if AccessibleObjectFromWindow(fg, OBJID_CLIENT.0 as u32, &IAccessible::IID, &mut raw).is_err()
+                || raw.is_null()
+            {
+                out.note = "AccessibleObjectFromWindow failed";
+                out.elapsed_ms = started.elapsed().as_millis() as u32;
+                return out;
+            }
+            let mut acc = IAccessible::from_raw(raw);
+
+            // Walk `accFocus` down to the element that actually holds focus. Bounded so
+            // a cyclic or adversarial tree cannot spin here.
+            let mut child = VARIANT::from(0i32); // CHILDID_SELF
+            let mut depth = 0u32;
+            for _ in 0..12 {
+                let Ok(f) = acc.accFocus() else { break };
+                match variant_vt(&f) {
+                    VT_I4_RAW => {
+                        // A SIMPLE child: addressed by id against its parent.
+                        let Ok(id) = i32::try_from(&f) else { break };
+                        if id == 0 {
+                            break; // CHILDID_SELF ⇒ this object IS the focus
+                        }
+                        child = VARIANT::from(id);
+                        depth += 1;
+                        break;
+                    }
+                    VT_DISPATCH_RAW => {
+                        let Some(unk) = variant_dispatch(&f) else { break };
+                        let Ok(next) = unk.cast::<IAccessible>() else { break };
+                        acc = next;
+                        child = VARIANT::from(0i32);
+                        depth += 1;
+                    }
+                    // VT_EMPTY (nothing focused) and anything unexpected: stop here.
+                    _ => break,
+                }
+            }
+
+            out.answered = true;
+            out.depth = depth;
+            // ⚠️ `i32::try_from(&VARIANT)` is `VariantToInt32`, which COERCES rather than
+            // type-checks; non-numeric answers fail to `-1` (Inconclusive).
+            out.role = acc.get_accRole(&child).ok().and_then(|v| i32::try_from(&v).ok()).unwrap_or(-1);
+            out.state = acc.get_accState(&child).ok().and_then(|v| i32::try_from(&v).ok()).unwrap_or(-1);
+            let name = acc
+                .get_accName(&child)
+                .map(|b| b.to_string())
+                .unwrap_or_default();
+            out.name_equals_window_title = !title.is_empty() && name == title;
+            out.fg_after_hwnd = GetForegroundWindow().0 as u64;
+            out.elapsed_ms = started.elapsed().as_millis() as u32;
+            out.note = "";
+        }
     }
     out
 }
@@ -502,10 +554,12 @@ pub fn probe_enabled(raw: Option<&str>) -> bool {
     !matches!(raw, Some("0") | Some("false"))
 }
 
-/// Production: gate, read, judge, and leave the raw numbers in forensic.
+/// Production: gate, read, judge, and leave the raw numbers in forensic. The
+/// reading itself is handed on too: Stage 1c reads its PROTECTED bit
+/// (`field_check::msaa_protected`) instead of paying for a second walk.
 #[cfg(not(test))]
-pub fn msaa_verdict() -> MsaaVerdict {
-    verdict_with(
+pub fn msaa_verdict_and_reading() -> (MsaaVerdict, Option<MsaaReading>) {
+    reading_and_verdict_with(
         probe_enabled(std::env::var("FLOWMIC_MSAA_FOCUS_PROBE").ok().as_deref()),
         read_focus_bounded,
     )
@@ -516,7 +570,16 @@ pub fn msaa_verdict() -> MsaaVerdict {
 /// is written; it cannot prove the call is reached — and 「the probe never ran」 vs 「the
 /// probe ran and reached no conclusion」 must stay distinguishable in forensic, or this becomes another silent
 /// no-op nobody can tell from a working probe.
+#[cfg(test)]
 pub(crate) fn verdict_with(enabled: bool, read: impl FnOnce() -> MsaaReading) -> MsaaVerdict {
+    reading_and_verdict_with(enabled, read).0
+}
+
+/// [`verdict_with`] plus the reading it judged (`None` when the gate was closed).
+pub(crate) fn reading_and_verdict_with(
+    enabled: bool,
+    read: impl FnOnce() -> MsaaReading,
+) -> (MsaaVerdict, Option<MsaaReading>) {
     if !enabled {
         crate::forensic::record(
             "inject",
@@ -526,7 +589,7 @@ pub(crate) fn verdict_with(enabled: bool, read: impl FnOnce() -> MsaaReading) ->
             // and a stale reason in forensic is worse than none.
             "stage1b-msaa SKIPPED (probe disabled by operator env) => Inconclusive",
         );
-        return MsaaVerdict::Inconclusive;
+        return (MsaaVerdict::Inconclusive, None);
     }
     let r = read();
     let v = judge(&r);
@@ -534,13 +597,20 @@ pub(crate) fn verdict_with(enabled: bool, read: impl FnOnce() -> MsaaReading) ->
         "inject",
         &format!("stage1b-msaa {} => {:?}", r.one_line(), v),
     );
-    v
+    (v, Some(r))
 }
 
 /// Tests see the same fold, over a verdict the test owns.
 #[cfg(test)]
 pub fn msaa_verdict() -> MsaaVerdict {
     TEST_VERDICT.with(|c| c.get())
+}
+
+/// Tests: the verdict the test owns and no reading (Stage 1c reads its own
+/// seam, `field_check::with_test_facts`).
+#[cfg(test)]
+pub fn msaa_verdict_and_reading() -> (MsaaVerdict, Option<MsaaReading>) {
+    (msaa_verdict(), None)
 }
 
 /// Set this THREAD's MSAA verdict. The guard restores the inert default on drop, so

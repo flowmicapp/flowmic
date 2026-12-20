@@ -120,8 +120,8 @@
 //                 sent.
 //
 // 🔴 THE REASON HAS TWO SOURCES, AND THEY ARE NOT THE SAME KIND OF FACT (C9,
-// 2026-08-17). One is RECORDED — `room/pc-absence.ts` is a table a watchdog and
-// a refusal gate write into. The other is DERIVED here, at read time, from rows
+// 2026-08-17). One is RECORDED — `pc_devices.absent_reason`, which a watchdog and
+// a refusal gate write through `room/pc-absence.ts`. The other is DERIVED here, at read time, from rows
 // that were never about this pairing: `machine_reassigned` asks whether the
 // physical machine behind this row is in a room right now under a DIFFERENT
 // account. Keeping them separate is deliberate; the derived one has no write
@@ -138,7 +138,7 @@ import { log } from '../log';
 import type { Registry } from '../room/registry';
 import type { RoomStore } from '../room/store';
 import type { PcRepo } from '../db/repos/pc.repo';
-import { pcAbsenceReasons } from '../room/pc-absence';
+import { absentReasonOf } from '../room/pc-absence';
 import { pcPresence } from '../room/pc-presence';
 import type { PcAbsentReason } from '../room/pc-absence';
 import {
@@ -380,11 +380,8 @@ export function tryHandlePresenceRoutes(
   // here", and for a PC that IS here that question has no answer to give. This
   // also means the online response keeps exactly the three keys it always had.
   //
-  // Read straight off the module table rather than through a dep: this route is
-  // constructed by http/router.ts, which has no absence table to hand it, so an
-  // injectable seam here could only ever be passed by a test — and a dependency
-  // production cannot supply is the shape this repo keeps finding as a façade.
-  // The socket handlers write to this same one instance (room/pc-absence.ts).
+  // NR-212 — read off the row `findPairingByToken` just returned (the socket
+  // handlers write it through room/pc-absence.ts `PcAbsenceRecorder`).
   //
   // 🔴 C9 — REASSIGNMENT OUTRANKS A RECORDED REASON, and the order is a product
   // decision rather than a preference. Both can be true at once: the account
@@ -400,7 +397,7 @@ export function tryHandlePresenceRoutes(
     ? null
     : isMachineServingAnotherAccount({ pcs: deps.pcs, store: deps.store }, pc)
       ? MACHINE_REASSIGNED_REASON
-      : pcAbsenceReasons.reasonFor(pc);
+      : absentReasonOf(pc);
   if (!online) {
     // ONLY the absent answer gets a line. The online path carries no information
     // — it is the expected state, it is the overwhelming majority of the traffic,

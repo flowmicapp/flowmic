@@ -35,9 +35,12 @@
 // (the relay's flush), never by a process: after a restart there is no wire
 // session it could belong to. [kLedgerCapacity] is far above one sweep's worth.
 
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import 'article_replay.dart';
+import 'discard_fence.dart';
 
 /// Where a frame of a known attempt goes now. See [RecoveryAttemptLedger.routeOf].
 enum AttemptRoute {
@@ -118,6 +121,8 @@ class RecoveryAttemptLedger {
   void openedLive() {
     _wireAttemptId = null;
     _wireIsLive = true;
+    _recoveryStartSent = false;
+    _discardFence.onOpenedLive();
     _publishRecovery();
   }
 
@@ -143,7 +148,10 @@ class RecoveryAttemptLedger {
   bool _liveHold = false;
   bool _heldSweep = false;
   bool _wireYielded = false;
-  bool _discardUntilAck = false;
+  bool _recoveryStartSent = false;
+  final DiscardFence _discardFence = DiscardFence();
+  final Set<String> _discardedAttemptIds = <String>{};
+  static const Duration kDiscardFenceTimeout = Duration(seconds: 10);
 
   /// Card RC5 — how many account changes this phone has begun. An attempt
   /// reads it when it starts preparing (`RecoveryJournalLeg._attempt`) and
@@ -169,7 +177,10 @@ class RecoveryAttemptLedger {
   /// A live press has begun and its terminal final has not landed yet.
   bool get liveHold => _liveHold;
   void liveStarted() => _liveHold = true;
-  void liveSettled() => _liveHold = false;
+  void liveSettled() {
+    _liveHold = false;
+    _discardFence.onLiveSettled();
+  }
 
   /// A recovery pass was held (or yielded) for live speech; the pass owed
   /// runs once the live session settles. Read-and-clear.
@@ -199,7 +210,12 @@ class RecoveryAttemptLedger {
   /// attempt precedes that acknowledgement (server-core `audio.handler.ts`:
   /// a `discard` stop disposes the session, which emits nothing further, and
   /// acks at the end of the handler).
-  void yieldWire() {
+  final ValueNotifier<int> _yielded = ValueNotifier<int>(0);
+
+  /// Notifies synchronously when [yieldWire] marks an attempt yielded.
+  Listenable get yieldedListenable => _yielded;
+
+  int yieldWire({bool forLive = false}) {
     final String? id = _wireAttemptId;
     final _Attempt? a = id == null ? null : _attempts[id];
     if (a != null) {
@@ -208,11 +224,15 @@ class RecoveryAttemptLedger {
         ..concluded = true
         ..onLate = null;
     }
+    _rememberDiscardedAttempt(id);
     _wireYielded = true;
     _yieldedAttemptId = id;
-    _discardUntilAck = true;
+    _recoveryStartSent = false;
+    final int token = beginDiscardUntilAck(forLive: forLive);
     _heldSweep = true;
     _publishRecovery();
+    _yielded.value += 1;
+    return token;
   }
 
   String? _yieldedAttemptId;
@@ -235,9 +255,90 @@ class RecoveryAttemptLedger {
   bool wasYielded(String attemptId) =>
       _wireYielded && _yieldedAttemptId == attemptId;
 
-  /// Inbound transcript frames are the yielded attempt's until this clears.
-  bool get discardingYieldedFrames => _discardUntilAck;
-  void yieldedStopAcknowledged() => _discardUntilAck = false;
+  /// Marks that a recovery session's `audio:start` was emitted on the wire
+  /// and has not yet been closed by `endBackfill`, yield, or abort.
+  void noteRecoveryStartSent() => _recoveryStartSent = true;
+
+  /// Clears the open-start flag when `endBackfill` stops the session cleanly.
+  void clearRecoveryStartAwaitingStop() => _recoveryStartSent = false;
+
+  /// Reads and clears the open-start flag for an abort decision.
+  bool takeRecoveryStartAwaitingStop() {
+    final bool sent = _recoveryStartSent;
+    _recoveryStartSent = false;
+    return sent;
+  }
+
+  void _rememberDiscardedAttempt(String? attemptId) {
+    if (attemptId == null || attemptId.isEmpty) return;
+    if (_discardedAttemptIds.length >= kLedgerCapacity) {
+      _discardedAttemptIds.remove(_discardedAttemptIds.first);
+    }
+    _discardedAttemptIds.add(attemptId);
+  }
+
+  /// Whether [attemptId] belongs to a recovery attempt whose session was stopped
+  /// with discard (`yieldWire` or `abortBackfill`).
+  bool isDiscardedAttempt(String? attemptId) =>
+      attemptId != null && _discardedAttemptIds.contains(attemptId);
+
+  /// Records [attemptId] as discarded when an aborted recovery stops on the wire.
+  void noteDiscardedAttempt(String? attemptId) =>
+      _rememberDiscardedAttempt(attemptId);
+
+  /// Registers callbacks to replay held control frames when the discard fence
+  /// ends without an ack, and log held frames dropped on ack.
+  void bindDiscardFence({
+    required void Function(Object frame) onReplay,
+    required void Function(List<Object> dropped) onDropHeld,
+  }) {
+    _discardFence
+      ..onReplay = onReplay
+      ..onDropHeld = onDropHeld;
+  }
+
+  /// Marks that live `audio:start` left the phone while a live-yield fence may
+  /// still be up.
+  void noteLiveStartSent() => _discardFence.onLiveStartSent();
+
+  /// Holds an inbound control frame if it arrived after live `audio:start`
+  /// while the discard fence is still active.
+  bool holdControlFrameIfLive(Object frame) =>
+      _discardFence.holdControlFrame(frame);
+
+  /// Ends a live discard fence once audio transmits or PTT releases,
+  /// handing any held control frames to the normal path in order.
+  void noteLiveAudioSent() {
+    if (_wireIsLive == true && _discardFence.isActive) {
+      _discardFence.releaseAndReplay();
+    }
+  }
+
+  /// Arms the inbound frame fence until the matching discard stop ack arrives
+  /// (bounded by [timeout]) and returns its token so an older ack cannot clear
+  /// a newer fence.
+  int beginDiscardUntilAck({
+    bool forLive = false,
+    Duration timeout = kDiscardFenceTimeout,
+  }) =>
+      _discardFence.arm(forLive: forLive, timeout: timeout);
+
+  /// Inbound transcript frames are the yielded/aborted attempt's until this clears.
+  bool get discardingYieldedFrames => _discardFence.isActive;
+
+  /// True only once live `audio:start` has left and held control frames belong
+  /// to the opening live utterance.
+  bool get holdingLiveControl => _discardFence.isHoldingControl;
+
+  /// Drops held frames ONLY when the matching stop ack actually arrives.
+  void yieldedStopAcknowledged([int? token]) => _discardFence.acknowledge(token);
+
+  /// Ends an active discard fence for any non-ack reason (optionally scoped to
+  /// [token]) and replays any held control frames in order.
+  void releaseDiscardFence([int? token]) => _discardFence.releaseAndReplay(token);
+
+  /// Disposes the discard fence after replaying any held control frames.
+  void disposeDiscardFence() => _discardFence.dispose();
 
   /// A recovery attempt opened the wire (`recovery_leg_wire.dart` `_runOnWire`).
   /// Every earlier attempt of the same range is superseded from here on.

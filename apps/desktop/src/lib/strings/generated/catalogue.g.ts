@@ -6615,3 +6615,192 @@ export const INJECT_FAIL_REASON_BY_LOCALE: Record<UiLocale, Record<PcInjectionCo
   'ko': REASON_KO,
   'ru': REASON_RU,
 };
+
+const REASON_FULL_EN: Record<PcInjectionCode, string> = {
+  INJECT_FOCUS_LOST: 'No place to type was found, so nothing was typed. The text is kept here; click into a text field, then press "Re-inject".',
+  INJECT_TARGET_INVALID: 'This text is too long to type at once, so nothing was typed. The full text is kept in this row.',
+  INJECT_CLIPBOARD_FAIL: 'The paste did not complete and nothing entered the window. The text is here; finish any unfinished word or close the candidate window, then press "Re-inject".',
+  INJECT_SENDINPUT_FAIL: 'Typing into the window did not go through, so nothing was typed. The text is kept in this row; press "Re-inject" to try again.',
+  INJECT_DEFERRED_NOT_AUTOINJECTED: 'This text arrived late, so FlowMic kept it here instead of typing into what may now be a different window. Click where it should go, then press "Re-inject".',
+  INJECT_SELF_WINDOW_NO_INPUT: 'FlowMic\'s own window was in front with no cursor in a text field, so nothing was typed. Click where you want the text, then press "Re-inject".',
+  INJECT_NO_TEXT_TARGET: 'The front window had no text focus (or a menu was open), so nothing was typed to avoid shortcuts. The text is here; click a text field and press "Re-inject".',
+  INJECT_IMAGE_UNSUPPORTED: 'This picture could not be handled (unsupported format or too large) and was not pasted. It is kept in this row.',
+  INJECT_SECURE_INPUT_ACTIVE: 'Secure input is active (such as a password field), which blocks typed input from apps. The text is kept here; leave that field, then press "Re-inject".',
+  INJECT_NO_ACCESSIBILITY: 'Without Accessibility, macOS discards typing. The text is here; turn FlowMic on in System Settings ▸ Privacy & Security ▸ Accessibility and press "Re-inject".',
+  INJECT_TARGET_ELEVATED: 'The window in front runs as administrator, so Windows blocked FlowMic from typing. The text is here; bring another window to the front and press "Re-inject".',
+  INJECT_WAYLAND_UNSUPPORTED: 'FlowMic cannot type into other apps in this Wayland session, so nothing was typed. The text is kept here; press "Copy" and paste it by hand.',
+  INJECT_DISPLAY_UNAVAILABLE: 'No supported display environment was found, so nothing was typed. The text is kept in this row; press "Copy" and paste it by hand.',
+  INJECT_SUBMISSION_UNCERTAIN: 'FlowMic cannot confirm it all arrived. It may be in the window, so it was not retyped to avoid duplicates. Check it first; if any is missing, press "Re-inject".',
+};
+
+// zh-CN (中文) — 14/14 translated;
+// the rest inherit en by construction (owner 2026-08-14, 17 册 §0-bis).
+const REASON_FULL_ZH_CN: Record<PcInjectionCode, string> = {
+  ...REASON_FULL_EN,
+  INJECT_FOCUS_LOST: '未找到可输入的窗口，没有输入任何内容。文本已留在本条记录中，点击目标输入框后按「重新注入」即可。',
+  INJECT_TARGET_INVALID: '这段文本超出单次输入长度上限，未输入任何内容。完整文本已留在本条记录中。',
+  INJECT_CLIPBOARD_FAIL: '粘贴未能完成，内容未进入当前窗口。文本已留在本条记录中，若输入法候选框仍打开或有未上屏的词，请先确认或关闭，再按「重新注入」。',
+  INJECT_SENDINPUT_FAIL: '向窗口输入失败，未输入任何内容。文本已留在本条记录中，可按「重新注入」再试一次。',
+  INJECT_DEFERRED_NOT_AUTOINJECTED: '这条消息稍晚送达，当前窗口可能已切换，FlowMic 特意未自动输入。文本已留在本条记录中，将光标放好后按「重新注入」即可。',
+  INJECT_SELF_WINDOW_NO_INPUT: '当时处于前台的是 FlowMic 自身窗口且光标不在输入框内，未输入任何内容。点击目标输入框后按「重新注入」即可。',
+  INJECT_NO_TEXT_TARGET: '当前窗口当时没有可输入的位置（如正打开菜单或无键盘焦点），为免误触快捷键未做输入。文本已留在本条记录中，将光标放入输入框后按「重新注入」即可。',
+  INJECT_IMAGE_UNSUPPORTED: '此图片格式不受支持或体积过大，未能粘贴到窗口中。图片已留在本条记录中。',
+  INJECT_SECURE_INPUT_ACTIVE: '系统正处于安全输入状态（如密码框），会拦截应用发出的按键，未输入任何内容。文本已留在本条记录中，移出该输入框后按「重新注入」即可。',
+  INJECT_NO_ACCESSIBILITY: 'FlowMic 无「辅助功能」权限，按键被系统丢弃，未输入任何内容。文本已留在本条记录，在「系统设置 ▸ 隐私与安全性 ▸ 辅助功能」开启 FlowMic 后按「重新注入」。',
+  INJECT_TARGET_ELEVATED: '当前窗口正以管理员身份运行，Windows 不允许 FlowMic 向其输入，未键入任何内容。文本已留在本条记录中，切换到其他窗口后按「重新注入」即可。',
+  INJECT_WAYLAND_UNSUPPORTED: '当前 Wayland 会话下 FlowMic 无法向其他应用输入，未输入任何内容。文本已留在本条记录中，可点「复制」后手动粘贴。',
+  INJECT_DISPLAY_UNAVAILABLE: '未检测到受支持的显示环境，未输入任何内容。文本已留在本条记录中，可点「复制」后手动粘贴。',
+  INJECT_SUBMISSION_UNCERTAIN: '已向当前窗口发出文本，但未能确认全部送达，窗口中可能已有一部分或全部内容。为免重复输入，FlowMic 未再自动重试；请先查看窗口，若有缺失再按「重新注入」。',
+};
+
+// zh-TW (繁體中文) — 14/14 translated;
+// the rest inherit en by construction (owner 2026-08-14, 17 册 §0-bis).
+const REASON_FULL_ZH_TW: Record<PcInjectionCode, string> = {
+  ...REASON_FULL_EN,
+  INJECT_FOCUS_LOST: '沒有找到可以輸入的視窗，未輸入任何文字。文字已保留在此列，點進要輸入的欄位後再按「重新注入」。',
+  INJECT_TARGET_INVALID: '這段文字超過單次可輸入的長度，一個字都沒有輸入，文字已保留在此列。',
+  INJECT_CLIPBOARD_FAIL: '貼上未完成，這段文字沒有進入視窗。若輸入法正開著選字視窗或有未完成的輸入，請先確認或關閉，文字已保留在此列，完成後再按「重新注入」。',
+  INJECT_SENDINPUT_FAIL: '鍵盤輸入沒有成功，未輸入任何文字。文字已保留在此列，可按「重新注入」再試一次。',
+  INJECT_DEFERRED_NOT_AUTOINJECTED: '這則訊息較晚送達，因前景視窗可能已改變，FlowMic 刻意不自動輸入。文字已保留在此列，將游標停在要輸入的位置後再按「重新注入」。',
+  INJECT_SELF_WINDOW_NO_INPUT: '當時在最前面的是 FlowMic 自己的視窗，且游標沒有停在輸入框，因此沒有輸入任何文字。點進要輸入的欄位後，再按「重新注入」。',
+  INJECT_NO_TEXT_TARGET: '當時最前面的視窗沒有可輸入文字的位置（例如正開著選單或沒有輸入焦點），為避免誤觸快捷鍵而未輸入。文字已保留在此列，將游標停進輸入框後可按「重新注入」。',
+  INJECT_IMAGE_UNSUPPORTED: '無法處理這張圖片（格式不支援或檔案太大），沒有貼入視窗，圖片已保留在此列。',
+  INJECT_SECURE_INPUT_ACTIVE: '系統正處於安全輸入狀態（例如密碼欄位），會阻擋應用程式送出的按鍵，因此沒有輸入任何文字。文字已保留在此列，離開該欄位後再按「重新注入」。',
+  INJECT_NO_ACCESSIBILITY: '還沒給 FlowMic「輔助使用」權限，系統會丟掉送出的按鍵，未輸入文字。文字已留在此列，到「系統設定 ▸ 隱私權與安全性 ▸ 輔助使用」開啟 FlowMic 後按「重新注入」。',
+  INJECT_TARGET_ELEVATED: '最前面的視窗正以系統管理員身分執行，Windows 不允許 FlowMic 輸入，因此未輸入任何文字。文字已保留在此列，切換到其他視窗後再按「重新注入」。',
+  INJECT_WAYLAND_UNSUPPORTED: '在目前的 Wayland 工作階段中，FlowMic 無法輸入至其他應用程式，未輸入任何文字。文字已保留在此列，可按「複製」後手動貼上。',
+  INJECT_DISPLAY_UNAVAILABLE: '找不到支援的顯示環境，未輸入任何文字。文字已保留在此列，可按「複製」後手動貼上。',
+  INJECT_SUBMISSION_UNCERTAIN: '已將文字送出，但無法確認是否全部輸入完成。視窗裡可能已有部分或完整內容，為避免重複，FlowMic 沒有自動再輸入一次。請先查看視窗，若有缺少再按「重新注入」。',
+};
+
+// fr (Français) — 14/14 translated;
+// the rest inherit en by construction (owner 2026-08-14, 17 册 §0-bis).
+const REASON_FULL_FR: Record<PcInjectionCode, string> = {
+  ...REASON_FULL_EN,
+  INJECT_FOCUS_LOST: 'Aucune fenêtre avec un champ de saisie n\'a été trouvée, rien n\'a été saisi. Le texte reste ici : cliquez dans le champ voulu, puis sur « Réinjecter ».',
+  INJECT_TARGET_INVALID: 'Ce texte dépasse la longueur que FlowMic peut saisir d\'un coup, rien n\'a été saisi. Le texte complet est conservé sur cette ligne.',
+  INJECT_CLIPBOARD_FAIL: 'Collage inachevé, rien dans la fenêtre. Le texte est ici : terminez le mot ou fermez les candidats de la méthode de saisie, puis cliquez sur « Réinjecter ».',
+  INJECT_SENDINPUT_FAIL: 'La frappe a été refusée par le système et rien n\'a été saisi. Le texte est conservé sur cette ligne : cliquez sur « Réinjecter » pour réessayer.',
+  INJECT_DEFERRED_NOT_AUTOINJECTED: 'Reçu en différé, non saisi d\'office car la fenêtre a pu changer. Le texte reste ici : placez le curseur à l\'endroit voulu, puis cliquez sur « Réinjecter ».',
+  INJECT_SELF_WINDOW_NO_INPUT: 'La fenêtre de FlowMic était au premier plan sans curseur dans un champ, rien n\'a été saisi. Cliquez dans le champ voulu, puis sur « Réinjecter ».',
+  INJECT_NO_TEXT_TARGET: 'Sans champ actif (menu ouvert ou hors focus), rien n\'est saisi pour éviter des raccourcis. Texte ici : mettez le curseur dans un champ, puis « Réinjecter ».',
+  INJECT_IMAGE_UNSUPPORTED: 'Cette image n\'a pas pu être traitée (format non pris en charge ou taille excessive) et n\'a pas été collée. Elle reste disponible sur cette ligne.',
+  INJECT_SECURE_INPUT_ACTIVE: 'La saisie sécurisée (champ de mot de passe) bloque les frappes, rien n\'a été saisi. Le texte reste ici : quittez ce champ, puis cliquez sur « Réinjecter ».',
+  INJECT_NO_ACCESSIBILITY: 'Sans Accessibilité, macOS ignore la saisie. Texte ici : activez FlowMic (Réglages Système ▸ Confidentialité et sécurité ▸ Accessibilité) puis « Réinjecter ».',
+  INJECT_TARGET_ELEVATED: 'Windows bloque la saisie dans une fenêtre administrateur, rien n\'est saisi. Le texte est ici : mettez une autre fenêtre au premier plan, puis « Réinjecter ».',
+  INJECT_WAYLAND_UNSUPPORTED: 'FlowMic ne peut pas saisir dans les autres applications sous Wayland, rien n\'a été saisi. Le texte reste ici : utilisez « Copier » pour le coller à la main.',
+  INJECT_DISPLAY_UNAVAILABLE: 'Aucun environnement d\'affichage pris en charge n\'a été trouvé, rien n\'a été saisi. Le texte reste ici : utilisez « Copier » pour le coller à la main.',
+  INJECT_SUBMISSION_UNCERTAIN: 'La saisie n\'est pas confirmée, le texte est peut-être déjà dans la fenêtre. Rien n\'est ressaisi pour éviter un doublon : vérifiez, puis cliquez sur « Réinjecter » s\'il en manque.',
+};
+
+// es (Español) — 14/14 translated;
+// the rest inherit en by construction (owner 2026-08-14, 17 册 §0-bis).
+const REASON_FULL_ES: Record<PcInjectionCode, string> = {
+  ...REASON_FULL_EN,
+  INJECT_FOCUS_LOST: 'No se encontró una ventana con campo de texto y no se escribió nada. El texto queda en esta fila: haz clic donde quieras escribir y pulsa «Reinyectar».',
+  INJECT_TARGET_INVALID: 'El texto es demasiado largo para escribirlo de una vez, así que no se escribió nada. El texto completo se conserva en esta fila.',
+  INJECT_CLIPBOARD_FAIL: 'El pegado no se completó; no entró nada en la ventana. Queda en esta fila: termina la palabra a medias o cierra la ventana de candidatos y pulsa «Reinyectar».',
+  INJECT_SENDINPUT_FAIL: 'La escritura falló y no se escribió nada. El texto se conserva en esta fila y puedes volver a intentarlo con «Reinyectar».',
+  INJECT_DEFERRED_NOT_AUTOINJECTED: 'Llegó tarde; a propósito FlowMic no lo escribió solo por si cambió la ventana y no se escribió nada. Queda aquí: pon el cursor donde va y pulsa «Reinyectar».',
+  INJECT_SELF_WINDOW_NO_INPUT: 'La ventana de FlowMic estaba en primer plano sin cursor en ningún campo, así que no se escribió nada. Haz clic donde quieras escribir y pulsa «Reinyectar».',
+  INJECT_NO_TEXT_TARGET: 'No había dónde escribir (menú abierto o ventana sin foco) y no se escribió nada para evitar atajos. Queda aquí: haz clic en un campo y pulsa «Reinyectar».',
+  INJECT_IMAGE_UNSUPPORTED: 'No se pudo tratar esta imagen (formato no admitido o demasiado grande), por lo que no se pegó. La imagen se conserva en esta fila.',
+  INJECT_SECURE_INPUT_ACTIVE: 'El modo de entrada segura del sistema (como un campo de contraseña) bloquea la escritura; no se escribió nada. Queda aquí: sal del campo y pulsa «Reinyectar».',
+  INJECT_NO_ACCESSIBILITY: 'Sin permiso el sistema lo descartó; nada se escribió. Queda aquí: activa FlowMic en Ajustes del sistema ▸ Privacidad y seguridad ▸ Accesibilidad y «Reinyectar».',
+  INJECT_TARGET_ELEVATED: 'La ventana se ejecuta como administrador y Windows no deja a FlowMic escribir ahí; no se escribió nada. Queda aquí: pasa a otra ventana y pulsa «Reinyectar».',
+  INJECT_WAYLAND_UNSUPPORTED: 'FlowMic no puede escribir en otras aplicaciones en esta sesión de Wayland y no se escribió nada. El texto queda en esta fila: usa «Copiar» y pégalo a mano.',
+  INJECT_DISPLAY_UNAVAILABLE: 'No se encontró ningún entorno gráfico compatible, así que no se escribió nada. El texto queda en esta fila: puedes copiarlo con «Copiar» y pegarlo a mano.',
+  INJECT_SUBMISSION_UNCERTAIN: 'Se envió sin confirmar si entró todo y quizá ya esté en la ventana. FlowMic no lo escribió de nuevo para no duplicarlo: mírala y, si falta, pulsa «Reinyectar».',
+};
+
+// de (Deutsch) — 14/14 translated;
+// the rest inherit en by construction (owner 2026-08-14, 17 册 §0-bis).
+const REASON_FULL_DE: Record<PcInjectionCode, string> = {
+  ...REASON_FULL_EN,
+  INJECT_FOCUS_LOST: 'Kein Fenster mit aktivem Textfeld gefunden, nichts getippt. Der Text bleibt hier gespeichert. Ins Zielfeld klicken und „Erneut einfügen“ wählen.',
+  INJECT_TARGET_INVALID: 'Der Text ist zu lang zum Eintippen, daher wurde nichts getippt. Der vollständige Text bleibt in diesem Eintrag gespeichert.',
+  INJECT_CLIPBOARD_FAIL: 'Einfügen abgebrochen: Nichts davon gelangte ins Fenster, der Text bleibt hier erhalten. Unfertiges Wort oder Vorschlagsfenster beenden, dann „Erneut einfügen“.',
+  INJECT_SENDINPUT_FAIL: 'Die Texteingabe hat nicht funktioniert, es wurde nichts getippt. Der Text bleibt in diesem Eintrag gespeichert und lässt sich über „Erneut einfügen“ nachholen.',
+  INJECT_DEFERRED_NOT_AUTOINJECTED: 'Verspätet eingetroffen und nicht von selbst getippt, da ein anderes Fenster vorn sein könnte. Hier gespeichert: Cursor setzen und „Erneut einfügen“.',
+  INJECT_SELF_WINDOW_NO_INPUT: 'Das FlowMic-Fenster war ohne aktives Textfeld im Vordergrund, nichts getippt. Ins gewünschte Zielfeld klicken und hier „Erneut einfügen“ wählen.',
+  INJECT_NO_TEXT_TARGET: 'Kein Textfeld aktiv (z. B. offenes Menü); zum Schutz vor Kurzbefehlen nichts getippt. Hier gespeichert. Ins Textfeld klicken, dann „Erneut einfügen“ wählen.',
+  INJECT_IMAGE_UNSUPPORTED: 'Dieses Bild konnte nicht verarbeitet werden (Format nicht unterstützt oder zu groß) und wurde nicht eingefügt. Es bleibt in diesem Eintrag erhalten.',
+  INJECT_SECURE_INPUT_ACTIVE: 'Sicherer Eingabemodus aktiv (z. B. Passwortfeld), Eingaben werden blockiert; nichts getippt. Hier gespeichert. Feld verlassen, dann „Erneut einfügen“ wählen.',
+  INJECT_NO_ACCESSIBILITY: 'Ohne Bedienungshilfen verwirft das System Eingaben; Text bleibt hier. Systemeinstellungen ▸ Datenschutz & Sicherheit ▸ Bedienungshilfen: FlowMic an, „Erneut einfügen“.',
+  INJECT_TARGET_ELEVATED: 'Das vordere Fenster läuft als Administrator, Windows blockiert die Eingabe; nichts getippt. Hier gespeichert. Anderes Fenster wählen, dann „Erneut einfügen“.',
+  INJECT_WAYLAND_UNSUPPORTED: 'Unter Wayland kann FlowMic nicht in andere Fenster tippen, daher wurde nichts getippt. Der Text bleibt hier gespeichert; mit „Kopieren“ von Hand einfügen.',
+  INJECT_DISPLAY_UNAVAILABLE: 'Keine unterstützte Anzeigeumgebung gefunden, daher wurde nichts getippt. Der Text bleibt hier gespeichert und lässt sich über „Kopieren“ von Hand einfügen.',
+  INJECT_SUBMISSION_UNCERTAIN: 'Ob alles ankam, blieb offen; der Text steht womöglich schon im Fenster und wurde nicht doppelt getippt. Erst das Fenster prüfen, bei Bedarf „Erneut einfügen“.',
+};
+
+// ja (日本語) — 14/14 translated;
+// the rest inherit en by construction (owner 2026-08-14, 17 册 §0-bis).
+const REASON_FULL_JA: Record<PcInjectionCode, string> = {
+  ...REASON_FULL_EN,
+  INJECT_FOCUS_LOST: '入力できるウィンドウが見つからず、何も入力されていません。テキストはこの行に残っています。入力欄をクリックしてから「再注入」を押してください。',
+  INJECT_TARGET_INVALID: 'テキストが上限を超えているため何も入力されていません。テキストはこの行に全文残っています。',
+  INJECT_CLIPBOARD_FAIL: '貼り付けが完了せず、ウィンドウには何も入力されていません。テキストはこの行に残っています。未確定の文字や変換候補を確定するか閉じてから「再注入」を押してください。',
+  INJECT_SENDINPUT_FAIL: 'キーボード入力が受け付けられず、何も入力されていません。テキストはこの行に残っています。「再注入」でもう一度試せます。',
+  INJECT_DEFERRED_NOT_AUTOINJECTED: '遅れて届いたため、前面のウィンドウが変わっている可能性を考慮し自動では注入していません。テキストはこの行に残っています。入力先にカーソルを置いて「再注入」を押してください。',
+  INJECT_SELF_WINDOW_NO_INPUT: 'FlowMic 自身のウィンドウが最前面で入力欄にカーソルがなかったため、何も入力されていません。入力したい欄をクリックしてから「再注入」を押してください。',
+  INJECT_NO_TEXT_TARGET: '最前面のウィンドウでメニュー表示中か入力欄にフォーカスがなく、ショートカット誤作動を防ぐため入力していません。この行に残っており、入力欄を選んで「再注入」で挿入できます。',
+  INJECT_IMAGE_UNSUPPORTED: '未対応の形式またはサイズ超過のため処理できず、貼り付けられていません。画像はこの行に残っています。',
+  INJECT_SECURE_INPUT_ACTIVE: 'システムがセキュア入力状態（パスワード欄など）でアプリからの入力を受け付けず、何も入力されていません。テキストはこの行に残っています。その欄から出て「再注入」を押してください。',
+  INJECT_NO_ACCESSIBILITY: '「システム設定 ▸ プライバシーとセキュリティ ▸ アクセシビリティ」の許可がなく入力が破棄されました。文面はこの行にあります。FlowMicをオンにし「再注入」を押してください。',
+  INJECT_TARGET_ELEVATED: '最前面のウィンドウが管理者実行のためWindowsがFlowMicの入力を許可せず未入力です。テキストはこの行にあります。別のウィンドウを前面に出し「再注入」を押してください。',
+  INJECT_WAYLAND_UNSUPPORTED: 'Wayland 環境では他のアプリへ入力できないため、何も入力されていません。テキストはこの行に残っています。「コピー」でコピーして手動で貼り付けてください。',
+  INJECT_DISPLAY_UNAVAILABLE: '対応するディスプレイ環境が見つからないため、何も入力されていません。テキストはこの行に残っています。「コピー」でコピーして手動で貼り付けてください。',
+  INJECT_SUBMISSION_UNCERTAIN: '入力しましたが完了を確認できず、一部か全文が既に入っている可能性があります。重複を防ぐため自動では再入力していません。ウィンドウを確認し、不足があれば「再注入」を押してください。',
+};
+
+// ko (한국어) — 14/14 translated;
+// the rest inherit en by construction (owner 2026-08-14, 17 册 §0-bis).
+const REASON_FULL_KO: Record<PcInjectionCode, string> = {
+  ...REASON_FULL_EN,
+  INJECT_FOCUS_LOST: '입력할 수 있는 창을 찾지 못해 아무것도 입력되지 않았습니다. 텍스트는 이 항목에 남아 있으니, 입력란을 클릭한 뒤 「재주입」을 누르세요.',
+  INJECT_TARGET_INVALID: '텍스트가 한 번에 입력할 수 있는 길이를 넘어 아무것도 입력되지 않았습니다. 텍스트는 이 항목에 그대로 남아 있습니다.',
+  INJECT_CLIPBOARD_FAIL: '붙여넣기가 완료되지 않아 창에 아무것도 들어가지 않았습니다. 이 항목에 남아 있으니 입력 중인 내용을 완료하거나 후보 창을 닫은 뒤 「재주입」을 누르세요.',
+  INJECT_SENDINPUT_FAIL: '키 입력이 전달되지 않아 아무것도 입력되지 않았습니다. 텍스트는 이 항목에 남아 있으니 「재주입」을 눌러 다시 시도하세요.',
+  INJECT_DEFERRED_NOT_AUTOINJECTED: '뒤늦게 도착한 텍스트라 현재 맨 앞의 창이 바뀌었을 수 있어 자동으로 입력하지 않았습니다. 이 항목에 남아 있으니 입력할 곳에 커서를 두고 「재주입」을 누르세요.',
+  INJECT_SELF_WINDOW_NO_INPUT: 'FlowMic 창이 맨 앞에 있었고 커서가 놓인 입력란이 없어 아무것도 입력되지 않았습니다. 입력할 칸을 클릭한 뒤 「재주입」을 누르세요.',
+  INJECT_NO_TEXT_TARGET: '맨 앞 창에 메뉴가 열렸거나 포커스가 없어 단축키가 눌리지 않게 아무것도 입력하지 않았습니다. 이 항목에 있으니 입력란에 커서를 두고 「재주입」을 누르세요.',
+  INJECT_IMAGE_UNSUPPORTED: '지원하지 않는 형식이거나 용량이 너무 커서 이 사진을 붙여넣지 못했습니다. 사진은 이 항목에 남아 있습니다.',
+  INJECT_SECURE_INPUT_ACTIVE: '비밀번호 입력란 등 시스템 보안 입력 상태라 앱 입력이 차단돼 아무것도 입력되지 않았습니다. 이 항목에 남아 있으니 그 칸을 벗어난 뒤 「재주입」을 누르세요.',
+  INJECT_NO_ACCESSIBILITY: '시스템 설정▸개인정보 보호 및 보안▸손쉬운 사용 권한이 없어 키가 무시돼 아무것도 입력되지 않았고 이 항목에 있으니 FlowMic을 켜고 「재주입」을 누르세요.',
+  INJECT_TARGET_ELEVATED: '앞 창이 관리자 권한이라 Windows가 입력을 차단해 아무것도 입력되지 않았습니다. 이 항목에 남아 있으니 다른 창을 앞으로 가져온 뒤 「재주입」을 누르세요.',
+  INJECT_WAYLAND_UNSUPPORTED: '이 Wayland 세션에서는 다른 앱에 입력할 수 없어 아무것도 입력되지 않았습니다. 텍스트는 이 항목에 남아 있으니 「복사」를 눌러 직접 붙여넣으세요.',
+  INJECT_DISPLAY_UNAVAILABLE: '지원되는 디스플레이 환경을 찾지 못해 아무것도 입력되지 않았습니다. 텍스트는 이 항목에 남아 있으니 「복사」를 눌러 직접 붙여넣으세요.',
+  INJECT_SUBMISSION_UNCERTAIN: '보냈으나 다 들어갔는지 확인되지 않아 일부나 전체가 이미 입력됐을 수 있습니다. 겹치지 않게 재입력하지 않았으니 창을 먼저 보고 빠졌으면 「재주입」을 누르세요.',
+};
+
+// ru (Русский) — 14/14 translated;
+// the rest inherit en by construction (owner 2026-08-14, 17 册 §0-bis).
+const REASON_FULL_RU: Record<PcInjectionCode, string> = {
+  ...REASON_FULL_EN,
+  INJECT_FOCUS_LOST: 'Окно с полем для ввода не найдено, ничего не напечатано. Текст сохранён здесь: кликните в нужное поле и нажмите «Вставить снова».',
+  INJECT_TARGET_INVALID: 'Текст слишком длинный для разового ввода, поэтому ничего не напечатано. Он полностью сохранён в этой строке.',
+  INJECT_CLIPBOARD_FAIL: 'Вставка не завершилась, текст в окно не попал и сохранён здесь. Закройте окно выбора или допишите слово, затем нажмите «Вставить снова».',
+  INJECT_SENDINPUT_FAIL: 'Не удалось передать нажатия клавиш, ничего не напечатано. Текст сохранён в этой строке, попробуйте нажать «Вставить снова».',
+  INJECT_DEFERRED_NOT_AUTOINJECTED: 'Текст пришёл с задержкой, и FlowMic не вставил его сам, так как активное окно могло смениться. Он здесь: поставьте курсор в поле и нажмите «Вставить снова».',
+  INJECT_SELF_WINDOW_NO_INPUT: 'На переднем плане было окно FlowMic без курсора в поле ввода, ничего не напечатано. Кликните в нужное поле и нажмите «Вставить снова».',
+  INJECT_NO_TEXT_TARGET: 'В окне не было фокуса в поле (или открыто меню): ничего не введено, чтобы не вызвать команды. Текст здесь: поставьте курсор в поле и нажмите «Вставить снова».',
+  INJECT_IMAGE_UNSUPPORTED: 'Изображение не удалось обработать из-за формата или размера, в окно оно не вставлено. Само изображение сохранено в этой строке.',
+  INJECT_SECURE_INPUT_ACTIVE: 'Включён защищённый ввод (например, поле пароля), система блокирует ввод от программ. Текст здесь: выйдите из поля и нажмите «Вставить снова».',
+  INJECT_NO_ACCESSIBILITY: 'Система отбросила ввод, текст тут. Системные настройки ▸ Конфиденциальность и безопасность ▸ Универсальный доступ: включите FlowMic и нажмите «Вставить снова».',
+  INJECT_TARGET_ELEVATED: 'Окно запущено от имени администратора, и Windows не даёт FlowMic печатать в него. Текст сохранён здесь: переключитесь на другое окно и нажмите «Вставить снова».',
+  INJECT_WAYLAND_UNSUPPORTED: 'В сеансе Wayland FlowMic не может вводить текст в другие окна, ничего не напечатано. Текст сохранён здесь: нажмите «Копировать» и вставьте его вручную.',
+  INJECT_DISPLAY_UNAVAILABLE: 'Поддерживаемая графическая среда не найдена, ничего не напечатано. Текст сохранён в этой строке: нажмите «Копировать» и вставьте его вручную.',
+  INJECT_SUBMISSION_UNCERTAIN: 'Текст передан, но неясно, дошёл ли весь: он уже может быть в окне. Его не повторили, чтобы не двоить. Проверьте окно: если там не всё, нажмите «Вставить снова».',
+};
+
+export const INJECT_FAIL_REASON_FULL_BY_LOCALE: Record<UiLocale, Record<PcInjectionCode, string>> = {
+  'en': REASON_FULL_EN,
+  'zh-CN': REASON_FULL_ZH_CN,
+  'zh-TW': REASON_FULL_ZH_TW,
+  'fr': REASON_FULL_FR,
+  'es': REASON_FULL_ES,
+  'de': REASON_FULL_DE,
+  'ja': REASON_FULL_JA,
+  'ko': REASON_FULL_KO,
+  'ru': REASON_FULL_RU,
+};

@@ -111,7 +111,7 @@ export function registerAuthHandlers(socket: Socket, deps: AuthHandlerDeps): voi
       // card — GA-31 is a first-class path, not a shortcut around one.
       service.recordSignIn(user);
       setAccount(socket, { userId: user.id, plan: issued.plan, exp: issued.exp });
-      armAuthExpiry(socket, issued.exp, deps.clock ?? {});
+      armAuthExpiry(socket, issued.exp, null, deps.clock ?? {});
       // Byte-identical to the password ack, so the phone's existing success path
       // needs no branch at all — one way in, one shape out.
       return safeAck(ack, { ok: true, token: issued.token, user: service.publicUser(user), mode: 'saas' });
@@ -132,7 +132,7 @@ export function registerAuthHandlers(socket: Socket, deps: AuthHandlerDeps): voi
       // cloud-instance pair needs no separate handshake JWT), and arm the
       // expiry watchdog at the minted token's exp (identity rests on a JWT).
       setAccount(socket, { userId: user.id, plan: issued.plan, exp: issued.exp });
-      armAuthExpiry(socket, issued.exp, deps.clock ?? {});
+      armAuthExpiry(socket, issued.exp, null, deps.clock ?? {});
       safeAck(ack, { ok: true, token: issued.token, user: service.publicUser(user), mode: 'saas' });
     })();
   });

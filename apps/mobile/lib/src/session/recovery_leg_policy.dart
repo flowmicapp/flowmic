@@ -184,7 +184,21 @@ class RecoveryTimeouts {
     this.noProgress = const Duration(seconds: 60),
     this.totalBudgetBase = const Duration(minutes: 2),
     this.totalBudgetPerAudioMinute = const Duration(minutes: 2),
+    this.engineStatus = const Duration(seconds: 10),
+    this.failedOpenError = const Duration(seconds: 1),
   });
+
+  /// KL-3 — how long an automatic attempt waits, after its `audio:start` and
+  /// before its first byte, for the relay to name the engine it opened
+  /// (recovery_leg_engine.dart). Twice the relay's own cold-open limit
+  /// (protocol `AUDIO_DEFAULTS.engine_spawn_timeout_ms`, 5 s), after which it
+  /// says `failed`; a model load longer than that is announced by a `loading`
+  /// frame that names the engine first (server-core `stt/orchestrator-spawn.ts`).
+  final Duration engineStatus;
+
+  /// How long [_EngineWait] waits after `stt:engine-status {status: failed}`
+  /// for the paired `stt:error {code}` frame that follows it on the wire.
+  final Duration failedOpenError;
 
   /// Longest gap allowed between two blocks reaching the socket. Answers 「is
   /// the UPLOAD moving」 and nothing else.

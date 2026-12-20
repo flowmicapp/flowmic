@@ -612,7 +612,10 @@ export interface AccountDeleteResult {
  * caller.
  *
  * ⚠️ WHAT THIS DOES **NOT** DO, stated here rather than discovered later:
- *   · it does not force-disconnect sockets that are ALREADY connected. The
+ *   · [NR-233, 2026-12-16: the route now closes them right after this call —
+ *     account-lifecycle-routes.ts `sessions.closeDead`. The paragraph below is
+ *     the boundary as it was.]
+ *     it does not force-disconnect sockets that are ALREADY connected. The
  *     account's tokens die immediately (their rows are gone, so
  *     auth/middleware.ts refuses every future handshake — proven in
  *     test/account-lifecycle.test.ts against the real middleware), but a socket

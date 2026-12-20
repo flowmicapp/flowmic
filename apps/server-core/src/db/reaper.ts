@@ -135,6 +135,10 @@ export interface GrowthReaperDeps {
    * nothing to prune, and ABSENT means 「no such table here」, never 「skip」.
    */
   visitorDays?: { prune(beforeDay: number, dryRun: boolean): number };
+  /** NR-233 — called after a real (not dry-run) pass removed at least one
+   *  pc_devices row, so live sessions admitted under those rows are closed
+   *  (socket/session-close.ts). Production: bootstrap-sweeps.ts. */
+  afterRemoval?: () => void;
   /** Overrides merged onto {@link DEFAULT_REAPER_POLICY}; absent fields keep
    *  the default. */
   policy?: Partial<GrowthReaperPolicy>;
@@ -300,6 +304,17 @@ export function startGrowthReaper(deps: GrowthReaperDeps): GrowthReaper {
     };
   }
 
+  /** Its own try: the rows ARE gone, so a failure here must not read as an aborted sweep. */
+  function closeAfterRemoval(): void {
+    try {
+      deps.afterRemoval?.();
+    } catch (err) {
+      log.error('reaper: closing the swept rows\' live sessions failed', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
   function runOnce(opts: { dryRun?: boolean } = {}): GrowthReaperCounts {
     if (stopped) return zero(); // a tick that raced stop() must be inert
     const dryRun = opts.dryRun ?? false;
@@ -308,6 +323,7 @@ export function startGrowthReaper(deps: GrowthReaperDeps): GrowthReaper {
       if (counts.pcDevices > 0 || counts.paddleSubscriptions > 0 || counts.integratorRooms > 0 || counts.integratorVisitorDays > 0) {
         log.info(dryRun ? 'reaper: dry-run would sweep' : 'reaper: swept', { ...counts, dryRun });
       }
+      if (!dryRun && counts.pcDevices + counts.integratorRooms > 0) closeAfterRemoval();
       return counts;
     } catch (err) {
       // fail-loud, never silent (CLAUDE.md red line) — but a failed sweep must NOT

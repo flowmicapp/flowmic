@@ -61,6 +61,19 @@ fn supervisor_backoff(consecutive_restarts: u32) -> Duration {
 /// so it inherits the adopt-first rule and the one-shot kill budget instead of
 /// inventing a second recovery path. Then it returns: the fresh bring-up starts
 /// the next supervisor, so there is never more than one alive.
+fn finish_supervisor_give_up(
+    state: &SidecarState,
+    reason: FailReason,
+    emit: impl FnOnce(&Phase),
+    reconcile_lan: impl FnOnce(),
+) {
+    let phase = Phase::Failed { reason };
+    state.set_phase(phase.clone());
+    state.release_supervisor();
+    emit(&phase);
+    reconcile_lan();
+}
+
 pub(super) fn spawn_health_supervisor(app: &AppHandle) {
     {
         let state: State<SidecarState> = app.state();
@@ -127,10 +140,12 @@ pub(super) fn spawn_health_supervisor(app: &AppHandle) {
                 );
                 let state: State<SidecarState> = app2.state();
                 state.kill_child(crate::exit_reason::SidecarKillCause::HealthSupervisorRestart);
-                let phase = Phase::Failed { reason };
-                state.set_phase(phase.clone());
-                state.release_supervisor();
-                emit_state(&app2, &phase, None);
+                finish_supervisor_give_up(
+                    &state,
+                    reason,
+                    |phase| emit_state(&app2, phase, None),
+                    || super::reconcile_lan(&app2),
+                );
                 return;
             }
 
@@ -268,6 +283,17 @@ mod supervisor_backoff_tests {
             state.note_restart_attempt(),
             3,
             "not stable long enough yet ⇒ the streak must not be reset"
+        );
+    }
+
+    #[test]
+    fn a7_b4_supervisor_give_up_triggers_reconcile_lan() {
+        let src = include_str!("sidecar_supervisor.rs");
+        let prod = src.split("#[cfg(test)]").next().unwrap_or(src);
+        let give_up = prod.split("SUPERVISOR_MAX_RESTARTS {").nth(1).unwrap();
+        assert!(
+            give_up.contains("reconcile_lan"),
+            "A7/B4 Part B: SupervisorGaveUp arm must invoke reconcile_lan to drop pinned LAN capsule owner"
         );
     }
 }

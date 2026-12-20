@@ -45,7 +45,7 @@ pub const MSI_EXE_NAME: &str = "flowmic-desktop.exe";
 
 /// The executable name the PORTABLE bundle carries.
 ///
-/// 🔴 `scripts/publish.mjs` renames the built binary on the way into the bundle
+/// 🔴 `scripts/publish-windows-gates.mjs` renames the built binary on the way into the bundle
 /// (`stage(exePath, PORTABLE, 'FlowMic.exe')`), so the two forms are told apart
 /// by a name that only exists because one line of a Node script says so. That
 /// line is read as data by a test below — the same technique

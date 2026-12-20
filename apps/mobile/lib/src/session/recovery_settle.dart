@@ -36,6 +36,8 @@
 
 import 'package:flutter/foundation.dart';
 
+import '../audio/pcm_frame_level.dart' show kShortEmptySilenceMaxDurationMs;
+import '../audio/retained_audio_manifest.dart' show RecordingManifest;
 import '../stt/stt_stream.dart' show CoverageReceipt;
 import 'recovery_identity.dart';
 
@@ -104,7 +106,7 @@ enum RecoverySettleRefusal {
 /// none of the audio. One of the relay's closed set, `EMPTY_FINAL_REASONS` in
 /// server-core `stt/empty-final-cause.ts`; the copy table reads the same string
 /// (`recording_strings.dart`).
-const String kEmptyReasonNoVoice = 'no_voice';
+const String kEmptyReasonNoVoice = RecordingManifest.emptyReasonNoVoice;
 
 @immutable
 class RecoverySettleInputs {
@@ -342,4 +344,24 @@ RecoverySettleDecision evaluateRecoverySettle(RecoverySettleInputs i) {
   if (!i.serverMayDelete) out.add(RecoverySettleRefusal.serverTierKeepsBytes);
 
   return RecoverySettleDecision(List<RecoverySettleRefusal>.unmodifiable(out));
+}
+
+/// Server `stt:final.empty_reason` when an engine received audio but
+/// recognised no words (`EMPTY_FINAL_REASONS`).
+const String kEmptyReasonHeardNoWords =
+    RecordingManifest.emptyReasonHeardNoWords;
+
+/// Whether [emptyReason] is an explicit `'no_voice'` or `'heard_no_words'`.
+bool isExplicitSilenceEmptyReason(String? emptyReason) =>
+    RecordingManifest.isExplicitSilenceEmptyReason(emptyReason);
+
+/// Whether an empty final's [emptyReason] and [durationMs] qualify for phone
+/// PCM verification before releasing audio: `'no_voice'` (any length) or
+/// `'heard_no_words'` strictly shorter than [kShortEmptySilenceMaxDurationMs].
+bool silenceEmptyReasonMayCheckPcm(String? emptyReason, int durationMs) {
+  if (emptyReason == kEmptyReasonNoVoice) return true;
+  if (emptyReason == kEmptyReasonHeardNoWords) {
+    return durationMs < kShortEmptySilenceMaxDurationMs;
+  }
+  return false;
 }

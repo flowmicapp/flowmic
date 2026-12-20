@@ -50,9 +50,36 @@ const Term = z.string().trim().min(1).max(SCENARIO_MAX_LABEL_LEN);
 // more; the server applies its default. Cap on aliases mirrors the old
 // dictionary's intent (a handful of spellings, not a thesaurus).
 export const SCENARIO_MAX_ALIASES_PER_TERM = 8;
+// Card R2 (2026-12-16; contract = docs/rebuild/04-PROTOCOL-SPEC.md §3.3-d):
+// forms the speaker corrected once — HINTS for the polish model and check,
+// never a deterministic replacement. Same caps and trimming as `aliases`, but
+// TOLERANT: a malformed or over-long `heard_as` is cleaned entry by entry and
+// never makes the card (and so the whole `audio:start` / `compose:start`)
+// invalid. `aliases` stays strict, as it always was.
+export const SCENARIO_MAX_HEARD_AS_PER_TERM = 8;
+/** Keep the string entries that trim to 1..40 characters, first 8 only; not an
+ *  array, or nothing left ⇒ absent. Idempotent, so a value parsed at the wire
+ *  boundary parses to itself again when the overlay re-reads the card. */
+function cleanHeardAs(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out: string[] = [];
+  for (const raw of value) {
+    if (out.length >= SCENARIO_MAX_HEARD_AS_PER_TERM) break;
+    if (typeof raw !== 'string') continue;
+    const t = raw.trim();
+    if (t.length === 0 || t.length > SCENARIO_MAX_LABEL_LEN) continue;
+    out.push(t);
+  }
+  return out.length > 0 ? out : undefined;
+}
+const HeardAs = z.unknown().transform(cleanHeardAs);
 export const TermEntrySchema = z.union([
   Term,
-  z.object({ term: Term, aliases: z.array(Term).max(SCENARIO_MAX_ALIASES_PER_TERM).optional() }),
+  z.object({
+    term: Term,
+    aliases: z.array(Term).max(SCENARIO_MAX_ALIASES_PER_TERM).optional(),
+    heard_as: HeardAs,
+  }),
 ]);
 export type TermEntry = z.infer<typeof TermEntrySchema>;
 /** Canonical spelling of a term entry regardless of which shape it took. */
@@ -62,6 +89,10 @@ export function termOf(entry: TermEntry): string {
 /** Aliases of a term entry; the bare-string shape has none. */
 export function aliasesOf(entry: TermEntry): readonly string[] {
   return typeof entry === 'string' ? [] : (entry.aliases ?? []);
+}
+/** Heard-as hints of a term entry (card R2); the bare-string shape has none. */
+export function heardAsOf(entry: TermEntry): readonly string[] {
+  return typeof entry === 'string' ? [] : (entry.heard_as ?? []);
 }
 
 /** Structured scenario card (master-plan §4.1). All four arrays are required

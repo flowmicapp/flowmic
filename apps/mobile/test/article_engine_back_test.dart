@@ -35,6 +35,7 @@ import 'package:flowmic/src/audio/retained_audio_store.dart';
 import 'package:flowmic/src/destination/destination_controller.dart';
 import 'package:flowmic/src/ptt/ptt_session.dart';
 import 'package:flowmic/src/session/chat_controller.dart';
+import 'package:flowmic/src/session/pending_recovery.dart';
 import 'package:flowmic/src/settings/app_settings.dart' show AppLocale;
 import 'package:flowmic/src/settings/app_strings.dart';
 import 'package:flowmic/src/settings/local_prefs.dart';
@@ -48,6 +49,7 @@ import 'package:flowmic/src/timeline/timeline_sync.dart';
 import 'package:flowmic/src/ui/article_page.dart';
 import 'package:flowmic/src/ui/chat_article_tile.dart';
 import 'package:flowmic/src/ui/chat_flow_page.dart';
+import 'package:flowmic/src/ui/pending_recovery_page.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -115,6 +117,12 @@ class _Relay extends FakeSocketTransport {
     if (event == FlowMicEvents.audioStart && payload is Map<String, Object?>) {
       starts.add(payload);
       chunks = 0;
+      // KL-3: the relay names its engine on every start (orchestrator-spawn.ts
+      // `loading`, orchestrator-core.ts `ready`); a replay waits for it.
+      if (_isRecovery(payload)) {
+        Future<void>.microtask(() => pushIncoming(FlowMicEvents.sttEngineStatus,
+            <String, Object?>{'provider': 'soniox', 'status': 'ready'}));
+      }
     }
     if (event == FlowMicEvents.audioStop && starts.isNotEmpty) {
       final Map<String, Object?> s = starts.last;
@@ -375,6 +383,26 @@ void main() {
     await _mountAndOpen(tester, r);
     expect(_metaFor(3), contains(_textOf(tester, const Key('article.meta'))),
         reason: 'without the give-back the head reads 1:27');
+
+    // PH-3 (b): the empty stretch's card speaks of a part of the recording,
+    // on the page that shows it.
+    final PendingRecoveryItem item =
+        (await tester.runAsync(() => pendingRecoveryOf(r.controller).list()))!.single;
+    expect(item.state, PendingRecoveryState.emptyResult);
+    expect(item.wordsElsewhere, isTrue);
+    final AppStrings en = AppStrings(AppLocale.en);
+    await tester.pumpWidget(MaterialApp(
+      key: UniqueKey(), // a fresh navigator: the article route is still pushed
+      home: PendingRecoveryPage(source: pendingRecoveryOf(r.controller), strings: en),
+    ));
+    final Finder part = find.textContaining(en.pendingRecoveryStateEmptyPart);
+    // The page's own read is many I/O hops; each needs a real-time step.
+    for (int i = 0; i < 400 && part.evaluate().isEmpty; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    expect(part, findsOneWidget);
+    expect(find.textContaining(en.pendingRecoveryStateEmptyResult), findsNothing);
   });
 
   testWidgets(

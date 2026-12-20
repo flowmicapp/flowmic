@@ -81,16 +81,29 @@ pub mod cloud_signin;
 pub struct Sessions {
     pub lan: Option<DesktopSocket>,
     pub cloud: Option<DesktopSocket>,
+    /// Attempt id of the session currently sitting in each slot (`0` = empty).
+    pub(crate) lan_tag: u64,
+    pub(crate) cloud_tag: u64,
+    /// Key used to dial the resident cloud session (`None` when empty).
+    pub(crate) cloud_jwt: Option<String>,
+    /// Stored endpoint the resident cloud session was dialed for (`None` when empty).
+    pub(crate) cloud_endpoint: Option<String>,
+    pub(crate) cloud_owner_id: Option<(Option<String>, String)>,
     /// Shared with both sessions' handlers (Arc) — see socket::admission.
     pub admission: std::sync::Arc<crate::socket::Admission>,
 }
 
 impl Sessions {
     pub fn new(preferred: crate::socket::Channel) -> Self {
+        let admission = std::sync::Arc::new(crate::socket::Admission::new(preferred));
+        admission.sync_slots([(None, false), (None, false)]);
         Self {
             lan: None,
             cloud: None,
-            admission: std::sync::Arc::new(crate::socket::Admission::new(preferred)),
+            lan_tag: 0,
+            cloud_tag: 0,
+            cloud_jwt: None, cloud_endpoint: None, cloud_owner_id: None,
+            admission,
         }
     }
 
@@ -99,6 +112,17 @@ impl Sessions {
             crate::socket::Channel::Lan => self.lan.as_ref(),
             crate::socket::Channel::Cloud => self.cloud.as_ref(),
         }
+    }
+
+    /// Push slot session ids and usability (`[Lan, Cloud]`) into `Admission` for `PrimaryGate`.
+    pub(crate) fn sync_admission_usable(&self) {
+        let slot = |s: &Option<DesktopSocket>| {
+            (
+                s.as_ref().map(DesktopSocket::session_id),
+                s.as_ref().is_some_and(DesktopSocket::is_usable),
+            )
+        };
+        self.admission.sync_slots([slot(&self.lan), slot(&self.cloud)]);
     }
 
     /// The session that carries the outbound verbs (settings / history / pairing).
@@ -328,8 +352,9 @@ pub fn release_mobile(
         if ok {
             // Re-lock ONLY for the capsule hand-back — `Sessions.admission` is
             // process-wide and stable, so it cannot cross to a swapped socket.
-            if let Ok(g) = state.lock() {
-                free_capsule_after_release(&g.admission, &id, revoke);
+            let admission = state.lock().ok().map(|g| std::sync::Arc::clone(&g.admission));
+            if let Some(a) = admission {
+                free_capsule_after_release(&a, &id, revoke);
             }
         }
         ok
@@ -736,7 +761,6 @@ mod ambient_surface_gate_tests {
         assert!(ambient_surface_may_show(true));
     }
 }
-
 
 /// Show the capsule WITHOUT activating it (SW_SHOWNOACTIVATE + a topmost
 /// SetWindowPos with SWP_NOACTIVATE) — the F-2344 anti-focus-steal path. Tauri's

@@ -591,7 +591,7 @@ function restrictionReasonSentence(reasonKey: string): string | null {
  *  🔴 Why not "fall back to the email in the JWT" (the handoff report's leaning):
  *  **there is no email in the JWT.** `JwtClaims` is exactly `{ sub, plan, iat, exp }`
  *  (`apps/server-core/src/auth/jwt.ts:38-43,139`), and the `subject` field of
- *  `shell/cloud.rs:129-132` says so verbatim: "the email only exists".
+ *  `shell/cloud.rs:158-161` says so verbatim: "the email only exists".
  *
  *  🔴 Why no replacement sentence in this row: every phase that returns `null` here
  *  ALREADY carries its own sentence elsewhere on the card —— `unknown` ⇒ ⑦

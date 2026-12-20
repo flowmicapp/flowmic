@@ -25,7 +25,7 @@
 // the second it would delete a visitor who is speaking right now.
 //
 // It deletes ONE thing per identity — the `users` row — and the foreign keys do
-// the rest (`PRAGMA foreign_keys = ON`, db/schema.ts:65; `trial_ledger`,
+// the rest (`PRAGMA foreign_keys = ON`, `INIT_SQL` in db/schema.ts; `trial_ledger`,
 // `pc_devices` and its `mobile_pairings` all cascade). That is the same shape
 // `UserRepo.remove` already relies on for account deletion, and the reason there
 // are deliberately no sibling DELETEs here: a hand-written list of tables is a
@@ -128,6 +128,10 @@ export interface AnonCleanupDeps {
   /** `true` only when `FLOWMIC_WEB_ANON_CLEANUP_APPLY` is set. See the header:
    *  the default is a dry run, and it is the default on purpose. */
   apply: boolean;
+  /** NR-233 — called after a pass deleted at least one identity, so live
+   *  sessions admitted under its cascaded rows are closed
+   *  (socket/session-close.ts). Production: bootstrap-sweeps.ts. */
+  afterRemoval?: () => void;
   retentionMs?: number;
   batch?: number;
 }
@@ -282,6 +286,16 @@ export function runAnonCleanup(deps: AnonCleanupDeps, nowMs: number): AnonCleanu
     cutoff: cutoffIso,
     env: 'FLOWMIC_WEB_ANON_CLEANUP_APPLY',
   });
+  if (deleted > 0) {
+    // Its own try: the rows ARE gone; this runs from a timer callback (see above).
+    try {
+      deps.afterRemoval?.();
+    } catch (err) {
+      log.error('anon cleanup: closing the deleted identities\' live sessions failed', {
+        reason: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
   return { candidates, archived, usageArchived, deleted, apply: deps.apply, rolledBack };
 }
 

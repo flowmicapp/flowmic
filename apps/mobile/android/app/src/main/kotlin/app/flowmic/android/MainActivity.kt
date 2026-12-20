@@ -5,6 +5,8 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    private var floatBubbleChannel: MethodChannel? = null
+
     // owner 2026-07-27 image copy: the one native channel this app owns. Everything
     // else goes through a pub plugin; putting an IMAGE on the clipboard has no
     // Flutter API at all, so it gets 80 lines of Kotlin instead of a dependency.
@@ -42,5 +44,37 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 ScreenWake.handle(this, call, result)
             }
+        // Card FB-1 floating talk button: passes `this` (the Activity) because
+        // `start` needs moveTaskToBack(true), and stores the live MethodChannel
+        // so FloatBubbleService can invoke press/closed/screen events on Dart.
+        val bubbleChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, FloatBubble.CHANNEL)
+        floatBubbleChannel = bubbleChannel
+        FloatBubble.attachChannel(bubbleChannel)
+        bubbleChannel.setMethodCallHandler { call, result ->
+            FloatBubble.handle(this, call, result)
+        }
+    }
+
+    override fun onResume() {
+        FloatBubble.setActivityResumed(this, true)
+        super.onResume()
+    }
+
+    override fun onPause() {
+        FloatBubble.setActivityResumed(this, false)
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        FloatBubble.setActivityResumed(this, false)
+        super.onDestroy()
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        FloatBubble.setActivityResumed(this, false)
+        floatBubbleChannel?.setMethodCallHandler(null)
+        FloatBubble.detachChannel(floatBubbleChannel)
+        floatBubbleChannel = null
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 }

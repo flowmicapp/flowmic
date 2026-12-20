@@ -5,6 +5,7 @@
 // not permission to inject into the foreground Wayland application.
 
 mod keys;
+mod requestor;
 mod selection;
 mod transfer;
 
@@ -48,6 +49,9 @@ fn service() -> Result<&'static mpsc::Sender<Command>, InjectError> {
                         if ready_send.send(Ok(())).is_err() {
                             return;
                         }
+                        // PRIMARY owner for the Shift+Insert paste, opened on
+                        // first use and served by this same loop (DL-1).
+                        let mut primary: Option<selection::Owner> = None;
                         loop {
                             match receive.recv_timeout(std::time::Duration::from_millis(2)) {
                                 Ok(Command::Save(reply)) => {
@@ -60,7 +64,7 @@ fn service() -> Result<&'static mpsc::Sender<Command>, InjectError> {
                                     let _ = reply.send(owner.write_text(&text));
                                 }
                                 Ok(Command::Paste(text, hold, target, reply)) => {
-                                    let _ = reply.send(owner.paste(&text, hold, target));
+                                    let _ = reply.send(owner.paste(&mut primary, &text, hold, target));
                                 }
                                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
                                 Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -69,6 +73,12 @@ fn service() -> Result<&'static mpsc::Sender<Command>, InjectError> {
                                 crate::forensic::record(
                                     "inject",
                                     &format!("X11 clipboard event: {error}"),
+                                );
+                            }
+                            if let Some(Err(error)) = primary.as_mut().map(|p| p.pump()) {
+                                crate::forensic::record(
+                                    "inject",
+                                    &format!("X11 PRIMARY event: {error}"),
                                 );
                             }
                         }
@@ -148,7 +158,7 @@ pub(crate) fn send_chords(
     }
     let connection =
         crate::focus::linux_x11::Connection::open().map_err(super::FlowKeyError::Native)?;
-    keys::send(&connection, chords, expected_target, None).map_err(|error| match error {
+    keys::send(&connection, chords, expected_target, &[]).map_err(|error| match error {
         keys::SubmitError::Focus(detail) => super::FlowKeyError::TargetChanged(detail),
         keys::SubmitError::Before(detail) => super::FlowKeyError::Native(detail),
         keys::SubmitError::Uncertain(detail) => super::FlowKeyError::SubmissionUncertain(detail),

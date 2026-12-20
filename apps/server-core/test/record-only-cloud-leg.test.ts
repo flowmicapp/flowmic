@@ -31,6 +31,8 @@
 // failures. Assertions about refusal are therefore made on the CODE, never on
 // "no stt:error at all" — which would be a test that measures the network.
 
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import { io as ioClient, type Socket as ClientSocket } from 'socket.io-client';
 import { startServer, type BootstrapHandle } from '../src/bootstrap';
@@ -221,5 +223,82 @@ describe('K-2: record-only on the cloud leg, zero PCs', () => {
     // …and the counterpart of the first row's probe: a refused start creates no
     // session, so the chunk lands nowhere.
     expect(await level, 'a refused audio:start still built a session').toBe(false);
+  });
+});
+
+// card SOLO-SEAT — two devices of ONE account recording light records at the
+// same time. Before the card both got the account's single pairing, so the
+// second admission closed the first socket and the shared audio key
+// (`${room}::${pairing}`) disposed the first device's session mid-sentence.
+//
+// Unlike the rows above, the engine here is REACHABLE: a local
+// OpenAI-compatible endpoint answers each upload with the byte count it
+// received, so each session's final carries a text only ITS audio can produce
+// (device A sends one chunk, device B three).
+describe('SOLO-SEAT: two devices of one account, two concurrent cloud sessions', () => {
+  let stt: Server | null = null;
+  afterEach(async () => {
+    if (stt) await new Promise<void>((resolve) => stt!.close(() => resolve()));
+    stt = null;
+  });
+
+  it('each transcript reaches only the socket that spoke, both stay connected, two ledger rows', { timeout: 20_000 }, async () => {
+    stt = createServer((req, res) => {
+      let n = 0;
+      req.on('data', (c: Buffer) => { n += c.length; });
+      req.on('end', () => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ text: `heard ${n} bytes` })); });
+    });
+    await new Promise<void>((resolve) => stt!.listen(0, '127.0.0.1', () => resolve()));
+    const sttPort = (stt.address() as AddressInfo).port;
+
+    server = await startServer(loadConfig({
+      mode: 'saas', secret: SECRET, port: 0, dbPath: ':memory:', mockBilling: false, trustedProxies: [], usageEventsEnabled: true,
+    }));
+    const url = `http://127.0.0.1:${server.port}`;
+    const { id, token } = await registerUser(url, 'twoseats@b.co');
+    giveOwnEngine(id);
+    // `provenance: 'seed'` = operator configuration: on the relay a user-authored loopback endpoint is refused at
+    // open (NR-15, net/endpoint-dial.ts), and this card is about seats, not about whose engine it is.
+    server.db.settings.write(id, 'stt.routings', [{
+      language: '*', engine_id: 'custom-openai-compatible', endpoint: `http://127.0.0.1:${sttPort}/v1`, api_key: 'k', model: 'whisper-1',
+      provenance: 'seed',
+    }]);
+
+    const a = await connect(url, { jwt: token });
+    const pa = await ack<{ pairing_id: string }>(a, 'mobile:pair', { cloud_instance: true, device_uid: `mb-${'a'.repeat(16)}` });
+    const b = await connect(url, { jwt: token });
+    const pb = await ack<{ pairing_id: string }>(b, 'mobile:pair', { cloud_instance: true, device_uid: `mb-${'b'.repeat(16)}` });
+    // Liveness FIRST — it is the user-visible harm. A socket the server closed
+    // during B's admission can never answer this round trip.
+    const aliveA = await ack(a, 'settings:list', {}).then(() => a.connected, () => false);
+    expect(aliveA, 'the second device\'s admission disconnected the first').toBe(true);
+    expect(pa.pairing_id).not.toBe(pb.pairing_id);
+
+    const finalsA: string[] = [];
+    const finalsB: string[] = [];
+    a.on('stt:final', (d: { text?: string }) => finalsA.push(String(d.text)));
+    b.on('stt:final', (d: { text?: string }) => finalsB.push(String(d.text)));
+    const gotA = new Promise<void>((resolve) => a.once('stt:final', () => resolve()));
+    const gotB = new Promise<void>((resolve) => b.once('stt:final', () => resolve()));
+
+    // Both sessions open BEFORE either stops: they are concurrent, not sequential.
+    a.emit('audio:start', RECORD_ONLY);
+    b.emit('audio:start', RECORD_ONLY);
+    a.emit('audio:chunk', { seq: 0, data_b64: pcm(), ts_ms: 0 });
+    for (let i = 0; i < 3; i++) b.emit('audio:chunk', { seq: i, data_b64: pcm(), ts_ms: i * 120 });
+    a.emit('audio:stop', {});
+    b.emit('audio:stop', {});
+    await Promise.all([gotA, gotB]);
+    // Ordering barrier on each connection: anything the server already wrote
+    // to that socket (a second final, the other device's final) arrives first.
+    await ack(a, 'settings:list', {});
+    await ack(b, 'settings:list', {});
+
+    expect(a.connected && b.connected, 'one device was disconnected by the other').toBe(true);
+    expect(finalsA).toHaveLength(1);
+    expect(finalsB).toHaveLength(1);
+    expect(finalsA[0]).not.toBe(finalsB[0]); // B's three chunks made a bigger upload than A's one
+    const sttRows = server.db.usageEvents.listForUser(id, { from: 0, to: Number.MAX_SAFE_INTEGER, limit: 50 }).rows.filter((r) => r.kind === 'stt');
+    expect(sttRows).toHaveLength(2);
   });
 });

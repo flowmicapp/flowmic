@@ -14,7 +14,7 @@ import TimelinePage from './TimelinePage.vue';
 import CapsuleApp from '../capsule/CapsuleApp.vue';
 import { timeline } from './store';
 import { onInjectResult, fireTickForTest, state } from '../capsule/controller';
-import { INJECT_FAIL_REASON, S, setLocale } from '../lib/strings';
+import { INJECT_FAIL_REASON, INJECT_FAIL_REASON_FULL, S, setLocale } from '../lib/strings';
 import { normalizeCachedRow } from '../lib/timeline-normalize';
 import { ROWS_KEY } from '../lib/timeline-hydration';
 import { buildHeader, readEntry, rowToEntry } from '../lib/portable/fpr';
@@ -24,6 +24,20 @@ import { rowKey } from '../lib/timeline-address';
 import { TimelineStore } from '../lib/timeline-store';
 import { timelineTransport } from '../lib/bridge';
 import { localKv } from '../lib/storage';
+
+// Since DW-1 (NR-80) the main window shows the FULL sentence of a cause
+// (INJECT_FAIL_REASON_FULL, TimelinePage.vue statusLine and provenanceTip) and
+// the capsule the SHORT one (INJECT_FAIL_REASON, capsule/controller.ts). Both
+// are read from the catalogue here, never retyped; SSR escapes quotes.
+const html = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+function expectFullOnTimeline(page: string, error: string) {
+  const full = INJECT_FAIL_REASON_FULL[error];
+  const short = INJECT_FAIL_REASON[error];
+  expect(full && short && full !== short).toBeTruthy();
+  expect(page).toContain(html(full!));
+  expect(page).not.toContain(html(short!));
+}
 
 describe('Linux native verdicts reach the actual desktop screens', () => {
   it.each([
@@ -55,7 +69,7 @@ describe('Linux native verdicts reach the actual desktop screens', () => {
     expect(restored?.cached_cause).toBe(error);
     expect(restored?.output_text).toBe('FPR retained content');
     const page = await renderToString(createSSRApp(TimelinePage));
-    expect(page).toContain(INJECT_FAIL_REASON[error]);
+    expectFullOnTimeline(page, error);
     expect(page).toContain(error === 'INJECT_SUBMISSION_UNCERTAIN' ? S.st_uncertain : S.st_cached);
     const saved = preserved.get(rowKey('lan', id));
     expect(rowToEntry(restored!, null, saved).source_ext.future_metadata).toEqual({ retained: true });
@@ -102,7 +116,8 @@ describe('Linux native verdicts reach the actual desktop screens', () => {
   it.each([
     ['INJECT_SUBMISSION_UNCERTAIN', 'clipboard', 'cached'],
     ['INJECT_WAYLAND_UNSUPPORTED', 'cached', 'cached'],
-  ] as const)('%s survives storage and renders on timeline and capsule', async (error, mode, status) => {
+    ['INJECT_DISPLAY_UNAVAILABLE', 'cached', 'cached'],
+  ] as const)('%s survives storage and renders full on the timeline, short on the capsule', async (error, mode, status) => {
     setLocale('en');
     for (const row of timeline.allRows()) timeline.remove(row.id, row.channel);
     const id = `req:${error}`;
@@ -124,13 +139,14 @@ describe('Linux native verdicts reach the actual desktop screens', () => {
     expect('item' in exported && exported.item.status).toBe(status);
     const page = await renderToString(createSSRApp(TimelinePage));
     expect(page).toContain('Linux verification message');
-    expect(page).toContain(INJECT_FAIL_REASON[error]);
+    expectFullOnTimeline(page, error);
     expect(page).toContain(error === 'INJECT_SUBMISSION_UNCERTAIN' ? S.st_uncertain : S.st_cached);
     onInjectResult(verdict);
     fireTickForTest();
     expect(state.form).toBe('inject_failed'); // layout form, not the verdict status
     const capsule = await renderToString(createSSRApp(CapsuleApp));
-    expect(capsule).toContain(INJECT_FAIL_REASON[error]);
+    expect(capsule).toContain(html(INJECT_FAIL_REASON[error]!));
+    expect(capsule).not.toContain(html(INJECT_FAIL_REASON_FULL[error]!));
     expect(capsule).toContain(error === 'INJECT_SUBMISSION_UNCERTAIN' ? S.st_uncertain : S.st_cached);
     if (error === 'INJECT_SUBMISSION_UNCERTAIN') {
       expect(capsule).not.toContain(S.cap_inject_failed);

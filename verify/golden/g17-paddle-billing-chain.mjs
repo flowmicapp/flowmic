@@ -55,7 +55,7 @@ import path from 'node:path';
 import { createHmac } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { DatabaseSync } from 'node:sqlite';
+import { openServerDb } from './server-db.mjs';
 import { ROOT, SERVER_DIST, startSaasServer, verifyRegisteredEmail, mailFileEnv, PASS, FAIL } from './harness.mjs';
 
 // ── the numbers, written as LITERALS on purpose ─────────────────────────────
@@ -270,7 +270,7 @@ export const G17 = {
         return FAIL(`saas server failed to start: ${e.message}`);
       }
       const url = `http://127.0.0.1:${saas.port}`;
-      db = new DatabaseSync(dbPath);
+      db = openServerDb(dbPath);
 
       // ── the wire helpers, all four of them ────────────────────────────────
       const post = async (rawBody, sig) => {

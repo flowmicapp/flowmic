@@ -82,9 +82,24 @@ Future<List<String>?> _readWithdrawnRows(
 /// once a write holding them has landed, so a failed write leaves them for the
 /// next read to write first (and to refuse on).
 Future<bool> _recordWithdrawnRows(
-    RetainedAudioStore store, String session, Iterable<String> ids) async {
+    RetainedAudioStore store, String session, Iterable<String> ids) {
   final Set<String> unrecorded =
       (_unrecordedOf(store)[session] ??= <String>{})..addAll(ids);
+  return _recordFileSerialised(
+      store, () => _recordWithdrawnNow(store, session, unrecorded));
+}
+
+/// PH-6 — runs on the per-store chain (retained_audio_covered.dart
+/// `_recordFileSerialised`). Before, two overlapping writers shared one
+/// `.tmp` path: the later rename found it gone and answered false for ids
+/// that were on disk, a merge read before the other's rename could land last
+/// and drop the other's ids (from disk, and from memory once that writer
+/// forgot what it wrote), and a clear could run before a write's rename and
+/// be undone by it. [unrecorded] is the set this call added to, taken when
+/// it was made: a clear made after it detaches the set, so this write lands
+/// first and the clear removes it.
+Future<bool> _recordWithdrawnNow(
+    RetainedAudioStore store, String session, Set<String> unrecorded) async {
   final Set<String> writing = Set<String>.of(unrecorded);
   final List<String>? earlier = await _readWithdrawnRows(store, session);
   if (earlier == null) return false;
@@ -108,8 +123,14 @@ Future<bool> _recordWithdrawnRows(
 }
 
 /// The session has no audio left, so there is no release left to prove.
-Future<void> _clearWithdrawnRows(RetainedAudioStore store, String session) async {
+/// The ids in memory are dropped now; the file goes on the chain, after any
+/// write already made (PH-6).
+Future<void> _clearWithdrawnRows(RetainedAudioStore store, String session) {
   _unrecordedOf(store).remove(session); // NR-160: nothing left to release
+  return _recordFileSerialised(store, () => _clearWithdrawnNow(store, session));
+}
+
+Future<void> _clearWithdrawnNow(RetainedAudioStore store, String session) async {
   final File f = _withdrawnRowsFile(store, session);
   for (final File x in <File>[f, File('${f.path}.tmp')]) {
     try {

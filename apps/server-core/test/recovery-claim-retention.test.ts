@@ -106,7 +106,7 @@ function relay() {
   const ticks: (() => void)[] = [];
   const config = loadConfig({ mode: 'saas', secret: 'nr-138-b5-claim-retention-secret-32', port: 0, dbPath: ':memory:', trustedProxies: [] });
   startBackgroundSweeps({
-    config, db, billing, nodeRole: 'single',
+    config, db, billing, nodeRole: 'single', sessions: { closeDead: () => ({ evicted: 0, pairings: [], pcs: [] }) },
     now: () => relayNow,
     setIntervalFn: (fn) => { ticks.push(fn); return ticks.length; },
     clearIntervalFn: () => {},

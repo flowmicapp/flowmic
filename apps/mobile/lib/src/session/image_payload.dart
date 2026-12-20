@@ -120,6 +120,9 @@ const int kInjectImageB64Max = 5500000;
 /// change — it is a protocol change plus a relay deploy. Stop and escalate.
 const int kInjectImageB64Budget = 5200000;
 
+/// Maximum number of pictures admitted from a single multi-image gallery pick.
+const int kImageMultiPickMax = 5;
+
 /// Longest edge the picker is asked to produce, and the JPEG quality it
 /// re-encodes at. This IS the 「压缩/尺寸约束」 ("compression/size constraint")
 /// stage: the platform picker does a

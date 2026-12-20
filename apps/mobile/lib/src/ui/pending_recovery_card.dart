@@ -96,6 +96,8 @@ class PendingRecoveryCard extends StatelessWidget {
               asNote: item.retranscribeAsNote,
               blockedByServer: item.retranscribeBlockedByServer,
               routeHold: item.routeHold, // D-MKT-22
+              wordsElsewhere: item.wordsElsewhere, // PH-3 (b)
+              engineNoAnswer: item.engineNoAnswer, // PH-5
             ),
             key: ValueKey<String>('pendingRecovery.sentence.${item.id}'),
             style: TextStyle(

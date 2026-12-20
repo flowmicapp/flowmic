@@ -268,6 +268,15 @@ export interface AuthRateLimiters {
    * codes out of a 10 000-wide space.
    */
   webRoom: RegisterRateLimiter;
+  /**
+   * RL-3 — how often ONE ACCOUNT may press the console's connection TEST
+   * (`POST /api/cloud/stt-routings/test`, http/byok-routes.ts). Keyed on
+   * `users.id` for the reason `webRoom` gives: the caller has proven who they
+   * are. Each press is an outbound dial from the relay to an address the caller
+   * chose, so a script must not turn the relay into its dialler; a person
+   * checking rows by hand presses a few times a minute. 10 per minute.
+   */
+  byokTest: RegisterRateLimiter;
 }
 
 export function makeAuthRateLimiters(now?: () => number, env: NodeJS.ProcessEnv = process.env): AuthRateLimiters {
@@ -288,5 +297,6 @@ export function makeAuthRateLimiters(now?: () => number, env: NodeJS.ProcessEnv 
     verificationLink: new RegisterRateLimiter(clock),
     // card S2-04 — see the field's own note for why the key is an account id.
     webRoom: new RegisterRateLimiter({ ...clock, maxAttempts: 5, windowMs: 60_000 }),
+    byokTest: new RegisterRateLimiter({ ...clock, maxAttempts: 10, windowMs: 60_000 }),
   };
 }

@@ -409,4 +409,5 @@ export const ES: WebMessages = {
   "pcAdmissionRefusalNote_INJECT_TARGET_NOT_READY": "El destino aún no está listo. Este elemento sigue en cola y se reintentará automáticamente.",
   "sttStallIntegratorQuotaExceeded": "Este sitio web ha agotado su cuota de transcripción de voz, así que esta grabación no se transcribió",
   "integratorVoiceUnavailable": "La entrada de voz no está disponible en esta página.",
+  "recordingStoppedLinkLoss": "Se perdió la conexión, así que la grabación se detuvo",
 };

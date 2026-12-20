@@ -212,9 +212,14 @@ void main() {
           strings: en,
         ),
       ));
-      await Future<void>.delayed(const Duration(milliseconds: 300));
     });
-    await tester.pump();
+    // Wait for the page's real load to land, not for a fixed 300 ms: on a
+    // loaded machine the store read outlasted the sleep (r0137 baseline).
+    for (int i = 0; i < 200 && sentence.evaluate().isEmpty; i++) {
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)));
+      await tester.pump();
+    }
     expect(tester.widget<Text>(sentence).data, en.pendingRecoveryStateNeedsManual);
     expect(retry, findsOneWidget);
 
@@ -228,9 +233,14 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 5));
       }
       await rig.idle();
-      await Future<void>.delayed(const Duration(milliseconds: 300));
     });
+    final Finder card = find.byKey(const ValueKey<String>('pendingRecovery.card.$id'));
     await tester.pump();
+    for (int i = 0; i < 200 && card.evaluate().isNotEmpty; i++) {
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)));
+      await tester.pump();
+    }
     expect(rig.relay.starts, hasLength(1),
         reason: 'the button reached the wire, for this recording');
     expect(find.byKey(const ValueKey<String>('pendingRecovery.card.$id')),

@@ -78,7 +78,7 @@ impl EndpointMigration {
 ///   · `to_ascii_lowercase`, not `to_lowercase`: Unicode case folding can map two
 ///     visually different hosts onto one string, and a non-ASCII host should only
 ///     ever match byte-for-byte.
-fn normalise(v: &str) -> String {
+pub(crate) fn normalise(v: &str) -> String {
     v.trim().trim_end_matches('/').to_ascii_lowercase()
 }
 

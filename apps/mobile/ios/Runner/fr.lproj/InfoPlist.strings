@@ -1,0 +1,9 @@
+/* iOS permission usage descriptions — Français. Same four facts as en.lproj; see Info.plist for the English defaults. */
+
+"NSMicrophoneUsageDescription" = "FlowMic utilise le micro pour transcrire ce que vous dites en texte, saisi sur votre ordinateur ou enregistré en note sur votre téléphone.";
+
+"NSCameraUsageDescription" = "FlowMic utilise l’appareil photo pour scanner le QR code d’appairage sur votre ordinateur et le QR code de connexion sur le site de FlowMic.";
+
+"NSPhotoLibraryUsageDescription" = "FlowMic lit uniquement les photos que vous choisissez afin de les envoyer à votre ordinateur ou de les enregistrer sur votre téléphone.";
+
+"NSLocalNetworkUsageDescription" = "FlowMic se connecte directement à votre ordinateur via le réseau local pour lui transmettre ce que vous dites sans passer par Internet.";

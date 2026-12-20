@@ -7,16 +7,19 @@
 // Run: node scripts/linux-runtime-deps-gate.test.mjs
 
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { readElf64Section, readElfNeeded } from './elf64.mjs';
 import {
   binaryHasCString,
+  elfFilesUnder,
   evaluateLinuxRuntimeDeps,
   extractInstallPackages,
   parseDebDepends,
+  runLinuxDebRuntimeDepsGate,
+  runLinuxPortableRuntimeDepsGate,
   runLinuxRuntimeDepsGate,
 } from './linux-runtime-deps-gate.mjs';
 import { NEEDS_INSTALL, STOCK_UBUNTU_2204_DESKTOP } from './linux-runtime-libs.mjs';
@@ -220,6 +223,70 @@ try {
   pass('end to end reverse control: a native addon with a new unclassified dependency -> red');
   assert.ok(readElf64Section(files.executable, '.dynamic').length > 0);
   pass('readElf64Section still reads a named section');
+
+  // elfFilesUnder magic discovery + symlink skip + portable/deb extracted-tree wrappers
+  const portableTree = join(temp, 'portable-tree');
+  const pPut = (rel, bytes) => { const p = join(portableTree, rel); mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, bytes); return p; };
+  const pExe = pPut('.flowmic-desktop-bin', syntheticElf(APP_NEEDED));
+  const pNode = pPut('node', syntheticElf(['libstdc++.so.6', 'libc.so.6']));
+  const pLauncher = pPut('flowmic-desktop', launcherBytesWith(LAUNCHER_STRINGS));
+  const pReadme = pPut('README-LINUX.txt', README);
+  pPut('resources/node_modules/addon/sherpa.node', syntheticElf(['libonnxruntime.so']));
+  pPut('resources/node_modules/addon/libonnxruntime.so', syntheticElf(['libdl.so.2']));
+  pPut('resources/helper-no-ext', syntheticElf(['libc.so.6']));
+  symlinkSync(join(portableTree, '.flowmic-desktop-bin'), join(portableTree, 'resources', 'link-to-bin'));
+  symlinkSync('/nonexistent/target', join(portableTree, 'resources', 'broken-link'));
+  const foundElfs = elfFilesUnder(portableTree).map((p) => p.slice(portableTree.length + 1));
+  assert.ok(foundElfs.includes('resources/helper-no-ext'), 'extensionless ELF discovered by magic');
+  assert.ok(!foundElfs.includes('resources/link-to-bin') && !foundElfs.includes('resources/broken-link'), 'symlinks skipped');
+  pass('elfFilesUnder discovers extensionless ELF by magic and skips symlinks');
+
+  runLinuxPortableRuntimeDepsGate({
+    treeDir: portableTree,
+    executable: pExe,
+    node: pNode,
+    launcherPath: pLauncher,
+    launcherTarget: '.flowmic-desktop-bin',
+    readmePath: pReadme,
+  });
+  pass('runLinuxPortableRuntimeDepsGate passes extracted portable tree');
+  pPut('resources/helper-bad', syntheticElf(['libvulkan.so.1']));
+  assert.throws(
+    () => runLinuxPortableRuntimeDepsGate({
+      treeDir: portableTree,
+      executable: pExe,
+      node: pNode,
+      launcherPath: pLauncher,
+      launcherTarget: '.flowmic-desktop-bin',
+      readmePath: pReadme,
+    }),
+    /resources\/helper-bad needs libvulkan\.so\.1/,
+  );
+  pass('reverse control: runLinuxPortableRuntimeDepsGate catches unclassified extensionless ELF helper');
+
+  const debTree = join(temp, 'deb-tree');
+  const dPut = (rel, bytes) => { const p = join(debTree, rel); mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, bytes); return p; };
+  const dExe = dPut('usr/bin/flowmic-desktop', syntheticElf(APP_NEEDED));
+  const dNode = dPut('usr/lib/FlowMic/resources/node', syntheticElf(['libc.so.6']));
+  dPut('usr/lib/FlowMic/resources/helper-ok', syntheticElf(['libstdc++.so.6']));
+  runLinuxDebRuntimeDepsGate({
+    treeDir: debTree,
+    executable: dExe,
+    node: dNode,
+    debControlText: CONTROL,
+  });
+  pass('runLinuxDebRuntimeDepsGate passes extracted .deb tree');
+  dPut('usr/lib/FlowMic/resources/helper-bad', syntheticElf(['libvulkan.so.1']));
+  assert.throws(
+    () => runLinuxDebRuntimeDepsGate({
+      treeDir: debTree,
+      executable: dExe,
+      node: dNode,
+      debControlText: CONTROL,
+    }),
+    /helper-bad needs libvulkan\.so\.1/,
+  );
+  pass('reverse control: runLinuxDebRuntimeDepsGate catches unclassified ELF inside .deb tree');
 } finally {
   rmSync(temp, { recursive: true, force: true });
 }

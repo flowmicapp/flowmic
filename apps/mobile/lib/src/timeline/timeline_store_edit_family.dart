@@ -146,6 +146,9 @@ TimelineEntry? _applyProcessed(
 /// the reader a grep result is only worth anything if the result is current.
 /// The 「one implementation」 property is unchanged — that is what matters —
 /// but the count was a checkable claim and it had gone stale.
+/// ⚠️ Correction (2026-12-17, R5): 3 call sites / 2 files (`outboxResendText`,
+/// `outboxResendImage` in chat_outbox_host.dart; `runReInject`
+/// in manual_delivery_reinject.dart), all stamping before re-emitting.
 ///
 /// **WHERE THE LINE IS: 「这一行被重新投出去了吗」("was this row re-delivered"),
 /// not 「用户按了几次按钮」("how many times the user pressed the button").**

@@ -393,29 +393,33 @@ pub struct CloudClaims {
 /// so a pathological payload can never become a giant DTO field.
 const CLAIM_MAX_CHARS: usize = 64;
 
+fn decode_payload_json(jwt: &str) -> Option<serde_json::Value> {
+    let mut p = jwt.split('.');
+    let (_, payload, _) = (p.next()?, p.next()?, p.next()?);
+    p.next()
+        .is_none()
+        .then(|| b64url_decode(payload))
+        .flatten()
+        .and_then(|plain| serde_json::from_slice(&plain).ok())
+}
+
 /// Decode the payload segment of a JWT. UNVERIFIED and DISPLAY-ONLY (see
 /// [`CloudConfig::claims`]). Returns `None` for anything that is not a
 /// three-segment token with a decodable JSON payload.
 pub fn decode_claims(jwt: &str) -> Option<CloudClaims> {
-    let mut parts = jwt.split('.');
-    let _header = parts.next()?;
-    let payload = parts.next()?;
-    let _signature = parts.next()?;
-    if parts.next().is_some() {
-        return None; // more than three segments — not a JWT
-    }
-    let plain = b64url_decode(payload)?;
-    let v: serde_json::Value = serde_json::from_slice(&plain).ok()?;
-    let s = |key: &str| {
-        v.get(key)
-            .and_then(serde_json::Value::as_str)
-            .map(|raw| raw.chars().take(CLAIM_MAX_CHARS).collect::<String>())
-    };
+    let v = decode_payload_json(jwt)?;
+    let s = |k: &str| v.get(k).and_then(serde_json::Value::as_str).map(|r| r.chars().take(CLAIM_MAX_CHARS).collect());
     Some(CloudClaims {
         subject: s("sub"),
         plan: s("plan"),
         exp: v.get("exp").and_then(serde_json::Value::as_i64),
     })
+}
+
+/// Untruncated JWT `sub` claim for account comparison (display claims truncate at 64 chars).
+pub fn decode_subject(jwt: &str) -> Option<String> {
+    let v = decode_payload_json(jwt)?;
+    v.get("sub").and_then(serde_json::Value::as_str).filter(|s| !s.is_empty()).map(str::to_string)
 }
 
 /// Whether a JWT-shaped string is well formed enough to be worth storing. Purely

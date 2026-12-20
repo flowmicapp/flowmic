@@ -8,27 +8,19 @@
 // Output shape:
 //   .local/linux-artifacts/<version>/
 //     *.deb      + sha256 sidecar
-//     FlowMic-linux-x64/
-//       flowmic-desktop          NR-107 launcher (libc only): checks libraries, execs ↓
-//       .flowmic-desktop-bin     the real Tauri binary
-//       node
-//       NOTICE
-//       README-LINUX.txt
-//       resources/{server.js,package.json,node_modules/...}
+//     FlowMic-<version>-portable-linux-x64.zip + sha256 sidecar
+//     .flowmic-linux-artifacts.json
 //
 // NR-114: the .deb Tauri built is rewritten to Debian package name `flowmic`
 // (scripts/linux-deb-package-name.mjs says why Tauri cannot be told) BEFORE any
 // check below reads it; every check and the staged copy use the rewritten file.
 //
-// NR-107: before anything is claimed as output, the runtime dependency gate
-// (scripts/linux-runtime-deps-gate.mjs) reads the real binary's DT_NEEDED list
-// and refuses when a library a stock Ubuntu 22.04 desktop lacks is missing from
-// the .deb Depends, the launcher's check list, or README-LINUX.txt.
-//     FlowMic-<version>-portable-linux-x64.zip + sha256 sidecar
-//
-// Run on Linux after `pnpm --filter @flowmic/desktop tauri:build`:
-//   node scripts/package-linux-local.mjs
-// When CARGO_TARGET_DIR is set, this script reads that release directory.
+// NR-107 + Ubuntu 22.04 Jammy ceiling:
+//   Every build runs inside `bash scripts/linux-jammy-build.sh` so binaries stay
+//   within Ubuntu 22.04 symbol ceilings (`GLIBC_2.35`, `GLIBCXX_3.4.30`,
+//   `CXXABI_1.3.13`, `GCC_12.0.0`). Staging runs into a scratch sibling dir and
+//   verifies the final `.deb` and `.zip` through `linux-shipped-bytes-gate.mjs`
+//   before moving them into `.local/linux-artifacts/<version>/`.
 
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -43,6 +35,7 @@ import {
   readFileSync,
   readdirSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -51,11 +44,21 @@ import { basename, dirname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { BUNDLED_NODE } from './vendor/bundled-node.mjs';
-import { STAMP_PREFIX } from './build-stamp/require-clean-sha.mjs';
 import { assertNoDevCopy } from './linux-dev-copy-gate.mjs';
+import { runLinuxGlibcCeilingGate } from './linux-glibc-ceiling-gate.mjs';
 import { runLinuxRuntimeDepsGate } from './linux-runtime-deps-gate.mjs';
 import { renameDebPackage } from './linux-deb-package-name.mjs';
 import { LINUX_PORTABLE_REAL_EXE } from './linux-portable-modes.mjs';
+import {
+  DEB_NOTICE_PATH,
+  LINUX_LAUNCHER_DIR,
+  LINUX_PLATFORM,
+  currentHead,
+  renderLinuxReadme,
+  verifyBuildStamp,
+  verifyLinuxShippedBytes,
+  verifyPinnedNode,
+} from './linux-shipped-bytes-gate.mjs';
 import {
   LINUX_PORTABLE_DIR_NAME,
   packPortable,
@@ -64,9 +67,18 @@ import {
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(HERE, '..');
-export const LINUX_PLATFORM = 'linux-x64';
-const OUTPUT_MARKER = '.flowmic-linux-artifacts.json';
+export const OUTPUT_MARKER = '.flowmic-linux-artifacts.json';
 const LINUX_RESOURCE_DIR = 'FlowMic';
+
+export {
+  DEB_NOTICE_PATH,
+  LINUX_LAUNCHER_DIR,
+  LINUX_PLATFORM,
+  currentHead,
+  renderLinuxReadme,
+  verifyBuildStamp,
+  verifyPinnedNode,
+};
 
 function sha256(path) {
   return createHash('sha256').update(readFileSync(path)).digest('hex');
@@ -87,6 +99,24 @@ function requireDirectory(path, label) {
   return path;
 }
 
+export function readOsRelease(osReleasePath = '/etc/os-release') {
+  if (!existsSync(osReleasePath)) return { id: null, versionId: null };
+  const fields = {};
+  for (const line of readFileSync(osReleasePath, 'utf8').split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const eq = trimmed.indexOf('=');
+    if (eq <= 0) continue;
+    const key = trimmed.slice(0, eq).trim();
+    let val = trimmed.slice(eq + 1).trim();
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+      val = val.slice(1, -1);
+    }
+    fields[key] = val;
+  }
+  return { id: fields.ID ?? null, versionId: fields.VERSION_ID ?? null };
+}
+
 export function findVersionedArtifact(dir, version, suffix) {
   requireDirectory(dir, `${suffix} bundle directory`);
   const escapedVersion = version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -102,26 +132,6 @@ export function findVersionedArtifact(dir, version, suffix) {
     );
   }
   return requireFile(join(dir, matches[0]), `${suffix} artifact`);
-}
-
-export function verifyBuildStamp(executablePath, expectedBuildSha) {
-  requireFile(executablePath, 'Linux release executable');
-  if (!/^[0-9a-f]{40}$/.test(expectedBuildSha ?? '')) {
-    throw new Error(`expected build sha must be 40 lowercase hex, got ${JSON.stringify(expectedBuildSha)}`);
-  }
-  const bytes = readFileSync(executablePath);
-  const expected = `${STAMP_PREFIX}${expectedBuildSha}`;
-  if (!bytes.includes(Buffer.from(expected))) {
-    throw new Error(
-      `Linux release executable does not carry current ${expected}; refusing an unstamped or stale binary`,
-    );
-  }
-  for (const refused of [`${STAMP_PREFIX}unstamped-dev`, `${STAMP_PREFIX}nogit`, `${STAMP_PREFIX}dirty-`]) {
-    if (bytes.includes(Buffer.from(refused))) {
-      throw new Error(`Linux release executable carries refused build stamp ${refused}`);
-    }
-  }
-  return expectedBuildSha;
 }
 
 function runExtractor(command, args, cwd, label) {
@@ -150,7 +160,7 @@ export function extractLinuxBundle(kind, artifactPath, destination) {
   throw new Error(`unknown Linux bundle kind ${JSON.stringify(kind)}`);
 }
 
-function verifyArtifactPayload({
+export function verifyArtifactPayload({
   kind,
   artifactPath,
   repoRoot,
@@ -167,7 +177,6 @@ function verifyArtifactPayload({
     const payload = extractBundle(kind, artifactPath, scratch);
     verifyBuildStamp(payload.executable, expectedBuildSha);
     if (kind === 'deb') {
-      // NR-107: the .deb carries the same NOTICE the portable zip carries.
       requireFile(payload.notice ?? '', `.deb ${DEB_NOTICE_PATH}`);
       if (!readFileSync(payload.notice).equals(readFileSync(noticePath))) {
         throw new Error(`.deb ${DEB_NOTICE_PATH} differs from the repository NOTICE`);
@@ -183,64 +192,59 @@ function verifyArtifactPayload({
   }
 }
 
-function currentHead(repoRoot) {
-  const value = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot, encoding: 'utf8' }).trim();
-  if (!/^[0-9a-f]{40}$/.test(value)) throw new Error(`git rev-parse HEAD returned invalid sha ${JSON.stringify(value)}`);
-  return value;
-}
-
-function prepareOwnedOutput(outDir, version) {
-  const marker = join(outDir, OUTPUT_MARKER);
-  if (existsSync(outDir)) {
-    const info = lstatSync(outDir);
-    if (info.isSymbolicLink() || !info.isDirectory()) {
-      throw new Error(`output path must be a real directory, not a link or file: ${outDir}`);
-    }
-    const entries = readdirSync(outDir);
-    if (!existsSync(marker) && entries.length > 0) {
-      throw new Error(`refusing non-empty output directory not created by this producer: ${outDir}`);
-    }
-    if (existsSync(marker)) {
-      const recorded = JSON.parse(readFileSync(marker, 'utf8'));
-      if (recorded.owner !== 'package-linux-local' || recorded.platform !== LINUX_PLATFORM || recorded.version !== version) {
-        throw new Error(`output ownership marker does not match ${LINUX_PLATFORM} ${version}: ${marker}`);
-      }
-    }
-  } else {
-    mkdirSync(outDir, { recursive: true });
+function parseOwnedMarker(dirPath, version) {
+  const marker = join(dirPath, OUTPUT_MARKER);
+  if (!existsSync(marker)) return { exists: false, owned: false };
+  let recorded;
+  try {
+    recorded = JSON.parse(readFileSync(marker, 'utf8'));
+  } catch {
+    return { exists: true, owned: false, invalidJson: true, marker };
   }
-  writeFileSync(marker, `${JSON.stringify({ owner: 'package-linux-local', platform: LINUX_PLATFORM, version })}\n`);
+  const owned =
+    recorded?.owner === 'package-linux-local' &&
+    recorded?.platform === LINUX_PLATFORM &&
+    recorded?.version === version;
+  return { exists: true, owned, invalidJson: false, marker };
 }
 
-export function verifyPinnedNode(
-  nodePath,
-  pin = BUNDLED_NODE[LINUX_PLATFORM],
-  probeVersion = (path) => execFileSync(path, ['--version'], { encoding: 'utf8' }).trim(),
-) {
-  requireFile(nodePath, 'staged Linux Node runtime');
-  if (!pin) throw new Error(`no ${LINUX_PLATFORM} entry in scripts/vendor/bundled-node.mjs`);
-  const measured = {
-    version: probeVersion(nodePath),
-    bytes: statSync(nodePath).size,
-    sha256: sha256(nodePath),
-  };
-  const problems = [];
-  if (measured.version !== pin.version) problems.push(`version=${measured.version}, declared=${pin.version}`);
-  if (measured.bytes !== pin.bytes) problems.push(`bytes=${measured.bytes}, declared=${pin.bytes}`);
-  if (measured.sha256 !== pin.sha256) problems.push(`sha256=${measured.sha256}, declared=${pin.sha256}`);
-  if (problems.length > 0) {
-    throw new Error(`staged Linux Node is not the pinned runtime: ${problems.join('; ')}`);
+/** Verify ownership of an existing `outDir` and remove it before staging. */
+function assertAndCleanOwnedOutput(outDir, version) {
+  if (!existsSync(outDir)) return;
+  const info = lstatSync(outDir);
+  if (info.isSymbolicLink() || !info.isDirectory()) {
+    throw new Error(`output path must be a real directory, not a link or file: ${outDir}`);
   }
-  return measured;
+  const entries = readdirSync(outDir);
+  const status = parseOwnedMarker(outDir, version);
+  if (!status.exists && entries.length > 0) {
+    throw new Error(`refusing non-empty output directory not created by this producer: ${outDir}`);
+  }
+  if (status.exists) {
+    if (status.invalidJson) throw new Error(`output ownership marker is not valid JSON: ${status.marker}`);
+    if (!status.owned) throw new Error(`output ownership marker does not match ${LINUX_PLATFORM} ${version}: ${status.marker}`);
+  }
+  rmSync(outDir, { recursive: true, force: true });
 }
 
-export const LINUX_LAUNCHER_DIR = join('apps', 'desktop', 'linux-launcher');
-/** Where the .deb carries the aggregate NOTICE (tauri.linux.conf.json bundle.linux.deb.files). */
-export const DEB_NOTICE_PATH = join('usr', 'share', 'doc', 'flowmic', 'NOTICE');
+/** Remove leftover `.staging-<version>-*` siblings owned by this script from an earlier killed run. */
+function cleanOwnedStagingSiblings(outDir, version) {
+  const resolvedOut = resolve(outDir);
+  const outParent = dirname(resolvedOut);
+  if (!existsSync(outParent)) return;
+  const prefix = `.staging-${basename(resolvedOut)}-`;
+  for (const name of readdirSync(outParent)) {
+    if (!name.startsWith(prefix)) continue;
+    const candidate = join(outParent, name);
+    const info = lstatSync(candidate);
+    if (info.isSymbolicLink() || !info.isDirectory()) continue;
+    const status = parseOwnedMarker(candidate, version);
+    const removable = status.exists ? status.owned : readdirSync(candidate).length === 0;
+    if (removable) rmSync(candidate, { recursive: true, force: true });
+  }
+}
 
-/** Compile the NR-107 launcher with the build distro's C compiler. It must be
- *  compiled on the oldest glibc we support (the 22.04 build distro), and the
- *  runtime dependency gate then proves it links against libc only. */
+/** Compile the NR-107 launcher with the build distro's C compiler. */
 export function buildLinuxLauncher({ source, output }) {
   const compiler = process.env.FLOWMIC_CC || 'cc';
   const result = spawnSync(
@@ -255,14 +259,6 @@ export function buildLinuxLauncher({ source, output }) {
     );
   }
   return requireFile(output, 'compiled Linux launcher');
-}
-
-/** README-LINUX.txt with the release version filled in; refuses a template
- *  that still carries a placeholder after rendering. */
-export function renderLinuxReadme(template, version) {
-  const text = template.replaceAll('{{VERSION}}', version);
-  if (/\{\{[A-Z_]+\}\}/.test(text)) throw new Error('README-LINUX.txt has an unrendered placeholder');
-  return text;
 }
 
 function copyWithSidecar(source, outDir) {
@@ -285,11 +281,19 @@ export function stageLinuxArtifacts({
   extractBundle = extractLinuxBundle,
   buildLauncher = buildLinuxLauncher,
   runtimeDepsGate = runLinuxRuntimeDepsGate,
+  glibcCeilingGate = runLinuxGlibcCeilingGate,
+  shippedBytesGate = verifyLinuxShippedBytes,
   renameDeb = renameDebPackage,
+  osReleasePath = '/etc/os-release',
   log = (message) => console.log(`· ${message}`),
 }) {
   if (!outDir) throw new Error('outDir is required');
   if (!version) throw new Error('version is required');
+
+  // Remove any stale owned `<version>` directory and leftover `.staging-*`
+  // siblings upfront so a failed or killed run never leaves partial/stale files behind.
+  assertAndCleanOwnedOutput(outDir, version);
+  cleanOwnedStagingSiblings(outDir, version);
 
   const releaseDir = join(targetDir, 'release');
   const tauriDeb = findVersionedArtifact(join(releaseDir, 'bundle', 'deb'), version, '.deb');
@@ -304,9 +308,7 @@ export function stageLinuxArtifacts({
   verifyPinnedNode(stagedNode, pin, probeVersion);
   verifyBuildStamp(executable, expectedBuildSha);
 
-  // NR-114: from here on `deb` is the rewritten file (same name, Package:
-  // flowmic). The Tauri output in target/ is left as Tauri wrote it, so a
-  // re-run starts from the same input.
+  // NR-114: from here on `deb` is the rewritten file (same name, Package: flowmic).
   const renameRoot = join(repoRoot, '.local');
   mkdirSync(renameRoot, { recursive: true });
   const renameScratch = mkdtempSync(join(renameRoot, 'linux-deb-named-'));
@@ -319,7 +321,8 @@ export function stageLinuxArtifacts({
     log(`set the .deb package name (${basename(deb)})`);
     return stageFromNamedDeb({
       repoRoot, version, expectedBuildSha, pin, probeVersion, extractBundle, buildLauncher,
-      runtimeDepsGate, log, outDir, deb, executable, stagedNode, serverJs, serverPackage, nodeModules, notice,
+      runtimeDepsGate, glibcCeilingGate, shippedBytesGate, osReleasePath, log, outDir,
+      deb, executable, stagedNode, serverJs, serverPackage, nodeModules, notice,
     });
   } finally {
     rmSync(renameScratch, { recursive: true, force: true });
@@ -328,18 +331,9 @@ export function stageLinuxArtifacts({
 
 function stageFromNamedDeb({
   repoRoot, version, expectedBuildSha, pin, probeVersion, extractBundle, buildLauncher,
-  runtimeDepsGate, log, outDir, deb, executable, stagedNode, serverJs, serverPackage, nodeModules, notice,
+  runtimeDepsGate, glibcCeilingGate, shippedBytesGate, osReleasePath, log, outDir,
+  deb, executable, stagedNode, serverJs, serverPackage, nodeModules, notice,
 }) {
-  // NR-107 follow-up: the AppImage is no longer built or shipped. It needs
-  // libfuse2, which a stock Ubuntu 22.04 desktop does not have, so it failed
-  // silently exactly like the pre-NR-107 portable binary.
-  //
-  // Validate bytes INSIDE the deliverable. A same-version deb left
-  // over from an earlier commit has a perfectly plausible filename, while the
-  // adjacent release executable says nothing about what was already packed.
-  // Tauri patches bundle-type metadata into each executable, so equality with
-  // the adjacent executable is not a stable contract; the embedded source
-  // stamp and exact Node pin are the two content identities that are.
   for (const [kind, artifactPath] of [['deb', deb]]) {
     const measured = verifyArtifactPayload({
       kind,
@@ -353,9 +347,7 @@ function stageFromNamedDeb({
     });
     log(`verified ${kind} payload (exe ${measured.executableSha256.slice(0, 12)}…, node ${measured.nodeSha256.slice(0, 12)}…)`);
   }
-  // NR-107: build the portable launcher and README, then run the runtime
-  // dependency gate on the exact bytes that will ship, all BEFORE the output
-  // directory is claimed — a red gate leaves nothing behind that looks shippable.
+
   const launcherSource = requireFile(join(repoRoot, LINUX_LAUNCHER_DIR, 'flowmic-launcher.c'), 'Linux launcher source');
   const readmeTemplate = requireFile(join(repoRoot, LINUX_LAUNCHER_DIR, 'README-LINUX.txt'), 'README-LINUX.txt template');
   const scratchRoot = join(repoRoot, '.local');
@@ -378,9 +370,14 @@ function stageFromNamedDeb({
       readmePath: readme,
       log,
     });
+    glibcCeilingGate({
+      executable,
+      launcherPath: launcher,
+      node: stagedNode,
+      resourcesDir: nodeModules,
+      log,
+    });
     launcherBytes = readFileSync(launcher);
-    // No `DEV:` placeholder ships (linux-dev-copy-gate.mjs). Before the
-    // output is claimed, like the dependency gate above.
     assertNoDevCopy('the Linux portable bundle', [
       { file: 'flowmic-desktop (launcher)', bytes: launcherBytes },
       { file: 'README-LINUX.txt', bytes: Buffer.from(readmeText, 'utf8') },
@@ -388,50 +385,93 @@ function stageFromNamedDeb({
   } finally {
     rmSync(launcherScratch, { recursive: true, force: true });
   }
-  prepareOwnedOutput(outDir, version);
 
-  const copied = [copyWithSidecar(deb, outDir)];
-  for (const artifact of copied) log(`staged ${artifact.name} (${artifact.bytes} bytes)`);
+  const resolvedOutDir = resolve(outDir);
+  const outParent = dirname(resolvedOutDir);
+  mkdirSync(outParent, { recursive: true });
+  const stagingDir = mkdtempSync(join(outParent, `.staging-${basename(resolvedOutDir)}-`));
+  try {
+    writeFileSync(
+      join(stagingDir, OUTPUT_MARKER),
+      `${JSON.stringify({ owner: 'package-linux-local', platform: LINUX_PLATFORM, version, staging: true })}\n`,
+    );
+    const stagedDeb = copyWithSidecar(deb, stagingDir);
+    log(`staged ${stagedDeb.name} (${stagedDeb.bytes} bytes)`);
 
-  const portableDir = join(outDir, LINUX_PORTABLE_DIR_NAME);
-  if (existsSync(portableDir)) {
-    const portableInfo = lstatSync(portableDir);
-    if (portableInfo.isSymbolicLink() || !portableInfo.isDirectory()) {
-      throw new Error(`refusing to replace portable path that is not a real directory: ${portableDir}`);
+    const portableDir = join(stagingDir, LINUX_PORTABLE_DIR_NAME);
+    mkdirSync(join(portableDir, 'resources'), { recursive: true });
+    writeFileSync(join(portableDir, 'flowmic-desktop'), launcherBytes);
+    copyFileSync(executable, join(portableDir, LINUX_PORTABLE_REAL_EXE));
+    copyFileSync(stagedNode, join(portableDir, 'node'));
+    copyFileSync(notice, join(portableDir, 'NOTICE'));
+    writeFileSync(join(portableDir, 'README-LINUX.txt'), readmeText);
+    copyFileSync(serverJs, join(portableDir, 'resources', 'server.js'));
+    copyFileSync(serverPackage, join(portableDir, 'resources', 'package.json'));
+    cpSync(nodeModules, join(portableDir, 'resources', 'node_modules'), {
+      recursive: true,
+      dereference: true,
+    });
+    if (process.platform !== 'win32') {
+      chmodSync(join(portableDir, 'flowmic-desktop'), 0o755);
+      chmodSync(join(portableDir, LINUX_PORTABLE_REAL_EXE), 0o755);
+      chmodSync(join(portableDir, 'node'), 0o755);
     }
-    rmSync(portableDir, { recursive: true, force: true });
-  }
-  mkdirSync(join(portableDir, 'resources'), { recursive: true });
-  writeFileSync(join(portableDir, 'flowmic-desktop'), launcherBytes);
-  copyFileSync(executable, join(portableDir, LINUX_PORTABLE_REAL_EXE));
-  copyFileSync(stagedNode, join(portableDir, 'node'));
-  copyFileSync(notice, join(portableDir, 'NOTICE'));
-  writeFileSync(join(portableDir, 'README-LINUX.txt'), readmeText);
-  copyFileSync(serverJs, join(portableDir, 'resources', 'server.js'));
-  copyFileSync(serverPackage, join(portableDir, 'resources', 'package.json'));
-  cpSync(nodeModules, join(portableDir, 'resources', 'node_modules'), {
-    recursive: true,
-    dereference: true,
-  });
-  if (process.platform !== 'win32') {
-    chmodSync(join(portableDir, 'flowmic-desktop'), 0o755);
-    chmodSync(join(portableDir, LINUX_PORTABLE_REAL_EXE), 0o755);
-    chmodSync(join(portableDir, 'node'), 0o755);
-  }
 
-  // Re-check the COPIES that go into the archive. A correct staging source does
-  // not prove a downstream copy completed intact.
-  verifyPinnedNode(join(portableDir, 'node'), pin, probeVersion);
-  verifyBuildStamp(join(portableDir, LINUX_PORTABLE_REAL_EXE), expectedBuildSha);
-  const portable = packPortable({
-    outDir,
-    version,
-    platform: LINUX_PLATFORM,
-    dirName: LINUX_PORTABLE_DIR_NAME,
-    log,
-  });
-  log(`staged ${portable.zipName} (${portable.size} bytes)`);
-  return { deb: copied[0], portableDir, portable };
+    verifyPinnedNode(join(portableDir, 'node'), pin, probeVersion);
+    verifyBuildStamp(join(portableDir, LINUX_PORTABLE_REAL_EXE), expectedBuildSha);
+    const portable = packPortable({
+      outDir: stagingDir,
+      version,
+      platform: LINUX_PLATFORM,
+      dirName: LINUX_PORTABLE_DIR_NAME,
+      log,
+    });
+    log(`staged ${portable.zipName} (${portable.size} bytes)`);
+    rmSync(portableDir, { recursive: true, force: true });
+
+    const marker = {
+      owner: 'package-linux-local',
+      platform: LINUX_PLATFORM,
+      version,
+      commitSha: expectedBuildSha,
+      debSha256: stagedDeb.sha256,
+      zipSha256: portable.hash,
+      buildOs: readOsRelease(osReleasePath),
+    };
+    writeFileSync(join(stagingDir, OUTPUT_MARKER), `${JSON.stringify(marker, null, 2)}\n`);
+
+    // Final check on the actual deliverable `.deb` and `.zip` bytes before claiming `outDir`.
+    const gateRes = shippedBytesGate({
+      debPath: stagedDeb.path,
+      zipPath: portable.zipPath,
+      version,
+      expectedBuildSha,
+      repoRoot,
+      pin,
+      probeVersion,
+      log,
+    });
+    if (gateRes?.debSha256 !== stagedDeb.sha256) {
+      throw new Error(
+        `shipped-bytes gate verified .deb sha256 (${gateRes?.debSha256 ?? 'missing'}) does not match staged ${stagedDeb.sha256}`,
+      );
+    }
+    if (gateRes?.zipSha256 !== portable.hash) {
+      throw new Error(
+        `shipped-bytes gate verified .zip sha256 (${gateRes?.zipSha256 ?? 'missing'}) does not match staged ${portable.hash}`,
+      );
+    }
+
+    if (process.platform !== 'win32') chmodSync(stagingDir, 0o755);
+    renameSync(stagingDir, outDir);
+    return {
+      deb: { ...stagedDeb, path: join(outDir, stagedDeb.name) },
+      portable: { ...portable, zipPath: join(outDir, portable.zipName) },
+      marker,
+    };
+  } finally {
+    rmSync(stagingDir, { recursive: true, force: true });
+  }
 }
 
 function parseArgs(argv) {

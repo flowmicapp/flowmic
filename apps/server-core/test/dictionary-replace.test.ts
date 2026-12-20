@@ -150,3 +150,87 @@ describe('buildDictionaryReplacer — the split is by script, not by ASCII-ness'
     expect(r.apply('Größe der datei')).toBe('Größe der datei');
   });
 });
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Card R2 (2026-12-16, FlowMic Solo round) — one longest-first pass over both
+// kinds of surface; the Latin part of a mixed wrong form ignores case and
+// spacing; nothing inside an already correct term is touched; `heardAs` is a
+// hint and is never replaced. Source: Solo research R5 §0-3 (measured: with
+// `FlowMic` also listed, "flowmic 烧录" was never replaced, because the worded
+// pass rewrote "flowmic" first and the exact boundaryless pass then missed).
+// REVERSE CONTROLS seen red 2026-12-16 (`npx vitest run test/dictionary-replace.test.ts`):
+//   · byWeightDesc flipped to shortest-first ⇒ 「the owner example」 and
+//     「regardless of case and spacing」 red;
+//   · `rule.heardAs` fed to addSurface ⇒ 「heardAs is a hint」 red.
+// ─────────────────────────────────────────────────────────────────────────────
+describe('buildDictionaryReplacer — card R2: one pass, mixed forms, protected terms', () => {
+  const owner = [
+    { canonical: 'FlowMic' },
+    { canonical: 'FlowMic Solo', aliases: ['flowmic 烧录'] },
+  ];
+
+  it('the owner example: a mixed wrong form wins over its own Latin half (ordering)', () => {
+    const r = buildDictionaryReplacer(owner);
+    expect(r.apply('今天用 flowmic 烧录写代码')).toBe('今天用 FlowMic Solo写代码');
+    // the same rules listed the other way round: order of the rules is not order of the pass
+    const r2 = buildDictionaryReplacer([...owner].reverse());
+    expect(r2.apply('今天用 flowmic 烧录写代码')).toBe('今天用 FlowMic Solo写代码');
+  });
+
+  it('the Latin part of a mixed form matches regardless of case and spacing', () => {
+    const r = buildDictionaryReplacer(owner);
+    expect(r.apply('用flowmic烧录')).toBe('用FlowMic Solo');
+    expect(r.apply('用 FLOWMIC  烧录 了')).toBe('用 FlowMic Solo 了');
+    expect(r.apply('用 FlowMic烧录')).toBe('用 FlowMic Solo');
+    const r2 = buildDictionaryReplacer([{ canonical: 'FlowMic Solo', aliases: ['flowmic烧录'] }]);
+    expect(r2.apply('用 flowmic 烧录')).toBe('用 FlowMic Solo');
+  });
+
+  it('Latin word boundaries still hold at the Latin edge of a mixed form', () => {
+    const r = buildDictionaryReplacer([{ canonical: 'WiFi', aliases: ['歪fi'] }]);
+    expect(r.apply('连上歪fi了')).toBe('连上WiFi了');
+    expect(r.apply('歪fifa')).toBe('歪fifa');
+    const r2 = buildDictionaryReplacer(owner);
+    expect(r2.apply('myflowmic 烧录')).toBe('myflowmic 烧录');
+  });
+
+  it('a digit right after the Latin end of a mixed form does not block it, as on main (review finding 7)', () => {
+    const r = buildDictionaryReplacer([{ canonical: 'ChatGPT', aliases: ['聊天GPT'] }, { canonical: 'GPT' }]);
+    expect(r.apply('用聊天GPT4o写')).toBe('用ChatGPT4o写'); // main gave this; R2 had lost it
+    expect(r.apply('聊天gpt-4')).toBe('ChatGPT-4'); // R2's gain, kept
+    expect(r.apply('聊天GPTx')).toBe('聊天GPTx'); // a letter still blocks
+    // A pure Latin form keeps its full word boundary: GPT is not cut out of GPT4o.
+    expect(r.apply('GPT4o and gpt')).toBe('GPT4o and GPT');
+  });
+
+  it('a CJK run of a mixed form stays exact (no partial CJK match)', () => {
+    const r = buildDictionaryReplacer(owner);
+    expect(r.apply('flowmic 烧')).toBe('FlowMic 烧'); // only the worded half applies
+  });
+
+  it('nothing inside an already correct term is touched', () => {
+    const r = buildDictionaryReplacer([
+      { canonical: '角色纠错' },
+      { canonical: '纠正', aliases: ['色纠'] },
+      { canonical: 'FlowMic Solo' },
+      { canonical: 'solo mode', aliases: ['Solo'] },
+    ]);
+    expect(r.apply('角色纠错还是不行')).toBe('角色纠错还是不行');
+    expect(r.apply('FlowMic Solo 很快')).toBe('FlowMic Solo 很快');
+    // outside a correct term the alias still applies
+    expect(r.apply('色纠一下')).toBe('纠正一下');
+    expect(r.apply('a solo run')).toBe('a solo mode run');
+  });
+
+  it('an alias that starts before a correct term and runs into it is skipped', () => {
+    const r = buildDictionaryReplacer([{ canonical: 'FlowMic Solo' }, { canonical: 'X', aliases: ['用 flowmic'] }]);
+    expect(r.apply('今天用 FlowMic Solo写')).toBe('今天用 FlowMic Solo写');
+  });
+
+  it('heardAs is a hint: never replaced, and does not count as a rule', () => {
+    const r = buildDictionaryReplacer([{ canonical: 'Creem', heardAs: ['cream'] }, { canonical: '轻记录', heardAs: ['清记录'] }]);
+    expect(r.apply('a cup of cream')).toBe('a cup of cream');
+    expect(r.apply('先清记录再说')).toBe('先清记录再说');
+    expect(r.ruleCount).toBe(1); // 'creem' (case surface of the canonical) only
+  });
+});

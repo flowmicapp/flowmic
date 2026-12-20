@@ -22,6 +22,7 @@ import 'dart:typed_data';
 
 import 'package:flowmic/generated/flowmic_events.g.dart';
 import 'package:flowmic/src/audio/audio_capture.dart';
+import 'package:flowmic/src/audio/recording_account.dart';
 import 'package:flowmic/src/audio/retained_audio_journal.dart';
 import 'package:flowmic/src/audio/retained_audio_spill.dart';
 import 'package:flowmic/src/audio/retained_audio_store.dart';
@@ -281,20 +282,20 @@ void main() {
           contains(PendingRecoveryAction.retryNow));
     });
 
-    test('🔴 a cancelled recording is listed — O-5 needs somewhere to delete it',
+    test('🔴 RECL: a cancelled recording is hidden from the pending list',
         () async {
       final _Rig rig = await _Rig.open();
       addTearDown(rig.dispose);
       await rig.writeJournal(
           id: 'rec-x', bytes: kBytesPerSecond, cancelled: true);
+      await rig.writeJournal(id: 'rec-keep', bytes: kBytesPerSecond);
 
       final List<PendingRecoveryItem> rows = await rig.pending.list();
 
-      expect(rows.single.state, PendingRecoveryState.cancelled);
-      expect(rows.single.actions,
-          <PendingRecoveryAction>{PendingRecoveryAction.delete},
-          reason: 'the recovery leg must never feed it back, and the user is '
-              'the only one who may remove it');
+      expect(rows.map((PendingRecoveryItem e) => e.id).toList(),
+          <String>['rec-keep'],
+          reason: 'RECL replaces O-5 for cancels: cancelled is hidden at once '
+              'and deleted on next start, while real unrecovered audio stays');
     });
 
     test('an unknown server puts every recording in the tier-C sentence',
@@ -482,15 +483,16 @@ void main() {
               'reads as a delete that failed');
     });
 
-    test('🔴 cancelled audio is exactly what this delete is for (O-5)',
+    test('🔴 RECL: cancelled is hidden while non-cancelled unverified audio is still deletable',
         () async {
       final _Rig rig = await _Rig.open();
       addTearDown(rig.dispose);
       await rig.writeJournal(
-          id: 'rec-7', bytes: kBytesPerSecond, cancelled: true);
+          id: 'rec-7-cancel', bytes: kBytesPerSecond, cancelled: true);
+      await rig.writeJournal(id: 'rec-7', bytes: kBytesPerSecond);
 
       final PendingRecoveryItem item = (await rig.pending.list()).single;
-      expect(item.state, PendingRecoveryState.cancelled);
+      expect(item.id, 'rec-7');
       await rig.pending.delete(item);
 
       expect(File(rig.pathOf('rec-7.pcm')).existsSync(), isFalse);
@@ -642,7 +644,35 @@ void main() {
       final PendingRecoveryItem item = (await rig.pending.list()).single;
       expect(item.state, PendingRecoveryState.emptyResult);
       expect(item.actions.contains(PendingRecoveryAction.retryNow), isTrue);
-      expect(item.awaitingTranscription, isTrue);
+      expect(item.awaitingTranscription, isFalse);
+
+      // Item 3: otherAccount stays true for emptyResult under another account.
+      final PendingRecoveryItem other = PendingRecoveryStore.itemOf(
+        cancelled: false,
+        manifest: RecordingManifest(
+          recordingId: 'rec-other-empty',
+          recoveryState: RecoveryQueueState.settledUnverified,
+          configSnapshot: const <String, Object?>{
+            kConfigSnapshotAccount: 'a-other',
+          },
+          attempts: <JournalAttempt>[
+            JournalAttempt(
+              attemptId: 'a0',
+              startedAtMs: 0,
+              kind: RecoveryAttemptKind.autoRetry.wire,
+              outcome: JournalAttempt.outcomeSettledUnverified,
+              failureCode: RecoverySettleRefusal.emptyResult.name,
+            ),
+          ],
+        ),
+        tier: null,
+        durationMs: kBytesPerSecond,
+        currentAccount: 'a-current',
+      );
+      expect(other.state, PendingRecoveryState.emptyResult);
+      expect(other.awaitingTranscription, isFalse);
+      expect(other.otherAccount, isTrue);
+      expect(other.actions, <PendingRecoveryAction>{PendingRecoveryAction.delete});
     });
 
     test('🔴 the user pressing it and getting nothing back closes it',

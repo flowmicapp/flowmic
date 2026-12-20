@@ -5,8 +5,10 @@
 // model actually received.
 
 import { EventEmitter } from 'node:events';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { log } from '../src/log';
 import { SttSessionBridge } from '../src/engine/stt-session';
+import { PolishSpeculation } from '../src/engine/stt-session-speculation';
 import { SttEngineOrchestrator } from '../src/stt/orchestrator-core';
 import { __resetPolishCacheForTest, POLISH_SYSTEM_PROMPT } from '../src/stt/stt-polish';
 import { CONTEXT_CLOSE } from '../src/stt/stt-polish-piece';
@@ -15,6 +17,7 @@ import type { AudioSession } from '../src/stt/audio/session';
 import type { SttEngineId, LlmConfig, LlmProtocol } from '@flowmic/protocol';
 import type { SttEngine, EngineState } from '../src/stt/engines/base';
 import type { LlmEvent, LlmStreamer } from '../src/compose/llm';
+import { fastestOf } from './helpers/timing';
 
 class FakeEngine extends EventEmitter implements SttEngine {
   private _state: EngineState = 'closed';
@@ -187,16 +190,21 @@ describe('card INC-1f — polish while speaking, on the wire', () => {
 describe('card INC-1f — the release does not serialise behind an in-flight piece', () => {
   beforeEach(() => __resetPolishCacheForTest());
   it('🔴 the tail is requested while the last background piece is still in flight', async () => {
-    const r = run({ speculative: true, delayMs: (p) => (p === B || p === TAIL ? 250 : 0) });
-    await tick(); r.bridge.pushChunk(0, pcm(300), 0);
-    interim(r, `${A} then we`, `${A} then`); await tick(10);
-    interim(r, `${A} ${B} and after`, `${A} ${B} and`); await tick(10); // B is now in flight (250 ms)
-    r.phase.after = true; r.eng.finalOnFlush = `${A} ${B} ${TAIL}`;
-    const t0 = Date.now();
-    await r.bridge.finish(); r.bridge.dispose();
-    expect(Date.now() - t0).toBeLessThan(450); // serial would be >= 250 (B) + 250 (tail)
-    expect(finals(r)[0]).toMatchObject({ text: `${cap(A)} ${cap(B)} ${cap(TAIL)}`, polish: 'applied' });
-  });
+    const min = await fastestOf(450, async () => {
+      __resetPolishCacheForTest();
+      const r = run({ speculative: true, delayMs: (p) => (p === B || p === TAIL ? 250 : 0) });
+      await tick(); r.bridge.pushChunk(0, pcm(300), 0);
+      interim(r, `${A} then we`, `${A} then`); await tick(10);
+      interim(r, `${A} ${B} and after`, `${A} ${B} and`); await tick(10); // B is now in flight (250 ms)
+      r.phase.after = true; r.eng.finalOnFlush = `${A} ${B} ${TAIL}`;
+      const t0 = Date.now();
+      await r.bridge.finish(); r.bridge.dispose();
+      const dt = Date.now() - t0;
+      expect(finals(r)[0]).toMatchObject({ text: `${cap(A)} ${cap(B)} ${cap(TAIL)}`, polish: 'applied' });
+      return dt;
+    });
+    expect(min).toBeLessThan(450); // serial would be >= 250 (B) + 250 (tail)
+  }, 120_000);
 });
 
 describe('card INC-1f — the pause before a soft cut (design §9 addendum, measured)', () => {
@@ -242,11 +250,61 @@ describe('card INC-1f — who may speculate', () => {
     expect(speculationArmed({ ...base, mode: 'organize' })).toBe(false);
     expect(speculationArmed({ ...base, continuous: true })).toBe(false);
     expect(speculationArmed({ ...base, recoveryLeg: true })).toBe(false);
+    expect(speculationArmed({ ...base, polishWhen: 'needed' })).toBe(false);
   });
   it('T15 the switch: unset/empty/off ⇒ off, on ⇒ on, anything else throws at boot', () => {
     expect(readPolishSpeculativeFromEnv({})).toBe(false);
     expect(readPolishSpeculativeFromEnv({ FLOWMIC_POLISH_SPECULATIVE: 'off' })).toBe(false);
     expect(readPolishSpeculativeFromEnv({ FLOWMIC_POLISH_SPECULATIVE: 'on' })).toBe(true);
     expect(() => readPolishSpeculativeFromEnv({ FLOWMIC_POLISH_SPECULATIVE: 'yes' })).toThrow(/FLOWMIC_POLISH_SPECULATIVE/);
+  });
+});
+
+describe('card INC-1f — speculation throw and meter resilience', () => {
+  beforeEach(() => {
+    __resetPolishCacheForTest();
+    for (const level of ['info', 'warn', 'error'] as const) vi.spyOn(log, level).mockImplementation(() => {});
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('throwing meter in background piece produces no unhandledRejection, logs error, and avoids retry', async () => {
+    const rejections: unknown[] = [];
+    const onRej = (err: unknown): void => { rejections.push(err); };
+    process.on('unhandledRejection', onRej);
+    try {
+      const seenPieces: string[] = [];
+      const streamerFor = (): LlmStreamer => async function* (opts): AsyncGenerator<LlmEvent> {
+        const piece = pieceOf(opts.user);
+        seenPieces.push(piece);
+        yield { kind: 'done', full: cap(piece), usage: { tokens_in: 12, tokens_out: 4 } };
+      };
+      const spec = new PolishSpeculation({
+        polish: { llm: { cfg: CFG, source: 'user' }, deps: { streamerFor } },
+        meter: () => { throw new Error('spec meter boom'); },
+        pure: (raw) => raw,
+      });
+      spec.onInterim(0, `${A} and then`, `${A} and`, 'en');
+      await tick(30); // let background pump + unhandledRejection tick settle
+      expect(rejections).toEqual([]);
+      expect(vi.mocked(log.error)).toHaveBeenCalledWith('llm usage NOT recorded — the polish meter threw', expect.any(Object));
+      const assembled = await spec.polishFinal(`${A} and then`, 0, false);
+      expect(assembled?.result.text).toBe(`${cap(A)} ${cap('and then')}`);
+      expect(assembled?.result.applied).toBe(true);
+      expect(seenPieces).toEqual([A, 'and then']); // A was NOT retried after meter threw
+      spec.dispose();
+    } finally {
+      process.off('unhandledRejection', onRej);
+    }
+  });
+
+  it('throwing pure transform in onInterim does not crash caller', () => {
+    const spec = new PolishSpeculation({
+      polish: { llm: { cfg: CFG, source: 'user' } },
+      meter: () => undefined,
+      pure: () => { throw new Error('pure transform boom'); },
+    });
+    expect(() => spec.onInterim(0, A, A, 'en')).not.toThrow();
+    expect(spec.polishFinal(A, 0, false)).toBeNull();
+    spec.dispose();
   });
 });

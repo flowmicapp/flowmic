@@ -108,6 +108,20 @@ extension RecoveryJournalLegWire on RecoveryJournalLeg {
       });
       return const _AttemptResult(refusedByGate: true);
     }
+    bool sawSttError = false;
+    final StreamSubscription<SttStall> errImmSub =
+        _session.fsm.sttErrorImmediate.listen((SttStall _) {
+      if (!_session.articles.attempts.wasYielded(identity.attemptId)) {
+        sawSttError = true;
+      }
+    });
+    final StreamSubscription<SttStall> errRetrySub =
+        _session.fsm.sttRetryableErrors.listen((SttStall _) {
+      if (!_session.articles.attempts.wasYielded(identity.attemptId)) {
+        sawSttError = true;
+      }
+    });
+    final _EngineWait? engineWait = _engineWaitFor(c, identity); // KL-3
     final BackfillStart start = _session.beginBackfill(
       mode: FlowMode.realtime,
       sourceLang: sourceLang,
@@ -115,6 +129,9 @@ extension RecoveryJournalLegWire on RecoveryJournalLeg {
       identity: identity,
     );
     if (!start.ok) {
+      await engineWait?.cancel();
+      await errImmSub.cancel();
+      await errRetrySub.cancel();
       // 🔴 CARD WB-6 — WHICH refusal is carried out, because the two lead the
       // person to opposite actions. The gate is still the only authority on
       // whether this may start; this reads the answer it gave, it does not
@@ -176,6 +193,43 @@ extension RecoveryJournalLegWire on RecoveryJournalLeg {
     // Codex rc3 ⑥ — the wait ended without this attempt's result.
     bool awaitingVerdict = false;
     try {
+      // KL-3 — not a byte before the relay names this session's engine.
+      // PH-5 — no engine and no refusal in time is a failed attempt (budget,
+      // backoff, the card's sentence), not a hold that repeats for ever.
+      final _EngineCheck? check = engineWait == null
+          ? null
+          : await _engineCheck(engineWait, identity);
+      // Yielded to live speech while waiting on engine status: return the gate
+      // refusal before hold / noAnswer so no attempt or backoff is spent.
+      if (check == _EngineCheck.yielded ||
+          _session.articles.attempts.wasYielded(identity.attemptId)) {
+        return const _AttemptResult(refusedByGate: true);
+      }
+      if (check == _EngineCheck.hold) {
+        _session.abortBackfill();
+        return const _AttemptResult(refusedByGate: true);
+      }
+      if (check == _EngineCheck.noAnswer) {
+        _session.abortBackfill();
+        return const _AttemptResult(timeoutKind: kEngineNoAnswerCode);
+      }
+      if (check == _EngineCheck.refused) {
+        String? code = engineWait?.refusalCode;
+        final bool sendDiscard = !(engineWait?.refusedBeforeOpen ?? false);
+        final StreamSubscription<SttStall>? sub = code == null
+            ? _session.sttStalled.listen((SttStall s) => code ??= s.code)
+            : null;
+        try {
+          _session.abortBackfill(sendDiscardStop: sendDiscard);
+        } finally {
+          await sub?.cancel();
+        }
+        return _AttemptResult(
+          refusalCode: code,
+          timeoutKind: 'stall_${SttStallReason.engineError.name}',
+          sawError: true,
+        );
+      }
       final ({int frames, bool whole}) fed =
           await _streamRange(c, identity, clocks);
       framesEmitted = fed.frames;
@@ -245,10 +299,13 @@ extension RecoveryJournalLegWire on RecoveryJournalLeg {
         refusalCode: w.stallCode ?? refusalCode,
         linkLost: linkLost,
         fedWholeRange: fed.whole,
+        sawError: sawSttError || refusalCode != null || w.stallCode != null,
       );
     } finally {
       await interims.cancel();
       await finalsSub.cancel();
+      await errImmSub.cancel();
+      await errRetrySub.cancel();
       // Card RC-N — the wait is over. The cursor stops answering for frames
       // that name nobody; this attempt's own frames still find it
       // (`ArticleScribe.concludeReplay`).

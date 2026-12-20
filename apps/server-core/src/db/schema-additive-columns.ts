@@ -105,7 +105,9 @@ export const ADDITIVE_TEXT_COLUMNS: Readonly<Record<string, readonly string[]>> 
   // `machine_uid`/`pcid`: those two describe a fact about a machine that will
   // reconnect, while these two describe WHO MINTED THE ROW — and no connection
   // can tell us that after the fact. A sweep here could only invent an answer.
-  pc_devices: ['machine_uid', 'pcid', 'home_node', 'client', 'client_version', 'target_caps', 'room_kind', 'room_expires_at'],
+  // NR-212 `absent_reason` / `absent_reason_at` — NULL on a legacy row is the
+  // truth: no reason was recorded there (the old in-memory table died with its process).
+  pc_devices: ['machine_uid', 'pcid', 'home_node', 'client', 'client_version', 'target_caps', 'room_kind', 'room_expires_at', 'absent_reason', 'absent_reason_at'],
   mobile_pairings: ['device_uid', 'client', 'client_version'],
   // Q2 (2026-08-12) — `users.restriction_reason`, the enumerated reason shown to
   // a restricted account holder. 🔴 IT RIDES THIS LOOP AND ITS SIBLING

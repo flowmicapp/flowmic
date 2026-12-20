@@ -150,7 +150,11 @@ const EXPECTED = {
   // (58 -> 55). Proof is the Ubuntu run with .deb and portable side by side.
   'cfg(target_os = "linux")': 55,
   'cfg(not(target_os = "linux"))': 18,
-  'cfg linux compound': 35,
+  // DN-2 (2026-12-16): compound 35 -> 36, `inject/text_dispatch.rs`
+  // `ConsoleFlattening` carries the same `any(not(target_os = "linux"), test)`
+  // gate as `type_or_paste_routed`, the one function that reads it (clippy's
+  // too_many_arguments on Windows). Grouping only; no Linux branch was added.
+  'cfg linux compound': 36,
   // Non-Windows: not compiled on the lead box. These are the ones that matter.
   //
   // 23 → 24 (2026-09-02, B2-X): `portable::commands::main_window_hwnd` gained
@@ -178,7 +182,14 @@ const EXPECTED = {
   // counted from different starting points, and a naive 24+2 or 23+1+2 would
   // both have been one off from what is actually in this file. 🔴 Same
   // caveat as above: WINDOWS-ONLY proof so far for both bumps.
-  'cfg(not(windows))': 25,
+  // 25 → 27 (2026-12-16, DW-2): `inject/field_check.rs` gives
+  // `console_selection_exit_code` and `read_field_facts` non-Windows twins that
+  // read nothing (console-selection helper answers "attach failed", Stage 1c
+  // facts are `FieldFacts::none()`), the behaviour these platforms had before.
+  // Linux: `cargo test --lib` 1056 passed on dev-vm-11 at the DW-2 merge.
+  // Mac: `cargo test --lib inject::` 304 passed (1 ignored) on flowmic-mac,
+  // a copy of the merged tree in ~/r0137-dw2, stable toolchain.
+  'cfg(not(windows))': 27,
   // 11 → 12 (2026-08-22, the clipboard restore-race fix): ONE new non-Windows
   // arm — `readback::watch`'s inert stub for hosts with no UIA.
   //
@@ -269,7 +280,16 @@ const EXPECTED = {
   // allow(dead_code))` went. No unix branch was added or removed; the unix
   // body of `write_user_only` is byte-for-byte unchanged. Mac run for this
   // count: the card E-D row at the end of the sensitive-surface audit queue.
-  'cfg(unix)': 17,
+  // 17 → 18 (2026-12-16, card DN-1): `socket/net_watch.rs` `interface_addrs`
+  // (getifaddrs). Linux: built and run against the netns rig on dev-vm-11.
+  // Mac (flowmic-mac, ~/r0137, rustc 1.97.1): `cargo check --lib --tests`
+  // clean for this file, and the socket::net_watch tests 9/9 pass, including
+  // the one that enumerates this machine's interfaces.
+  // 18 → 20 (2026-12-17, DW-2): two #[cfg(unix)] test sites in
+  // `inject/field_check_tests.rs` (post-kill reap test using `sleep` child,
+  // `OsStringExt` non-UTF-8 probe test). Executed and passed on Linux
+  // (`cargo test --offline --features app`); not executed on macOS.
+  'cfg(unix)': 20,
   // 32 → 37 (2026-08-24, 0.3.28 card B — the macOS default machine name).
   // Five new sites in `pc_name.rs` / `pc_name_tests.rs`: the two arms of
   // `read_name_half_uncached`, `read_scutil`, `read_hw_model`, and one
@@ -334,7 +354,18 @@ const EXPECTED = {
   // module and its own-integrity smoke test. Windows-SIDE row; the same change
   // adds an uncounted compound `all(not(windows), not(test))` no-op arm of
   // `uipi_preflight`, which is what owes the Mac run.
-  'cfg(windows)': 88,
+  // 88 → 89 (2026-12-16, card DN-1): `socket/net_watch.rs` `interface_addrs`
+  // (GetAdaptersAddresses). Windows-SIDE row; its unix twin is the row above.
+  // 89 → 95 (2026-12-16, DW-2): `inject/field_check.rs` Windows readers
+  // (console-selection helper child and parent, UIA read and its bounded
+  // wrapper, `ES_PASSWORD` read, `read_field_facts`). Windows-SIDE row; the
+  // non-Windows twins are the cfg(not(windows)) row above.
+  // 95 → 96 (2026-12-17, DW-2): Windows readers split into `inject/field_check_win.rs`,
+  // shared `CoUninitGuard` in `inject/msaa_focus.rs`, plus two Windows smoke tests
+  // (`field_check_win_tests.rs`, `msaa_focus_tests.rs`). Type-checked on Linux via
+  // `clippy-driver --target x86_64-pc-windows-msvc -D warnings` against cached
+  // `windows-0.58.0` metadata; Windows runtime tests remain to be run on Windows.
+  'cfg(windows)': 96,
   // 26 → 31 (2026-08-22): five new Windows-only sites in `inject/readback.rs` —
   // the UIA `watch`, its bounded read, the read itself, `POLL_INTERVAL` and the
   // `Duration` import. Windows-SIDE row, so it owes no Mac run; it is here as the
@@ -383,6 +414,15 @@ const EXPECTED = {
   // passes `cfg!(windows)` as the console line-break rule's switch. Macro form:
   // the code compiles on every platform and macOS takes the `false` arm, which
   // is the behaviour it had before. Windows-SIDE row, owes no Mac run.
+  // 6 → 7 (2026-12-16, DW-1 commit 8261c2f52, counted in DN-2):
+  // `inject/text_dispatch.rs::type_or_paste` also reads the console window
+  // class (`ConsoleFlattening::console_window`) only when `cfg!(windows)`;
+  // elsewhere the short-circuit leaves it false, which is the behaviour macOS
+  // had before. Windows-SIDE row; the Mac ran `cargo test --lib --features app`
+  // at ea70c4886 (1092 passed, MAIN's run).
+  // 7 → 6 (2026-12-16, DW-2): `type_or_paste` no longer reads the console
+  // window class itself; Stage 1c hands it a `ConsoleSight`, so the second
+  // `cfg!(windows)` short-circuit in that call is gone. Windows-SIDE row.
   'cfg!(windows)': 6,
 };
 

@@ -49,6 +49,9 @@ class FakeNetworkWatch implements NetworkWatch {
   Stream<void> get returned => _ctl.stream;
 
   @override
+  Stream<void> get lost => const Stream<void>.empty();
+
+  @override
   Future<void> dispose() async => _ctl.close();
 }
 

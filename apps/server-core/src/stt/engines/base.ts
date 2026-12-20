@@ -12,6 +12,7 @@
 // legacy-source-reference-policy ("the new contract wins" — 新契约赢).
 
 import type { SttEngineId } from '@flowmic/protocol';
+import type { PinnedEndpoint } from '../../net/endpoint-dial';
 
 // WP-R23-0: `sherpa-local` (the 7th built-in, in-process offline engine) was
 // folded into the protocol `SttEngineId` union, so the former server-internal
@@ -43,6 +44,12 @@ export interface SttEngineConfig {
    * to baseline (field omitted).
    */
   context?: string;
+  /**
+   * NR-15 — set only for a user-supplied endpoint on the relay
+   * (`withUserEndpointDial`, stt/engine-factory.ts). `defaultEngineFactory` turns
+   * it into the engine's connect/fetch seam and strips it from the config.
+   */
+  dial?: PinnedEndpoint;
 }
 
 export interface InterimResult {

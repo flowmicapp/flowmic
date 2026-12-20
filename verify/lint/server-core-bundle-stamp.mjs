@@ -61,6 +61,7 @@
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 import { ROOT } from './_util.mjs';
+import { listProcesses } from '../process-table.mjs';
 
 import { refuseDirectRun } from '../../scripts/module-entrypoint-guard.mjs';
 
@@ -166,13 +167,54 @@ export function bundleStampDetail({ control, stamps, verdict }, repoVersion) {
   );
 }
 
+/** Set by the parallel delivery gates on the TSC lane's `verify:lint`, to the
+ *  pid of the gate runner (verify/run-delivery-fast.mjs, TSC lane). */
+export const GOLDEN_REBUILDS_ENV = 'FLOWMIC_GATE_SERVER_DIST_REBUILT_BY_GOLDEN';
+
+const PARALLEL_GATE_RUNNER = /run-delivery-(?:fast|release)\.mjs/;
+
+/** True only when `value` is the pid of a parallel gate runner that is an
+ *  ancestor of `pid`. The same variable exported in a shell (`=1`, or a pid
+ *  copied from another run) names no such ancestor, so the sequential gate,
+ *  which never sets it, cannot have the check switched off from outside. An
+ *  unreadable process table answers false: the check runs. */
+export function setByParallelGate(value, { pid = process.pid, readProcs = listProcesses } = {}) {
+  const runner = Number(value);
+  if (!Number.isInteger(runner) || runner <= 1) return false;
+  const table = readProcs();
+  if (!table.ok) return false;
+  const byPid = new Map(table.procs.map((p) => [p.pid, p]));
+  for (let cur = byPid.get(pid), i = 0; cur && i < 64; cur = byPid.get(cur.ppid), i += 1) {
+    if (cur.pid === runner) return PARALLEL_GATE_RUNNER.test(cur.cmd ?? '');
+  }
+  return false;
+}
+
 /**
  * @param {string} [root] — the tree to judge. Defaults to this repo; the drill
  *   passes temp trees so the SKIP path (no bundle) is PROVEN rather than read
  *   off this file's source text.
  */
-export default async function serverCoreBundleStamp(root = ROOT) {
+export default async function serverCoreBundleStamp(root = ROOT, env = process.env, procs = {}) {
   const bundle = path.join(root, ...BUNDLE_REL.split('/'));
+
+  // NR-56: inside the parallel delivery gates the GOLDEN lane rebuilds this
+  // bundle (tsup `clean: true` deletes dist/ first) while this lint runs in the
+  // TSC lane, so a read here could see no file or half of one. The gate sets
+  // this flag on that one lint step (verify/run-delivery-fast.mjs, TSC lane);
+  // the bundle it leaves behind is golden's build of this tree.
+  const flag = env[GOLDEN_REBUILDS_ENV];
+  if (flag !== undefined && setByParallelGate(flag, procs)) {
+    return {
+      status: 'SKIP',
+      detail:
+        `${BUNDLE_REL} is being rebuilt from this tree by the GOLDEN lane of this gate run ` +
+        `(${GOLDEN_REBUILDS_ENV}=${flag}, that run's pid); reading it now would race that build. Outside the parallel gates this check runs.`,
+    };
+  }
+  const ignored = flag === undefined
+    ? ''
+    : ` (${GOLDEN_REBUILDS_ENV}=${flag} ignored: it does not name a parallel gate run this lint is part of)`;
 
   let repoVersion;
   try {
@@ -202,6 +244,6 @@ export default async function serverCoreBundleStamp(root = ROOT) {
   const scan = classifyBundleStamp({ text, repoVersion });
   return {
     status: scan.verdict === 'ok' ? 'PASS' : 'FAIL',
-    detail: bundleStampDetail(scan, repoVersion),
+    detail: `${bundleStampDetail(scan, repoVersion)}${ignored}`,
   };
 }

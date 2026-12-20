@@ -2,7 +2,7 @@
 // of `state.target` (live focus vs. the delivered inject:result) and the lock that
 // freezes the display mid-utterance.
 
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   acceptRecentChannel,
   capsuleVisibleForTest,
@@ -12,6 +12,9 @@ import {
   firePhonePausedForTest,
   firePhoneResumedForTest,
   fireRealAudioStartForTest,
+  fireSttFinalForTest,
+  fireSttInterimForTest,
+  fireTickForTest,
   onConnection,
   speakingForTest,
   onFocusChanged,
@@ -25,7 +28,9 @@ import {
   setConnectionSnapshotFetcher,
   setDirectoryFetcher,
   state,
+  watchdog,
 } from './controller';
+import { LATCH_WATCHDOG_MS } from '../lib/speaking-watchdog';
 import type { ConnectionState } from '../lib/types';
 import { DEFAULT_LOCALE, INJECT_FAIL_REASON, S, setLocale } from '../lib/strings';
 import { INJECT_FAIL_REASON_CATALOGUES } from '../lib/strings/capsule';
@@ -510,5 +515,134 @@ describe('卡 F1 — a phone pause collapses the capsule and touches nothing els
     expect(speakingForTest()).toBe(false); // ⇒ the × is live again
     dismiss(); // …and actually works: dismiss must not be REFUSED
     expect(capsuleVisibleForTest()).toBe(false);
+  });
+});
+
+describe('DT-1b — speaking form always carries a live watchdog', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('late stt:interim after latch starvation re-arms the watchdog and closes again 6 s later', () => {
+    vi.useFakeTimers();
+    let now = 1_000_000;
+    vi.setSystemTime(new Date(now));
+    onConnection({
+      connected: true,
+      registered: true,
+      room_uuid: 'room-1',
+      mobiles: 1,
+      primary: true,
+      channel: 'lan',
+    });
+
+    fireRealAudioStartForTest({ mode: 'realtime' });
+    fireSttInterimForTest({ segment_idx: 0, text: 'hello' });
+    fireTickForTest();
+    expect(state.form).toBe('speaking');
+    expect(state.interim).toBe('hello');
+    expect(state.speakElapsedMs).toBe(0);
+
+    // Starve the 6 s latch watchdog via real tick().
+    now += LATCH_WATCHDOG_MS;
+    vi.setSystemTime(new Date(now));
+    fireTickForTest();
+    expect(state.form).not.toBe('speaking');
+    expect(state.speakElapsedMs).toBeNull();
+    expect(state.interim).toBe('');
+    expect(watchdog.isArmed()).toBe(false);
+
+    // ONE late interim re-arms the watchdog and re-enters speaking.
+    now += 500;
+    vi.setSystemTime(new Date(now));
+    fireSttInterimForTest({ segment_idx: 0, text: 'hello late' });
+    expect.soft(watchdog.isArmed()).toBe(true);
+    fireTickForTest();
+    expect(state.form).toBe('speaking');
+    expect(state.interim).toBe('hello late');
+    expect(state.speakElapsedMs).toBe(LATCH_WATCHDOG_MS + 500);
+
+    // Advance past 6 s again with no frames and tick: capsule closes again.
+    now += LATCH_WATCHDOG_MS;
+    vi.setSystemTime(new Date(now));
+    fireTickForTest();
+    expect(state.form).not.toBe('speaking');
+    expect(state.speakElapsedMs).toBeNull();
+    expect(state.interim).toBe('');
+  });
+
+  it('resumed interims every second for 10 s keep speaking open with latest text and clock', () => {
+    vi.useFakeTimers();
+    let now = 1_500_000;
+    vi.setSystemTime(new Date(now));
+    onConnection({
+      connected: true,
+      registered: true,
+      room_uuid: 'room-1',
+      mobiles: 1,
+      primary: true,
+      channel: 'lan',
+    });
+
+    fireRealAudioStartForTest({ mode: 'realtime' });
+    fireSttInterimForTest({ segment_idx: 0, text: 'start' });
+    fireTickForTest();
+
+    now += LATCH_WATCHDOG_MS;
+    vi.setSystemTime(new Date(now));
+    fireTickForTest();
+    expect(state.form).not.toBe('speaking');
+    expect(watchdog.isArmed()).toBe(false);
+
+    for (let sec = 1; sec <= 10; sec += 1) {
+      now += 1000;
+      vi.setSystemTime(new Date(now));
+      const text = `resumed ${sec}`;
+      fireSttInterimForTest({ segment_idx: 0, text });
+      fireTickForTest();
+      expect(state.form).toBe('speaking');
+      expect(state.interim).toBe(text);
+      expect(watchdog.isArmed()).toBe(true);
+      expect(state.speakElapsedMs).toBe(LATCH_WATCHDOG_MS + sec * 1000);
+    }
+  });
+
+  it('normal utterance (audio:start, interims, final, inject:result) still behaves as before', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2_000_000));
+    onConnection({
+      connected: true,
+      registered: true,
+      room_uuid: 'room-1',
+      mobiles: 1,
+      primary: true,
+      channel: 'lan',
+    });
+
+    fireRealAudioStartForTest({ mode: 'translate' });
+    vi.setSystemTime(new Date(2_001_000));
+    fireSttInterimForTest({ segment_idx: 0, text: 'hello' });
+    fireTickForTest();
+    expect(state.form).toBe('speaking');
+    expect(state.interim).toBe('hello');
+    expect(state.speakElapsedMs).toBe(1000);
+
+    vi.setSystemTime(new Date(2_002_000));
+    fireSttFinalForTest({ segment_idx: 0, text: 'Hello.', is_segment: false });
+    fireTickForTest();
+    expect(state.form).toBe('speaking');
+    expect(state.finalText).toBe('Hello.');
+    expect(state.interim).toBe('');
+    expect(state.segs).toBe(1);
+    expect(state.speakElapsedMs).toBe(2000);
+
+    vi.setSystemTime(new Date(2_002_500));
+    onInjectResult({ ok: true, mode: 'sendinput', inject_target: { window_title: 'Notepad' } });
+    fireTickForTest();
+    expect(state.form).toBe('just_injected');
+    expect(state.injected?.target).toBe('Notepad');
+    expect(state.injected?.metrics).toEqual({ chars: 6, seconds: 2.5 });
+    expect(state.locked).toBe(false);
+    expect(state.speakElapsedMs).toBeNull();
   });
 });

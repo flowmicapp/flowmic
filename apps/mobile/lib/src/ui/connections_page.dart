@@ -44,6 +44,7 @@ import '../session/connections_controller.dart';
 import '../session/endpoint_candidates.dart'
     show CandidateFailure, decodeCandidateFailure;
 import '../session/instance_probe.dart';
+import '../session/image_send_vocabulary.dart' show ImageBatchSummary;
 import '../session/machine_group.dart';
 import '../session/liveness_hold.dart';
 import '../session/pc_presence.dart';
@@ -53,6 +54,8 @@ import '../signaling/http_endpoint.dart' show pairAddressPrefill;
 import '../signaling/state_machine.dart' show SessionState;
 import 'onboarding/onboarding_download_block.dart';
 import 'add_pairing_sheet.dart';
+import 'banner_queue.dart';
+import 'banner_slot.dart';
 import 'cloud_signout_row.dart';
 import 'confirm_dialog.dart';
 import 'connection_card_identity.dart';
@@ -94,7 +97,14 @@ class ConnectionsPage extends StatefulWidget {
     required this.hasUpdate,
     this.onDeliberateEntry,
     this.incomingLinks,
+    this.batchSummaryListenable,
+    this.batchSummary,
+    this.onDismissBatchSummary,
   });
+
+  final Listenable? batchSummaryListenable;
+  final ImageBatchSummary? Function()? batchSummary;
+  final void Function()? onDismissBatchSummary;
 
   /// Card APPLINK-2 — the incoming-OS-link seam. Null (production) builds the
   /// REAL app_links source, never a granted-by-default double; tests inject a
@@ -498,12 +508,17 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
       backgroundColor: FlowMicColors.canvas,
       body: SafeArea(
         child: ListenableBuilder(
-          listenable: Listenable.merge(<Listenable>[widget.connections, widget.appSettings]),
+          listenable: Listenable.merge(<Listenable>[
+            widget.connections,
+            widget.appSettings,
+            ?widget.batchSummaryListenable,
+          ]),
           builder: (BuildContext context, _) {
             final AppStrings s = AppStrings.of(widget.appSettings.locale);
             return Column(
               children: <Widget>[
                 _appBar(s),
+                _connectionsBatchSummaryBannerRouted(this, s),
                 Expanded(child: _body(s)),
               ],
             );
@@ -734,36 +749,8 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
   /// `TextOverflow.ellipsis`, and pin_mismatch_surface_test.dart measures the
   /// RENDERED paragraph (line count > 1, `didExceedMaxLines` false, the box
   /// inside the viewport) rather than `Text.data`.
-  Widget _pinMismatchNotice(AppStrings s) => Container(
-    key: const ValueKey<String>('connections.pinMismatch'),
-    margin: const EdgeInsets.only(bottom: 10),
-    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-    decoration: BoxDecoration(
-      color: FlowMicColors.redSoft,
-      border: Border.all(color: FlowMicColors.red),
-      borderRadius: BorderRadius.circular(14),
-    ),
-    child: Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        // 2026-08-01 owner:「颜色+图标组合，不能只靠颜色」("colour + icon
-        // combination, never colour alone").
-        Icon(Icons.gpp_bad_outlined, size: 18, color: FlowMicColors.red),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Text(
-            key: const ValueKey<String>('connections.pinMismatch.text'),
-            s.pairError(_pinMismatchCode),
-            style: TextStyle(
-              color: FlowMicColors.t1,
-              fontSize: 12.5,
-              height: 1.45,
-            ),
-          ),
-        ),
-      ],
-    ),
-  );
+  Widget _pinMismatchNotice(AppStrings s) =>
+      _connectionsPinMismatchNoticeRouted(this, s);
 
   Widget _addButton(AppStrings s) => Container(
     height: 48,

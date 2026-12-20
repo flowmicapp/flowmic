@@ -188,6 +188,10 @@ const fail = (
   usage?: { tokensIn: number; tokensOut: number },
 ): RefineLlmResult => ({ text: null, reason, ...(usage ? { usage } : {}) });
 
+function safeWarn(msg: string, fields: () => Record<string, unknown>): void {
+  try { log.warn(msg, fields()); } catch { /* Observation only. */ }
+}
+
 /**
  * Run one smoothing pass over a whole finished utterance.
  *
@@ -201,16 +205,18 @@ export async function refineFinalText(
   cfg: LlmConfig,
   deps: RefineLlmDeps = {},
 ): Promise<RefineLlmResult> {
-  const trimmed = text.trim();
-  if (trimmed.length === 0) return fail('empty-input');
-
-  const protectedTerms = deps.protectedTerms ?? [];
-  const system = refineSystemPrompt(deps.language, deps.scenarioBlock ?? '');
-  const budgetMs = deps.budgetMs ?? REFINE_BUDGET_MS;
-  const startedAt = Date.now();
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), budgetMs);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let usage: { tokensIn: number; tokensOut: number } | undefined;
   try {
+    const trimmed = text.trim();
+    if (trimmed.length === 0) return fail('empty-input');
+
+    const protectedTerms = deps.protectedTerms ?? [];
+    const system = refineSystemPrompt(deps.language, deps.scenarioBlock ?? '');
+    const budgetMs = deps.budgetMs ?? REFINE_BUDGET_MS;
+    const startedAt = Date.now();
+    timer = setTimeout(() => ctrl.abort(), budgetMs);
     const streamer = (deps.streamerFor ?? defaultStreamerFor)(cfg.protocol);
     const opts: LlmStreamOpts = { cfg, system, user: trimmed, signal: ctrl.signal };
     if (deps.fetch) opts.fetch = deps.fetch;
@@ -232,14 +238,17 @@ export async function refineFinalText(
 
     let full = '';
     let errored: string | null = null;
-    let usage: { tokensIn: number; tokensOut: number } | undefined;
     for await (const ev of streamer(opts)) {
       if (ev.kind === 'delta') full += ev.text;
       else if (ev.kind === 'done') {
-        full = ev.full;
         if (ev.usage) usage = { tokensIn: ev.usage.tokens_in, tokensOut: ev.usage.tokens_out };
+        full = ev.full;
         break;
-      } else { errored = ev.code; break; }
+      } else {
+        if (ev.usage) usage = { tokensIn: ev.usage.tokens_in, tokensOut: ev.usage.tokens_out };
+        errored = ev.code;
+        break;
+      }
     }
 
     // ONE response record on EVERY post-call path — success, vendor error and
@@ -256,13 +265,13 @@ export async function refineFinalText(
     }
 
     if (errored) {
-      log.warn('stt.refine llm error — the delivered text stands', {
+      safeWarn('stt.refine llm error — the delivered text stands', () => ({
         code: errored,
         language: deps.language,
         chars: trimmed.length,
         budgetMs,
         elapsedMs: Date.now() - startedAt,
-      });
+      }));
       return fail(errored, usage);
     }
 
@@ -276,7 +285,7 @@ export async function refineFinalText(
     // their settings.
     const drift = protectedTermDrift(trimmed, cleaned, protectedTerms);
     if (drift !== null) {
-      log.warn('stt.refine drifts a protected term — nothing delivered', { family: 'dict' });
+      safeWarn('stt.refine drifts a protected term — nothing delivered', () => ({ family: 'dict' }));
       return fail(`dict-term-drift:${drift}`, usage);
     }
 
@@ -293,17 +302,17 @@ export async function refineFinalText(
     const from = dominantScript(trimmed);
     const to = dominantScript(cleaned);
     if (from !== null && to !== null && from !== to) {
-      log.warn('stt.refine came back in another writing system — nothing delivered', { from, to });
+      safeWarn('stt.refine came back in another writing system — nothing delivered', () => ({ from, to }));
       return fail(`script-changed:${from}->${to}`, usage);
     }
 
     const ratio = [...cleaned].length / Math.max(1, [...trimmed].length);
     if (ratio < REFINE_LENGTH_RATIO_MIN || ratio > REFINE_LENGTH_RATIO_MAX) {
-      log.warn('stt.refine output length is not a smoothing — nothing delivered', {
+      safeWarn('stt.refine output length is not a smoothing — nothing delivered', () => ({
         ratio: Math.round(ratio * 100) / 100,
         chars_in: trimmed.length,
         chars_out: cleaned.length,
-      });
+      }));
       return fail(`length-ratio:${Math.round(ratio * 100) / 100}`, usage);
     }
 
@@ -322,11 +331,11 @@ export async function refineFinalText(
       ...(deps.language !== undefined ? { language: deps.language } : {}),
     });
     if (!guard.ok) {
-      log.warn('stt.refine guard rejected — nothing delivered', {
+      safeWarn('stt.refine guard rejected — nothing delivered', () => ({
         family: guardFamily(guard.reason),
         language: deps.language,
         metrics: guard.metrics,
-      });
+      }));
       return fail(guard.reason ?? 'guard-reject', usage);
     }
 
@@ -338,12 +347,14 @@ export async function refineFinalText(
   } catch (err) {
     // The streamer is contracted never to throw (transport failures become error
     // events), so this is defence in depth. Loud, never silent.
-    log.error('stt.refine exception — the delivered text stands', {
-      error: err instanceof Error ? err.message : String(err),
-      aborted: ctrl.signal.aborted,
-    });
-    return fail(ctrl.signal.aborted ? 'LLM_TIMEOUT' : 'exception');
+    try {
+      log.error('stt.refine exception — the delivered text stands', {
+        error: err instanceof Error ? err.message : String(err),
+        aborted: ctrl.signal.aborted,
+      });
+    } catch { /* Observation only. */ }
+    return fail(ctrl.signal.aborted ? 'LLM_TIMEOUT' : 'exception', usage);
   } finally {
-    clearTimeout(timer);
+    if (timer !== undefined) clearTimeout(timer);
   }
 }

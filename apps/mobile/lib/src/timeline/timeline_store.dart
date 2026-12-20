@@ -156,9 +156,14 @@ class TimelineStore extends ChangeNotifier {
   Future<void>? _writeTail;
   final Set<String> _deleting = <String>{};
   final Set<String> _reapedWhileQueued = <String>{};
+  bool _disposed = false;
+
+  /// True once [dispose] has torn down this store's notifiers.
+  bool get isDisposed => _disposed;
 
   @override
   void dispose() {
+    _disposed = true;
     final persistence = _persistence;
     if (persistence is TimelineReadIssues) {
       (persistence as TimelineReadIssues).readFailures.removeListener(_onReadFailure);
@@ -615,6 +620,7 @@ class TimelineStore extends ChangeNotifier {
   /// for the same reason `_insertNew` is the seam for the control-row split.
   void _dropRows(Set<String> ids) {
     _entries.removeWhere((TimelineEntry e) => ids.contains(e.id));
+    if (_disposed) return;
     writeFailures.forgetEntries(ids);
     deleteFailures.forgetDeletedEntries(ids);
     notifyListeners();
@@ -654,6 +660,7 @@ class TimelineStore extends ChangeNotifier {
   Cutoffs get cutoffs => _reaper.cutoffs;
 
   void _replace(TimelineEntry oldE, TimelineEntry newE, {LocalRecordSource source = LocalRecordSource.edit}) {
+    if (_disposed) return;
     final int i = _entries.indexWhere((TimelineEntry e) => e.id == oldE.id);
     if (i < 0) return;
     _entries[i] = newE;
@@ -784,4 +791,9 @@ class TimelineStore extends ChangeNotifier {
 
   /// In-flight writes by row id. See [awaitPersisted].
   final Map<String, Future<void>> _inFlightWrites = <String, Future<void>>{};
+
+  final List<Object> _notifyZoneMaskKeys = <Object>[];
+
+  @override
+  void notifyListeners() => _notifyListenersWithMask(() => super.notifyListeners());
 }

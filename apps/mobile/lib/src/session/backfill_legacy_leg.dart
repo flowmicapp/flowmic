@@ -405,12 +405,15 @@ extension _BackfillLegacyLeg on BackfillRunner {
       }
       return PendingRetryOutcome.done;
     } finally {
-      if ((await store.pendingSegments(session: key, includeUnverified: true))
-          .isEmpty) {
-        await store.clearLegacyRetry(key);
+      try {
+        if ((await store.pendingSegments(session: key, includeUnverified: true))
+            .isEmpty) {
+          await store.clearLegacyRetry(key);
+        }
+      } finally {
+        // The screen re-reads its list after the press; the banner reads this.
+        await _publishIdle(store);
       }
-      // The screen re-reads its list after the press; the banner reads this.
-      await _publish(store, running: false);
     }
   }
 
@@ -620,4 +623,76 @@ extension _BackfillLegacyLeg on BackfillRunner {
       await stallSub.cancel();
     }
   }
+}
+
+class _InFlightRetry {
+  _InFlightRetry({required this.hasExternalCaller});
+
+  final Completer<PendingRetryOutcome> completer =
+      Completer<PendingRetryOutcome>();
+  bool hasExternalCaller;
+  bool cancelled = false;
+
+  Future<PendingRetryOutcome> get future => completer.future;
+
+  void complete(PendingRetryOutcome outcome) {
+    if (!completer.isCompleted) completer.complete(outcome);
+  }
+
+  /// Cancels and frees the press slot only when no external caller joined, so
+  /// an internal re-entrant await never fails a real user retry tap.
+  void cancelIfInternalOnly(
+    Map<String, _InFlightRetry> inFlight,
+    String pressKey,
+  ) {
+    if (hasExternalCaller) return;
+    cancelled = true;
+    if (identical(inFlight[pressKey], this)) {
+      inFlight.remove(pressKey);
+    }
+  }
+}
+
+class _BackfillChainScope {
+  _BackfillChainScope(this.runner);
+  final BackfillRunner runner;
+  bool active = true;
+}
+
+class _ReentryGuardedFuture<T> implements Future<T> {
+  _ReentryGuardedFuture(this._runner, this._op, this._inner, {this.onReentry});
+  final BackfillRunner _runner;
+  final String _op;
+  final Future<T> _inner;
+  final void Function()? onReentry;
+
+  bool _isReentry() {
+    final Object? s = Zone.current[BackfillRunner._chainZoneKey];
+    return s is _BackfillChainScope && s.active && identical(s.runner, _runner);
+  }
+
+  Future<T> _failFuture() {
+    onReentry?.call();
+    return Future<T>.sync(() {
+      assert(false, 'Cannot await BackfillRunner.$_op inside an active pass');
+      throw StateError('Re-entrant wait on BackfillRunner.$_op inside active pass');
+    });
+  }
+
+  Future<T> get _target => _isReentry() ? _failFuture() : _inner;
+
+  @override
+  Future<R> then<R>(FutureOr<R> Function(T v) onValue, {Function? onError}) =>
+      _target.then(onValue, onError: onError);
+  @override
+  Future<T> catchError(Function onError, {bool Function(Object error)? test}) =>
+      _target.catchError(onError, test: test);
+  @override
+  Future<T> whenComplete(FutureOr<void> Function() action) =>
+      _target.whenComplete(action);
+  @override
+  Stream<T> asStream() => _target.asStream();
+  @override
+  Future<T> timeout(Duration timeLimit, {FutureOr<T> Function()? onTimeout}) =>
+      _target.timeout(timeLimit, onTimeout: onTimeout);
 }

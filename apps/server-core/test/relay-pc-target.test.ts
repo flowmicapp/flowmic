@@ -353,4 +353,15 @@ describe('🔴 Card S — the row fields cross the relay VERBATIM (handoff)', ()
     expect(pcA).toHaveLength(1);
     expect((pcA[0]!.payload as { mode: string }).mode).toBe('translate');
   });
+
+  it('forwards `user_resend: true` verbatim across the socket relay', () => {
+    const pcA: Frame[] = [];
+    const mobile = mobileSocket('m-a', ROOM_A, PC_A);
+    registerRelayHandlers(mobile as unknown as Socket, { store: storeOf({ [ROOM_A]: pcA }) });
+
+    mobile.fire('inject:request', textFrame({ target_pc_id: PC_A, user_resend: true }));
+
+    expect(pcA).toHaveLength(1);
+    expect((pcA[0]!.payload as { user_resend?: boolean }).user_resend).toBe(true);
+  });
 });

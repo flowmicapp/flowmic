@@ -25,7 +25,7 @@
 // directly, because what it asserts is what the LINE carries — and a line whose
 // fields you cannot read is a line you cannot test.
 
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { Readable } from 'node:stream';
 import { io as ioClient, type Socket as ClientSocket } from 'socket.io-client';
@@ -36,7 +36,7 @@ import { deriveKey } from '../src/auth/crypto';
 import { RateGate } from '../src/error-handling';
 import { Registry } from '../src/room/registry';
 import { RoomStore } from '../src/room/store';
-import { pcAbsenceReasons } from '../src/room/pc-absence';
+import { makeLocalPcAbsenceRecorder } from '../src/room/pc-absence';
 import { PC_PRESENCE_PATH, tryHandlePresenceRoutes } from '../src/http/presence-routes';
 
 /** Single node: no FLOWMIC_NODE_ID (so `nodeIdFor` answers null) and rows that
@@ -221,12 +221,6 @@ function first(lines: Line[]): Line {
   return line;
 }
 
-afterEach(() => {
-  // The absence table is a module singleton (its own header says why), so a
-  // reason left behind here would answer somebody else's question.
-  pcAbsenceReasons.drainForTests();
-});
-
 describe('the forensic line for an absent PC', () => {
   it('makes an auth_expired absence attributable from the log alone', () => {
     const w = world();
@@ -234,7 +228,7 @@ describe('the forensic line for an absent PC', () => {
     // is empty. On the wire the phone gets `pc_absent_reason: 'auth_expired'` —
     // this case is about whether the SERVER can still answer "why was that PC
     // away last Tuesday" once the phone has moved on.
-    pcAbsenceReasons.noteByRoom(w.pc.room_uuid, 'auth_expired');
+    makeLocalPcAbsenceRecorder(w.db.pcs).note(w.pc.id, 'auth_expired');
 
     const lines: Line[] = [];
     const handled = tryHandlePresenceRoutes(request(w.token), response(), {

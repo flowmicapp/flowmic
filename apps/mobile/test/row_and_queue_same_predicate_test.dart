@@ -117,6 +117,7 @@ void main() {
       blobs: InMemoryOutboxBlobStore(),
       host: _FakeHost(),
       retryLinkUp: () => false,
+      pcAway: (known: () => false, writeRows: (_) {}),
     );
     await box.enqueueText(
       requestId: 'i0-1',

@@ -126,7 +126,10 @@ export const TRANSLATION_BLOAT_BASELINE = new Map([
   // turns on an ORDER (latch before emit), an order nobody writes down is an
   // order the next reader tidies away, and there was no room left in the file to
   // write it. Debt is not only a number — it is the sentence you cannot add.
-  ['apps/mobile/lib/src/session/image_send_controller.dart', 803],
+  // image_send_controller.dart's entry was DELETED 2026-12-16 (card PH-5): the
+  // cloud light-note save (`_saveLocal`, no wire) moved VERBATIM to
+  // image_send_local_note.dart and the file came back to 743, under the real
+  // 800 cap. PH-4 had pushed it to 814, past its pin; repaid, not re-pinned.
   // manual_delivery.dart's entry was DELETED 2026-09-02 (card B2-M): the
   // in-flight delivery claim registry + inject:result routing family —
   // `_InFlightSend`, `armInFlight`, `_armResultWatch`, `_onResultTimeout`,
@@ -170,9 +173,12 @@ export function isTestFile(relPath) {
 //   { kind: 'over', message }                   — over the real cap, unpinned
 //   { kind: 'over-pin', message }                — over its pinned debt ceiling
 //   { kind: 'stale-pin', message }               — pinned but back under the real cap
-export function evaluateFile(relPath, lines, { isHtml = false } = {}) {
+// `baseline` defaults to the real map; the drill passes its own, so the pinned
+// rules stay proven when the real map is empty (an empty map is legal: every
+// debt repaid).
+export function evaluateFile(relPath, lines, { isHtml = false, baseline = TRANSLATION_BLOAT_BASELINE } = {}) {
   const cap = isHtml || isTestFile(relPath) ? TEST_HTML_MAX : SRC_MAX;
-  const pinned = TRANSLATION_BLOAT_BASELINE.get(relPath);
+  const pinned = baseline.get(relPath);
   if (pinned !== undefined) {
     if (lines > pinned) {
       return { kind: 'over-pin', pinned, message: `${relPath} (${lines} > pinned ${pinned} — bloat debt may shrink, never grow)` };
@@ -191,9 +197,9 @@ export function evaluateFile(relPath, lines, { isHtml = false } = {}) {
 // A baseline entry that was never seen during the walk (renamed/deleted file)
 // is the same "stale slot" shape as a debt that shrank back under cap — it
 // just needs the set of relative paths actually seen, gathered by the caller.
-export function unseenPinnedEntries(seenPinned) {
+export function unseenPinnedEntries(seenPinned, baseline = TRANSLATION_BLOAT_BASELINE) {
   const out = [];
-  for (const r of TRANSLATION_BLOAT_BASELINE.keys()) {
+  for (const r of baseline.keys()) {
     if (!seenPinned.has(r)) out.push(`${r} (pinned but not scanned — renamed or deleted? drop its baseline entry)`);
   }
   return out;

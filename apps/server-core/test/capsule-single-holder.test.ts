@@ -153,7 +153,7 @@ let suppression: ReleaseSuppression;
 let clock = 1_700_000_000_000;
 
 function wirePc(socket: FakeSocket): FakeSocket {
-  registerPcHandlers(socket as unknown as Socket, { writerOnly: NODE_CAN_WRITE,
+  registerPcHandlers(socket as unknown as Socket, { sessions: { closeRotated: () => ({ evicted: 0, pairings: [], pcs: [] }) }, pcAbsence: { note: () => {}, clear: () => {} }, writerOnly: NODE_CAN_WRITE,
     io: {} as Server,
     registry,
     store,
@@ -164,7 +164,7 @@ function wirePc(socket: FakeSocket): FakeSocket {
 }
 
 function wireMobile(socket: FakeSocket): FakeSocket {
-  registerMobileHandlers(socket as unknown as Socket, { writerOnly: NODE_CAN_WRITE,
+  registerMobileHandlers(socket as unknown as Socket, { sessions: { closeRotated: () => ({ evicted: 0, pairings: [], pcs: [] }) }, writerOnly: NODE_CAN_WRITE,
     io: {} as Server,
     registry,
     store,
@@ -345,5 +345,30 @@ describe('A12/F2-b — a second, DIFFERENT phone is refused before it ever occup
     // The re-announce mechanism (joinAndNotify's `previous.id !== socket.id`)
     // still fires for the SAME pairing's socket swap.
     expect(joinFramesFor(pcSock, phone.mobile.id)).toHaveLength(2);
+  });
+});
+
+// card SOLO-SEAT — a cloud-instance room has no computer to be 「in use by another
+// phone」, and each device of the account now has its own seat in it
+// (registry.ts `admitCloudInstance`). `liveContender` must not run there: the
+// account's second device would be told PC_BUSY, a false sentence.
+describe('SOLO-SEAT — a cloud-instance room never answers PC_BUSY', () => {
+  it('a second device reconnecting into the cloud room is admitted beside the first', async () => {
+    const a = registry.admitCloudInstance('default', 'mb-aaaaaaaaaaaaaaaa');
+    const b = registry.admitCloudInstance('default', 'mb-bbbbbbbbbbbbbbbb');
+    expect(b.pc.id).toBe(a.pc.id);
+    expect(b.mobile.id).not.toBe(a.mobile.id);
+    const room = a.pc.room_uuid;
+    const sockA = wireMobile(new FakeSocket('cloud-a'));
+    expect((await sockA.invoke('mobile:reconnect', { token: a.token })).error).toBeUndefined();
+
+    const sockB = wireMobile(new FakeSocket('cloud-b'));
+    const ackB = await sockB.invoke('mobile:reconnect', { token: b.token });
+
+    expect(ackB.error).toBeUndefined();
+    expect(store.getMobile(room, b.mobile.id)).toBe(sockB as unknown as Socket);
+    // A was not displaced: still connected, still holding its own seat.
+    expect(sockA.connected).toBe(true);
+    expect(store.getMobile(room, a.mobile.id)).toBe(sockA as unknown as Socket);
   });
 });

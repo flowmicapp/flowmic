@@ -26,7 +26,7 @@ import { resolveReplacementRules } from '../compose/scenario-context';
 import type { SttEngine, SttEngineConfig } from './engines/base';
 import { SttEngineError, unexpectedCloseError } from './engines/base';
 import {
-  makeEngineRouter, selectRoutingWithSource, SttConfigMissingError,
+  configFromRouting, selectRoutingWithSource, SttConfigMissingError,
   type EngineFactory, type Routing, type SelectedRouting,
 } from './engine-router';
 import { makePoolManagedDefault } from './pool-routing';
@@ -44,12 +44,13 @@ import type { AudioSession } from './audio/session';
 import type { VadGate } from './vad-gate';
 import { catalogCanServe } from './sherpa/model-catalog';
 import { FunasrEngine } from './engines/funasr';
-import { DeepgramEngine } from './engines/deepgram';
-import { OpenAiRealtimeEngine } from './engines/openai-realtime';
+import { DEEPGRAM_WS_BASE, DeepgramEngine } from './engines/deepgram';
+import { OpenAiRealtimeEngine, REALTIME_BASE_URL } from './engines/openai-realtime';
 import { OpenAiWhisperEngine } from './engines/openai-whisper';
 import { CustomOpenAiCompatibleEngine } from './engines/custom-openai-compatible';
 import { FunspeechHttpEngine } from './engines/funspeech-http';
 import { SherpaLocalEngine } from './engines/sherpa-local';
+import { DialRefusedError, DialUnresolvedError, PinnedEndpoint, dialRoleForMode, type DialCheckOptions } from '../net/endpoint-dial';
 
 /** Module specifier for the PRIVATE cloud-STT adapters (H6/P2). Held in a
  *  variable, and loaded through `createRequire`, for one specific reason:
@@ -77,6 +78,7 @@ interface CloudEngineModule {
     id: SttEngineId,
     cfg: SttEngineConfig,
     host: { SttEngineError: typeof SttEngineError; unexpectedCloseError: typeof unexpectedCloseError },
+    deps?: { connect?: (url: string, options: { headers: Record<string, string> }) => unknown },
   ): SttEngine;
 }
 
@@ -91,7 +93,7 @@ interface CloudEngineModule {
  * gets an exception naming the id, the specifier, and the reason. Paradigm
  * copied from `managed-default.ts` (ENABLED-but-invalid throws at startup).
  */
-export function requireCloudEngine(id: SttEngineId, cfg: SttEngineConfig): SttEngine {
+export function requireCloudEngine(id: SttEngineId, cfg: SttEngineConfig, dial?: PinnedEndpoint): SttEngine {
   const spec = cloudSpecifier();
   let mod: CloudEngineModule;
   try {
@@ -109,7 +111,9 @@ export function requireCloudEngine(id: SttEngineId, cfg: SttEngineConfig): SttEn
     // `undefined is not a constructor` three frames later.
     throw new Error(`'${spec}' loaded but exports no createEngine() — cannot build SttEngine '${id}'`);
   }
-  return mod.createEngine(id, cfg, { SttEngineError, unexpectedCloseError });
+  const host = { SttEngineError, unexpectedCloseError };
+  // NR-15: `@flowmic/stt-cloud` `createEngine(id, cfg, host, deps)` — `deps.connect` is its ws seam.
+  return dial ? mod.createEngine(id, cfg, host, { connect: dial.connectWs }) : mod.createEngine(id, cfg, host);
 }
 
 /**
@@ -127,15 +131,20 @@ export function requireCloudEngine(id: SttEngineId, cfg: SttEngineConfig): SttEn
  */
 export const defaultEngineFactory: EngineFactory = (
   id: SttEngineId,
-  cfg: SttEngineConfig,
+  withDial: SttEngineConfig,
 ): SttEngine => {
+  // NR-15: a pinned dial (user endpoint on the relay) becomes each engine's own
+  // connect/fetch seam; no engine sees the field itself.
+  const { dial, ...cfg } = withDial;
+  const ws = dial ? { connect: dial.connectWs as never } : {};
+  const http = dial ? { fetch: sttDialFetch(dial) } : {};
   switch (id) {
-    case 'funasr':                   return new FunasrEngine(cfg);
-    case 'deepgram':                 return new DeepgramEngine(cfg);
-    case 'openai-realtime':          return new OpenAiRealtimeEngine(cfg);
-    case 'openai-whisper':           return new OpenAiWhisperEngine(cfg);
-    case 'custom-openai-compatible': return new CustomOpenAiCompatibleEngine(cfg);
-    case 'funspeech-http':           return new FunspeechHttpEngine(cfg);
+    case 'funasr':                   return new FunasrEngine(cfg, ws);
+    case 'deepgram':                 return new DeepgramEngine(cfg, ws);
+    case 'openai-realtime':          return new OpenAiRealtimeEngine(cfg, ws);
+    case 'openai-whisper':           return new OpenAiWhisperEngine(cfg, http);
+    case 'custom-openai-compatible': return new CustomOpenAiCompatibleEngine(cfg, http);
+    case 'funspeech-http':           return new FunspeechHttpEngine(cfg, http);
     case 'sherpa-local': {
       // 🔴 WP3 C13 (2026-08-18): refuse BY NAME what the model cannot do,
       // never "recognise" it as something nearby. The seeded `'*'` route sends
@@ -179,13 +188,104 @@ export const defaultEngineFactory: EngineFactory = (
       }
       return new SherpaLocalEngine(cfg);
     }
-    case 'soniox':                   return requireCloudEngine(id, cfg);
+    case 'soniox':                   return requireCloudEngine(id, cfg, dial);
     default: {
       const _exhaustive: never = id;
       throw new Error(`UnknownSttEngineId: ${String(_exhaustive)}`);
     }
   }
 };
+
+/**
+ * NR-15 — wrap a factory for ONE user-supplied endpoint. Every engine it builds
+ * dials through a `PinnedEndpoint` (cfg.dial → defaultEngineFactory), and its
+ * `open()` first awaits that endpoint's verdict, so a refused address ends the
+ * leg before any socket exists, with a non-retryable `SETTINGS_SCHEMA_INVALID`
+ * (the phone reads it as 「one of your saved settings is not valid」,
+ * mobile recording_strings.dart `sttStallSettingsInvalid`). An unresolvable host
+ * is a retryable `STT_NETWORK_DROP`, which is what a failed DNS lookup inside a
+ * ws engine already answered.
+ * `existing` lets a caller that already checked (the console TEST route) dial
+ * the very verdict it showed.
+ */
+export function withUserEndpointDial(
+  inner: EngineFactory,
+  opts: DialCheckOptions,
+  existing?: PinnedEndpoint,
+): EngineFactory {
+  return (id, cfg) => {
+    const target = userDialTarget(id, cfg.endpoint);
+    if (target === '' || id === 'sherpa-local') return inner(id, cfg); // vendor default URL / no network
+    const dial = existing ?? new PinnedEndpoint(target, opts);
+    return guardOpen(inner(id, { ...cfg, dial }), dial);
+  };
+}
+
+function settingRefusal(err: DialRefusedError): SttEngineError {
+  return new SttEngineError('SETTINGS_SCHEMA_INVALID', `own STT engine endpoint refused: ${err.message}`, false);
+}
+
+/** The pinned fetch as an HTTP engine's seam: a refusal it raises mid-request
+ *  (a redirect it will not follow) is a setting too. The HTTP engines pass an
+ *  `SttEngineError` from their fetch through unchanged. */
+function sttDialFetch(dial: PinnedEndpoint): typeof globalThis.fetch {
+  return (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    try {
+      return await dial.fetch(input, init);
+    } catch (err) {
+      throw err instanceof DialRefusedError ? settingRefusal(err) : err;
+    }
+  }) as typeof globalThis.fetch;
+}
+
+/** Engines that dial their vendor's fixed host and never read `endpoint`
+ *  (`buildUrl` in engines/deepgram.ts, `open` in engines/openai-realtime.ts). */
+const FIXED_HOST_ENGINES: Partial<Record<SttEngineId, string>> = {
+  deepgram: DEEPGRAM_WS_BASE,
+  'openai-realtime': REALTIME_BASE_URL,
+};
+
+/** RL-3: the URL an engine will really dial for this row, which is what the
+ *  dial check must judge. For a fixed-host engine a stored `endpoint` is never
+ *  dialled, so it is not judged either. '' ⇒ the engine's own default. */
+export function userDialTarget(id: SttEngineId, endpoint: string | undefined): string {
+  return FIXED_HOST_ENGINES[id] ?? endpoint?.trim() ?? '';
+}
+
+function guardOpen(engine: SttEngine, dial: PinnedEndpoint): SttEngine {
+  const open = async (): Promise<void> => {
+    const v = await dial.verdict();
+    if (!v.ok) {
+      throw v.kind === 'refused'
+        ? new SttEngineError('SETTINGS_SCHEMA_INVALID', `own STT engine endpoint refused: ${v.reason}`, false)
+        : new SttEngineError('STT_NETWORK_DROP', `own STT engine endpoint could not be resolved: ${v.reason}`, true);
+    }
+    try {
+      await engine.open?.();
+    } catch (err) {
+      // A refusal raised by the dial itself (a host other than the checked one,
+      // a literal address outside the role) is the same setting problem as a
+      // refused verdict, not a network drop (cold-open-verdict.ts would call
+      // any uncoded error STT_NETWORK_DROP).
+      if (err instanceof DialRefusedError) throw settingRefusal(err);
+      if (err instanceof DialUnresolvedError) throw new SttEngineError('STT_NETWORK_DROP', err.message, true);
+      throw err;
+    }
+  };
+  // RL-3: a request to the endpoint must not outlive the engine that made it.
+  const close = (): Promise<void> => {
+    dial.close();
+    return engine.close();
+  };
+  return new Proxy(engine, {
+    get(target, prop) {
+      if (prop === 'open') return open;
+      if (prop === 'close') return close;
+      const value: unknown = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+    },
+  });
+}
 
 /** 🔴 MOVED to `./streaming-engines` 2026-08-02 (L2) to break a module cycle —
  *  the pool layer needs this answer and this file now imports the pool layer.
@@ -407,6 +507,8 @@ export interface SttOrchestratorFactoryDeps {
   /** Managed default resolver. Defaults to the POOL-backed one (A6-3) — see the
    *  note in {@link makeSttOrchestratorFactory}. Tests inject their own. */
   managedDefault?: (language: string) => Routing | null;
+  /** NR-15 test seam (fake DNS, extra CIDRs). The role is always `deps.mode`'s. */
+  endpointDial?: Omit<DialCheckOptions, 'role'>;
 }
 
 /**
@@ -513,7 +615,6 @@ export function makeSttOrchestratorFactory(
       withSonioxContext(withHotwords(engineFactory, hotwords), assembleSessionSonioxContext(terminology, userId, overrides?.appCategory, language)),
       faultStallMs,
     );
-    const router = makeEngineRouter({ managedDefault });
     // #16 fail-fast: no matching routing → throw synchronously so the sync
     // sttFactory call surfaces stt:error (no implicit fallback engine).
     // 🔴 T7: WithSource, not the plain `selectRouting` — the two lines below are
@@ -563,9 +664,19 @@ export function makeSttOrchestratorFactory(
       ...(overrides?.continuous === true ? { reconnectUnbounded: true, continuous: true } : {}), // RC-E: `continuous` too
       ...(overrides?.recoveryLeg === true ? { seamRepair: false as const } : {}), // card SEAM-2 F2 (a long recording is gated by `continuous`)
     };
+    // NR-15: same selection as `makeEngineRouter().pickEngine`, but holding the
+    // source, so a user-authored row on the relay dials only a checked address.
+    // Seed rows and the managed default are operator configuration and dial as before.
+    const dialRole = dialRoleForMode(deps.mode);
+    const userDial = { ...(deps.endpointDial ?? {}), role: dialRole };
     const orchestrator = new SttEngineOrchestrator(
       session,
-      () => router.pickEngine(language, routings, factory),
+      () => {
+        const leg = selectRoutingWithSource(language, routings, managedDefault);
+        if (!leg) throw new SttConfigMissingError(language);
+        const legFactory = dialRole === 'relay' && leg.source === 'user' ? withUserEndpointDial(factory, userDial) : factory;
+        return legFactory(leg.routing.engine_id, configFromRouting(leg.routing, language));
+      },
       options,
     );
     return { orchestrator, isByok, gated };

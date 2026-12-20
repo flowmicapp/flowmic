@@ -737,6 +737,20 @@
     "injectFailReason.INJECT_WAYLAND_UNSUPPORTED": "'Saisie indisponible sous Wayland'",
     "injectFailReason.INJECT_DISPLAY_UNAVAILABLE": "'Affichage indisponible pour la saisie'",
     "injectFailReason.INJECT_SUBMISSION_UNCERTAIN": "'La saisie est peut-être partielle.'",
-    "openSourceLicenses": "'Licences open source'"
+    "openSourceLicenses": "'Licences open source'",
+    "injectFailReasonFull.INJECT_FOCUS_LOST": "'Aucune fenêtre avec un champ de saisie n\\'a été trouvée, rien n\\'a été saisi. Le texte reste ici : cliquez dans le champ voulu, puis sur « Réinjecter ».'",
+    "injectFailReasonFull.INJECT_TARGET_INVALID": "'Ce texte dépasse la longueur que FlowMic peut saisir d\\'un coup, rien n\\'a été saisi. Le texte complet est conservé sur cette ligne.'",
+    "injectFailReasonFull.INJECT_CLIPBOARD_FAIL": "'Collage inachevé, rien dans la fenêtre. Le texte est ici : terminez le mot ou fermez les candidats de la méthode de saisie, puis cliquez sur « Réinjecter ».'",
+    "injectFailReasonFull.INJECT_SENDINPUT_FAIL": "'La frappe a été refusée par le système et rien n\\'a été saisi. Le texte est conservé sur cette ligne : cliquez sur « Réinjecter » pour réessayer.'",
+    "injectFailReasonFull.INJECT_DEFERRED_NOT_AUTOINJECTED": "'Reçu en différé, non saisi d\\'office car la fenêtre a pu changer. Le texte reste ici : placez le curseur à l\\'endroit voulu, puis cliquez sur « Réinjecter ».'",
+    "injectFailReasonFull.INJECT_SELF_WINDOW_NO_INPUT": "'La fenêtre de FlowMic était au premier plan sans curseur dans un champ, rien n\\'a été saisi. Cliquez dans le champ voulu, puis sur « Réinjecter ».'",
+    "injectFailReasonFull.INJECT_NO_TEXT_TARGET": "'Sans champ actif (menu ouvert ou hors focus), rien n\\'est saisi pour éviter des raccourcis. Texte ici : mettez le curseur dans un champ, puis « Réinjecter ».'",
+    "injectFailReasonFull.INJECT_IMAGE_UNSUPPORTED": "'Cette image n\\'a pas pu être traitée (format non pris en charge ou taille excessive) et n\\'a pas été collée. Elle reste disponible sur cette ligne.'",
+    "injectFailReasonFull.INJECT_SECURE_INPUT_ACTIVE": "'La saisie sécurisée (champ de mot de passe) bloque les frappes, rien n\\'a été saisi. Le texte reste ici : quittez ce champ, puis cliquez sur « Réinjecter ».'",
+    "injectFailReasonFull.INJECT_NO_ACCESSIBILITY": "'Sans Accessibilité, macOS ignore la saisie. Texte ici : activez FlowMic (Réglages Système ▸ Confidentialité et sécurité ▸ Accessibilité) puis « Réinjecter ».'",
+    "injectFailReasonFull.INJECT_TARGET_ELEVATED": "'Windows bloque la saisie dans une fenêtre administrateur, rien n\\'est saisi. Le texte est ici : mettez une autre fenêtre au premier plan, puis « Réinjecter ».'",
+    "injectFailReasonFull.INJECT_WAYLAND_UNSUPPORTED": "'FlowMic ne peut pas saisir dans les autres applications sous Wayland, rien n\\'a été saisi. Le texte reste ici : utilisez « Copier » pour le coller à la main.'",
+    "injectFailReasonFull.INJECT_DISPLAY_UNAVAILABLE": "'Aucun environnement d\\'affichage pris en charge n\\'a été trouvé, rien n\\'a été saisi. Le texte reste ici : utilisez « Copier » pour le coller à la main.'",
+    "injectFailReasonFull.INJECT_SUBMISSION_UNCERTAIN": "'La saisie n\\'est pas confirmée, le texte est peut-être déjà dans la fenêtre. Rien n\\'est ressaisi pour éviter un doublon : vérifiez, puis cliquez sur « Réinjecter » s\\'il en manque.'"
   }
 }

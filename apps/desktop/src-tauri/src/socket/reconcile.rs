@@ -39,6 +39,36 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// Snapshot of one session's recorded room state, evaluated against `Admission`
+/// only while this session occupies a channel slot.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RoomSnapshot {
+    pub ids: HashSet<String>,
+    pub joined: Vec<String>,
+    pub roster_confirmed: bool,
+    pub departed: HashSet<String>,
+}
+
+#[derive(Default)]
+struct RoomState {
+    ids: HashSet<String>,
+    joined: Vec<String>,
+    roster_confirmed: bool,
+    departed: HashSet<String>,
+    last_join: Option<Instant>,
+}
+
+impl RoomState {
+    fn to_snapshot(&self) -> RoomSnapshot {
+        RoomSnapshot {
+            ids: self.ids.clone(),
+            joined: self.joined.clone(),
+            roster_confirmed: self.roster_confirmed,
+            departed: self.departed.clone(),
+        }
+    }
+}
+
 /// 07 §6: a fresh join shields the set from an empty reconcile for this long.
 pub const JOINED_SUPPRESS_MS: u64 = 2000;
 
@@ -56,9 +86,8 @@ pub enum ReconcileOutcome {
 /// it exists so lock-free readers (the pump's focus:state gate, the capsule's
 /// phonePresent) share one truth without taking the mutex on every tick.
 pub struct Reconciler {
-    ids: Mutex<HashSet<String>>,
+    room: Mutex<RoomState>,
     count: Arc<AtomicUsize>,
-    last_join: Mutex<Option<Instant>>,
     /// 🔴 HOW MANY PRESENCE EVENTS HAVE HAPPENED — not how many phones are here.
     ///
     /// `count` answers 「how many phones are here」. Nothing answered 「did a
@@ -91,7 +120,6 @@ pub struct Reconciler {
     /// Monotonic, join-only: `on_join` moves both counters, `on_left` moves
     /// only `epoch`. Watch it for INCREASE; its value means nothing.
     join_epoch: AtomicU64,
-    gate: Mutex<()>,
     suppress: Duration,
 }
 
@@ -103,19 +131,17 @@ impl Reconciler {
     pub fn with_suppress(count: Arc<AtomicUsize>, suppress: Duration) -> Self {
         count.store(0, Ordering::SeqCst);
         Self {
-            ids: Mutex::new(HashSet::new()),
+            room: Mutex::new(RoomState::default()),
             count,
-            last_join: Mutex::new(None),
             epoch: AtomicU64::new(0),
             join_epoch: AtomicU64::new(0),
-            gate: Mutex::new(()),
             suppress,
         }
     }
 
-    /// Publish `ids.len()` to the mirror. Called while the `ids` lock is held.
-    fn publish(&self, ids: &HashSet<String>) -> usize {
-        let n = ids.len();
+    /// Publish `ids.len()` to the mirror. Called while `room` is locked.
+    fn publish(&self, state: &RoomState) -> usize {
+        let n = state.ids.len();
         self.count.store(n, Ordering::SeqCst);
         n
     }
@@ -144,82 +170,142 @@ impl Reconciler {
     /// The ids currently believed present (diagnostics / forensic / the optional
     /// pc:list-mobiles cross-check).
     pub fn ids(&self) -> Vec<String> {
-        let ids = self.ids.lock().unwrap_or_else(|p| p.into_inner());
-        let mut v: Vec<String> = ids.iter().cloned().collect();
+        let state = self.room.lock().unwrap_or_else(|p| p.into_inner());
+        let mut v: Vec<String> = state.ids.iter().cloned().collect();
         v.sort();
         v
+    }
+
+    /// Snapshot of the session's recorded room state.
+    pub fn snapshot(&self) -> RoomSnapshot {
+        self.room.lock().unwrap_or_else(|p| p.into_inner()).to_snapshot()
+    }
+
+    /// Evaluate the recorded room snapshot under `room`'s lock.
+    pub fn with_snapshot<R>(&self, f: impl FnOnce(&RoomSnapshot) -> R) -> R {
+        let state = self.room.lock().unwrap_or_else(|p| p.into_inner());
+        let snap = state.to_snapshot();
+        f(&snap)
+    }
+
+    /// Record `pc:mobile-joined{mobile_id}` and invoke `after` while holding `room`
+    /// when `keep()` returns `true` (e.g. session is not closing).
+    pub fn record_join<R>(
+        &self,
+        mobile_id: &str,
+        keep: impl FnOnce() -> bool,
+        after: impl FnOnce(&RoomSnapshot) -> R,
+    ) -> Option<(usize, R)> {
+        let mut state = self.room.lock().unwrap_or_else(|p| p.into_inner());
+        if !keep() {
+            return None;
+        }
+        state.ids.insert(mobile_id.to_string());
+        state.departed.remove(mobile_id);
+        if !state.joined.iter().any(|id| id == mobile_id) {
+            state.joined.push(mobile_id.to_string());
+        }
+        state.last_join = Some(Instant::now());
+        let n = self.publish(&state);
+        self.epoch.fetch_add(1, Ordering::SeqCst);
+        self.join_epoch.fetch_add(1, Ordering::SeqCst);
+        let snap = state.to_snapshot();
+        let res = after(&snap);
+        Some((n, res))
+    }
+
+    /// Record `pc:mobile-left{mobile_id}` and invoke `after` while holding `room`
+    /// when `keep()` returns `true`.
+    pub fn record_left<R>(
+        &self,
+        mobile_id: &str,
+        keep: impl FnOnce() -> bool,
+        after: impl FnOnce(&RoomSnapshot) -> R,
+    ) -> Option<(usize, R)> {
+        let mut state = self.room.lock().unwrap_or_else(|p| p.into_inner());
+        if !keep() {
+            return None;
+        }
+        if state.ids.remove(mobile_id) {
+            self.epoch.fetch_add(1, Ordering::SeqCst);
+        }
+        state.joined.retain(|id| id != mobile_id);
+        if state.ids.is_empty() {
+            state.last_join = None;
+        }
+        state.departed.insert(mobile_id.to_string());
+        let n = self.publish(&state);
+        let snap = state.to_snapshot();
+        let res = after(&snap);
+        Some((n, res))
+    }
+
+    /// Record a handshake ack `connectedMobiles` roster under `room` and invoke `after`
+    /// while holding `room` when `keep()` returns `true`.
+    pub fn record_reconcile<R>(
+        &self,
+        ack_ids: &[String],
+        keep: impl FnOnce() -> bool,
+        after: impl FnOnce(ReconcileOutcome, &RoomSnapshot) -> R,
+    ) -> Option<(ReconcileOutcome, R)> {
+        let mut state = self.room.lock().unwrap_or_else(|p| p.into_inner());
+        if !keep() {
+            return None;
+        }
+        let outcome = if ack_ids.is_empty()
+            && !state.ids.is_empty()
+            && state
+                .last_join
+                .map(|t| t.elapsed() < self.suppress)
+                .unwrap_or(false)
+        {
+            ReconcileOutcome::Suppressed(state.ids.len())
+        } else {
+            let s = &mut *state;
+            s.ids = ack_ids.iter().cloned().collect();
+            s.roster_confirmed = true;
+            s.departed.clear();
+            s.joined.retain(|id| s.ids.contains(id));
+            ReconcileOutcome::Applied(self.publish(&state))
+        };
+        let snap = state.to_snapshot();
+        let res = after(outcome, &snap);
+        Some((outcome, res))
     }
 
     /// pc:mobile-joined{mobile_id} → insert and stamp the join instant (starts the
     /// JOINED_SUPPRESS window). Idempotent: the SAME id twice is still one phone.
     /// Returns the new count.
     pub fn on_join(&self, mobile_id: &str) -> usize {
-        let n = {
-            let mut ids = self.ids.lock().unwrap_or_else(|p| p.into_inner());
-            ids.insert(mobile_id.to_string());
-            self.publish(&ids)
-        };
-        // Stamped even for a duplicate: a join frame DID just arrive, so the
-        // suppress window it protects is just as real.
-        //
-        // 🔴 …and for EXACTLY the same reason the epoch moves too. These two
-        // lines now say the same thing to two different consumers; until
-        // 2026-08-26 only the suppress window was ever told. The fact was
-        // collected here and then dropped on the way to the UI — R11 in its
-        // purest form: the layer making the judgement never received it.
-        *self.last_join.lock().unwrap_or_else(|p| p.into_inner()) = Some(Instant::now());
-        self.epoch.fetch_add(1, Ordering::SeqCst);
-        // 🔴 The join-only counter moves HERE and nowhere else. `on_left` moves
-        // `epoch` alone — see the field docs for why they must stay two values.
-        self.join_epoch.fetch_add(1, Ordering::SeqCst);
-        n
+        self.record_join(mobile_id, || true, |_| ()).map_or(0, |(n, ())| n)
     }
 
     /// pc:mobile-left{mobile_id} → remove. An id we never had is a no-op (no
     /// underflow, and no phantom departure can pull a live phone out). Returns the
     /// new count.
     pub fn on_left(&self, mobile_id: &str) -> usize {
-        let mut ids = self.ids.lock().unwrap_or_else(|p| p.into_inner());
-        // Only a REAL removal is an event. A departure for an id we never had is
-        // already a no-op by the doc above, and bumping the epoch for it would
-        // hand the UI a phantom to react to — the opposite of the defect this
-        // value exists to fix.
-        if ids.remove(mobile_id) {
-            self.epoch.fetch_add(1, Ordering::SeqCst);
-        }
-        self.publish(&ids)
+        self.record_left(mobile_id, || true, |_| ()).map_or(0, |(n, ())| n)
     }
 
     /// Reconcile against the reconnect ack's `connectedMobiles` — a WHOLE-SET
-    /// replace, so stale local ids are cleared, not merged. Gated (ReconcileGate)
-    /// and JOINED_SUPPRESS-protected: an empty roster inside the suppress window
+    /// replace, so stale local ids are cleared, not merged. Gated and
+    /// JOINED_SUPPRESS-protected: an empty roster inside the suppress window
     /// after a join is kept, not applied.
     pub fn reconcile(&self, ack_ids: &[String]) -> ReconcileOutcome {
-        let _serialized = self.gate.lock().unwrap_or_else(|p| p.into_inner());
-        if ack_ids.is_empty() {
-            let recent_join = self
-                .last_join
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .map(|t| t.elapsed() < self.suppress)
-                .unwrap_or(false);
-            if recent_join {
-                return ReconcileOutcome::Suppressed(self.count());
-            }
-        }
-        let mut ids = self.ids.lock().unwrap_or_else(|p| p.into_inner());
-        *ids = ack_ids.iter().cloned().collect();
-        ReconcileOutcome::Applied(self.publish(&ids))
+        self.record_reconcile(ack_ids, || true, |_, _| ())
+            .map_or(ReconcileOutcome::Suppressed(0), |(o, ())| o)
     }
 
     /// Dead token / auth:expired → the room association is gone; empty the set
     /// unconditionally (a fresh register will re-seed via join events).
     pub fn reset(&self) {
-        let mut ids = self.ids.lock().unwrap_or_else(|p| p.into_inner());
-        ids.clear();
-        self.publish(&ids);
-        drop(ids);
-        *self.last_join.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        let mut state = self.room.lock().unwrap_or_else(|p| p.into_inner());
+        state.ids.clear();
+        state.joined.clear();
+        state.roster_confirmed = false;
+        state.departed.clear();
+        state.last_join = None;
+        self.publish(&state);
     }
 }
 
@@ -440,5 +526,15 @@ mod tests {
         check(&r);
         r.reset();
         check(&r);
+    }
+
+    #[test]
+    fn r8_a5_empty_ack_after_join_then_leave_is_not_suppressed() {
+        let r = fresh();
+        assert_eq!(r.on_join("mob-b"), 1);
+        assert_eq!(r.on_left("mob-b"), 0);
+        // Local set is already empty, so a subsequent empty ack must apply and confirm the roster.
+        assert_eq!(r.reconcile(&[]), ReconcileOutcome::Applied(0));
+        assert!(r.snapshot().roster_confirmed);
     }
 }

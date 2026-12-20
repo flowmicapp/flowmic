@@ -13,7 +13,7 @@
 // window and remain part of the compose contract.
 
 import { z } from 'zod';
-import { NonEmpty } from './protocol-primitives';
+import { FocusCategorySchema, NonEmpty } from './protocol-primitives';
 import { PhonePrefsSchema } from './phone-prefs';
 
 // ─── §3.4 LLM / compose ───────────────────────────────────────────────
@@ -36,7 +36,26 @@ import { PhonePrefsSchema } from './phone-prefs';
 // existing compose:done/compose:error side effects write no second
 // `transcript_history` row and inject nothing. No name is added to the §3
 // whitelist.
-export const ComposeStartSchema     = z.object({
+/** 04 §3.4-a — the longest `compose:start.request`, in Unicode code points. */
+export const COMPOSE_REQUEST_MAX_CHARS = 500;
+
+/** Bounded code-point limit check without allocating an array of all code points. */
+function exceedsCodePoints(s: string, max: number): boolean {
+  if (s.length <= max) return false;
+  if (s.length > max * 2) return true;
+  let count = 0;
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < s.length) {
+      const low = s.charCodeAt(i + 1);
+      if (low >= 0xdc00 && low <= 0xdfff) i++;
+    }
+    if (++count > max) return true;
+  }
+  return false;
+}
+
+export const ComposeStartSchema = z.object({
   task: z.enum(['translate', 'organize', 'draft_polish']),
   source_text: z.string(),
   source_lang: NonEmpty.optional(),
@@ -47,6 +66,18 @@ export const ComposeStartSchema     = z.object({
   // 2026-09-03 — same bundle as AudioStartSchema.prefs, for the compose turn
   // (the scenario card behind the system prompt, the inference consent).
   prefs: PhonePrefsSchema.optional(),
+  // 04 §3.3-c (2026-12-11) — same field and bounded parsing as AudioStartSchema.
+  focus_category: FocusCategorySchema,
+  // 04 §3.4-a — optional caller-written custom prompt ("Organize this as a
+  // crisp bug report"), at most COMPOSE_REQUEST_MAX_CHARS Unicode code points.
+  // Absent stays absent; non-string or >500 code points refuses the whole frame
+  // on every task.
+  request: z
+    .string()
+    .refine((s) => !exceedsCodePoints(s, COMPOSE_REQUEST_MAX_CHARS), {
+      message: `request is longer than ${COMPOSE_REQUEST_MAX_CHARS} characters`,
+    })
+    .optional(),
 });
 // GA-14 — the SECOND-PASS transcript for an utterance that already finished.
 //
@@ -109,6 +140,11 @@ export const ComposeDoneSchema      = z.object({
   task: z.enum(['translate', 'organize', 'draft_polish']).optional(),
   request_id: NonEmpty.optional(),
   entry_id: NonEmpty.optional(),
+  // 04 §3.4-a — present (and only ever `true`) when THIS result was rewritten
+  // by compose:start.request and passed the request profile of the output
+  // guard. A speaker that sent a request lands the result only when it sees
+  // this: an older relay strips `request` silently and organizes without it.
+  request_applied: z.literal(true).optional(),
 });
 export const ComposeErrorSchema     = z.object({
   code: NonEmpty,

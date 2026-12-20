@@ -73,8 +73,13 @@ export interface LlmDelta { kind: 'delta'; text: string }
  *  never a fabricated value). Additive + optional: the compose orchestrator
  *  ignores it, so no existing consumer changes. */
 export interface LlmDone { kind: 'done'; full: string; usage?: LlmUsage; model?: string; finish_reason?: LlmFinishReason }
-/** A failed answer can still cost tokens. Carry only usage the provider reported. */
-export interface LlmError { kind: 'error'; code: string; message: string; usage?: LlmUsage; finish_reason?: LlmFinishReason }
+/** A failed answer can still cost tokens. Carry only usage the provider reported.
+ *  `status` (card LLM-FALLBACK): the HTTP status when the error IS a non-2xx
+ *  response, absent for transport, stream-read and abort failures. The code
+ *  alone cannot tell a 500 from a 400 (both map to LLM_TIMEOUT in the two
+ *  streamers' `mapHttpStatus`), and the fallback switches on the first only
+ *  (compose/llm-fallback.ts `classifyMainOutcome`). Internal: never on the wire. */
+export interface LlmError { kind: 'error'; code: string; message: string; usage?: LlmUsage; finish_reason?: LlmFinishReason; status?: number }
 export type LlmEvent = LlmDelta | LlmDone | LlmError;
 
 export type LlmStreamer = (opts: LlmStreamOpts) => AsyncGenerator<LlmEvent>;

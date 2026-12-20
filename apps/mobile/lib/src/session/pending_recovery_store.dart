@@ -37,7 +37,7 @@ import 'kept_words_retranscribe.dart';
 import 'legacy_recovery_identity.dart' show LegacyRecoveryGate;
 import 'instance_probe.dart' show ServerChannel;
 import 'pending_recovery.dart';
-import 'recording_route.dart' show recordingRouteHoldOf;
+import 'recording_route.dart' show lastAttemptEngineNoAnswer, recordingRouteHoldOf;
 import 'recovery_backoff.dart';
 import 'recovery_gate.dart';
 import 'recovery_identity.dart' show RecoveryAttemptKind;
@@ -64,10 +64,19 @@ class PendingRecoveryStore implements PendingRecoverySource {
     return null;
   }
 
+  // KL-4 — see [PendingRecoverySource.nextListChangeAtMs].
+  int? _nextListChangeAtMs;
+  int? _heldUntilMs;
+
+  @override
+  int? get nextListChangeAtMs => _nextListChangeAtMs;
+
   @override
   Future<List<PendingRecoveryItem>> list() async {
     final List<PendingRecoveryItem> out = <PendingRecoveryItem>[];
+    _heldUntilMs = null;
     await _addJournal(out);
+    _nextListChangeAtMs = _heldUntilMs;
     await _addLegacy(out);
     // Newest first. A recording whose id this build cannot read a clock out of
     // sorts last rather than to the epoch - see [recordedAtMsFromId]: it is
@@ -91,14 +100,18 @@ class PendingRecoveryStore implements PendingRecoverySource {
     final List<RecordingScan> scans = await RetainedAudioJournalScan.scan(
       dirPath: spill.store.dirPath,
       fs: spill.journalFs,
+      clock: _runner.clock,
       // Card RF-2 - the scan publishes a marker onto a claim-ahead manifest,
       // and this list is what the user presses Delete from. Without this the
       // scan is a writer nobody guarded: a delete landing inside it puts the
       // manifest back and the card returns with no audio behind it.
       deleted: spill.deletedRecordings,
+      hasWords: _runner.mayHaveWords,
     );
     // NR-137 — list index → the recording behind a `settledUnverified` row.
     final Map<int, (RecordingManifest, RecordingScan)> keptWords =
+        <int, (RecordingManifest, RecordingScan)>{};
+    final Map<int, (RecordingManifest, RecordingScan)> emptyHere =
         <int, (RecordingManifest, RecordingScan)>{};
     for (final RecordingScan s in scans) {
       final RecordingManifest? m = s.manifest;
@@ -123,6 +136,7 @@ class PendingRecoveryStore implements PendingRecoverySource {
       // its first manifest yet looks exactly like an orphan PCM, and offering
       // to delete the audio somebody is speaking into is worse than any orphan.
       if (s.recordingId == live) continue;
+      if (s.bytesReleased) continue;
       if (m == null || s.quarantined || s.manifestMissing || s.formatMismatch) {
         if (s.observedLength <= 0) continue;
         // 🔴 A LEGACY SEGMENT IS NOT AN ORPHAN, IT IS THE OTHER FACE. Both
@@ -143,7 +157,7 @@ class PendingRecoveryStore implements PendingRecoverySource {
         ));
         continue;
       }
-      if (m.settled) continue;
+      if (m.settled || s.cancelled) continue;
       // 🔴 CARD LK-1 — NOT A DEBT, SO NOT A ROW, SO NOT AN ENTRY POINT EITHER.
       // A recording marked `transcribed_unverified` produced its words, they
       // were read back out of storage, and the only missing piece is a receipt
@@ -189,7 +203,16 @@ class PendingRecoveryStore implements PendingRecoverySource {
       // replaced `_EchoTransport.finalDelay`, which this line named until then
       // and which no longer exists; the UX2-1 case also moved out of
       // `live_settle_test.dart` under the test-file cap before that).
-      if (s.liveSettlePending) continue;
+      if (s.liveSettlePending) {
+        // KL-4 — the scan's own bound (`_settlePending`: age < grace).
+        final int? at = m.liveSettlePendingAtMs;
+        if (at != null) {
+          final int until = at + kLiveSettlePendingGraceMs;
+          final int? held = _heldUntilMs;
+          if (held == null || until < held) _heldUntilMs = until;
+        }
+        continue;
+      }
       if (s.verifiedRecoverableRange.isEmpty) {
         // 🔴 O-2 - A CLAIM WITH NO BYTES BEHIND IT IS STILL A ROW ON THIS
         // SCREEN. A manifest that says it committed audio and has no readable
@@ -235,10 +258,35 @@ class PendingRecoveryStore implements PendingRecoverySource {
         currentAccount: spill.recordingAccount.currentDigest(),
         channel: _runner.currentChannel,
         pcMachineUid: _runner.currentPcMachineUid,
+        engineNow: _runner.currentEngine,
       );
       out.add(item);
       if (item.state == PendingRecoveryState.settledUnverified) {
         keptWords[out.length - 1] = (m, s);
+      }
+      if (item.state == PendingRecoveryState.emptyResult) {
+        emptyHere[out.length - 1] = (m, s);
+      }
+    }
+    // PH-3 (b) — an empty stretch of a recording with words says so.
+    if (emptyHere.isNotEmpty) {
+      final Set<String> withWords = await _runner.recordingsWithWords(
+          <RecordingManifest>[for (final e in emptyHere.values) e.$1]);
+      for (final MapEntry<int, (RecordingManifest, RecordingScan)> e
+          in emptyHere.entries) {
+        final (RecordingManifest m, RecordingScan s) = e.value;
+        if (!withWords.contains(m.recordingId)) continue;
+        out[e.key] = itemOf(
+          cancelled: s.cancelled,
+          manifest: m,
+          tier: tier,
+          durationMs: _journalMs(s, m),
+          currentAccount: spill.recordingAccount.currentDigest(),
+          channel: _runner.currentChannel,
+          pcMachineUid: _runner.currentPcMachineUid,
+          engineNow: _runner.currentEngine,
+          wordsElsewhere: true,
+        );
       }
     }
     // NR-137 — which of the kept-words recordings a press can REPLACE: one
@@ -261,6 +309,7 @@ class PendingRecoveryStore implements PendingRecoverySource {
         currentAccount: spill.recordingAccount.currentDigest(),
         channel: _runner.currentChannel,
         pcMachineUid: _runner.currentPcMachineUid,
+        engineNow: _runner.currentEngine,
         keptWordsReplaceable:
             replaceable.contains(RetainedAudioSpill.sessionKeyOf(m.recordingId)),
         pressMetered: _runner.pressIsMetered,
@@ -286,6 +335,8 @@ class PendingRecoveryStore implements PendingRecoverySource {
     // off rather than guessing it.
     ServerChannel? channel,
     String? pcMachineUid,
+    String? engineNow, // KL-3
+    bool wordsElsewhere = false, // PH-3 (b)
   }) {
     final state = stateOf(cancelled: cancelled, manifest: manifest, tier: tier);
     final bool otherOwner =
@@ -294,10 +345,15 @@ class PendingRecoveryStore implements PendingRecoverySource {
     final RecordingRouteHold hold = otherOwner
         ? RecordingRouteHold.none
         : switch (recordingRouteHoldOf(manifest,
-              channel: channel, pcMachineUid: pcMachineUid)) {
+              channel: channel,
+              pcMachineUid: pcMachineUid,
+              engineNow: engineNow)) {
             RecordingRouteHold.routeChanged
                 when state == PendingRecoveryState.waitingAuto =>
               RecordingRouteHold.routeChanged,
+            RecordingRouteHold.engineChanged
+                when state == PendingRecoveryState.waitingAuto =>
+              RecordingRouteHold.engineChanged,
             RecordingRouteHold.engineSetup
                 when state == PendingRecoveryState.waitingAuto ||
                     state == PendingRecoveryState.needsManual =>
@@ -325,9 +381,14 @@ class PendingRecoveryStore implements PendingRecoverySource {
       legacy: item.legacy,
       recordedAtMs: item.recordedAtMs,
       partlySaved: item.partlySaved,
-      // NR-137 round 2 — kept words under another account say so too: the
-      // press would be refused (RC-S), and the sentence names the way back.
-      otherAccount: (item.awaitingTranscription || keptWordsHere) && otherOwner,
+      // NR-137 round 2 & RECL — kept words and emptyResult under another
+      // account say so too: retry would be refused (RC-S), so keep the
+      // otherAccount sentence and Delete-only actions while keeping
+      // awaitingTranscription == false.
+      otherAccount: (item.awaitingTranscription ||
+              state == PendingRecoveryState.emptyResult ||
+              keptWordsHere) &&
+          otherOwner,
       retranscribeBlockedByServer: blocked && !otherOwner,
       // NR-137 — words exist under this account. ⚠️ 更正（round 2, MAIN
       // 2026-10-02）: no longer only where they can be replaced; elsewhere
@@ -336,6 +397,10 @@ class PendingRecoveryStore implements PendingRecoverySource {
       retranscribeAsNote: keptWords && !keptWordsReplaceable,
       pressUsesMinutes: keptWords && pressMetered,
       routeHold: hold,
+      wordsElsewhere:
+          wordsElsewhere && state == PendingRecoveryState.emptyResult,
+      engineNoAnswer: state == PendingRecoveryState.waitingAuto &&
+          lastAttemptEngineNoAnswer(manifest),
     );
   }
 
@@ -572,7 +637,10 @@ class PendingRecoveryStore implements PendingRecoverySource {
       final bool keptHere = state == PendingRecoveryState.settledUnverified;
       final bool blocked =
           keptHere && _runner.legacyGate == LegacyRecoveryGate.refused;
-      final bool keptWords = keptHere && !blocked;
+      // NR-165 — segments a note already holds are offered only Delete.
+      final bool keptWords = keptHere &&
+          !blocked &&
+          ((await legacyUncoveredKept(store, key))?.isNotEmpty ?? false);
       out.add(PendingRecoveryItem(
         id: key,
         legacy: true,
@@ -673,22 +741,24 @@ class PendingRecoveryStore implements PendingRecoverySource {
     final String sep = dir.endsWith('/') || dir.endsWith(r'\') ? '' : '/';
     final String base = '$dir$sep$recordingId';
     final JournalFileSystem fs = spill.journalFs;
-    for (final String path in <String>[
-      '$base${RetainedAudioJournal.pcmSuffix}',
-      '$base${RetainedAudioJournal.manifestSuffix}',
-      '$base${RetainedAudioJournal.quarantineSuffix}',
-    ]) {
-      try {
-        if (await fs.exists(path)) await fs.deleteFile(path);
-      } on Object catch (e) {
-        diag('audio.recovery.user_delete_failed', <String, Object?>{
-          'recording_id': recordingId,
-          'error': '$e',
-        });
-        return PendingDeleteOutcome.failed;
+    return spill.store.serializeJournalDelete(recordingId, () async {
+      for (final String path in <String>[
+        '$base${RetainedAudioJournal.pcmSuffix}',
+        '$base${RetainedAudioJournal.manifestSuffix}',
+        '$base${RetainedAudioJournal.quarantineSuffix}',
+      ]) {
+        try {
+          await deleteJournalFileIfPresent(fs, path);
+        } on Object catch (e) {
+          diag('audio.recovery.user_delete_failed', <String, Object?>{
+            'recording_id': recordingId,
+            'error': '$e',
+          });
+          return PendingDeleteOutcome.failed;
+        }
       }
-    }
-    return PendingDeleteOutcome.done;
+      return PendingDeleteOutcome.done;
+    });
   }
 
   /// TOMBSTONE FIRST, BYTES SECOND - the reverse of the journal path, and for a
@@ -714,5 +784,6 @@ class PendingRecoveryStore implements PendingRecoverySource {
     }
     // NR-138 — LAST, it is bookkeeping: the retry record of audio that is gone.
     await store.clearLegacyRetry(key);
+    await store.clearCoveredSegments(key); // NR-165
   }
 }

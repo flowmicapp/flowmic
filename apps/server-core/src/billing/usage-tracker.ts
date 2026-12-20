@@ -57,6 +57,7 @@ import { logNotCharged } from '../engine/stt-engine-failure';
 import type { ClaimBinding } from '../db/repos/usage-effects.repo';
 import type { RecordingCoverageRef } from '../db/repos/recording-coverage.repo';
 import { log } from '../log';
+import { usageEventTraceOf, type UsageEventTrace } from './usage-event-trace';
 
 export interface EngineUsageMeta {
   is_byok: boolean;
@@ -178,9 +179,9 @@ export interface UsageTracker {
     /** NR-138 round 6 (book 22 §4.11) — the recording / job / range of the frame [operation_id] came with. The claim
      *  stores it; a replay is free only under the same binding. Absent ⇒ unbound: every replay billed normally. */
     binding?: ClaimBinding,
-    /** NR-151 — the frame's `attempt_id`. TRANSPORT IDENTITY ONLY: this tracker never reads it (the claim is keyed by
-     *  operation, and the bound is the claim's). Its one reader is the replica's forwarding tracker
-     *  (node/forwarding-usage-tracker.ts `operationRecordId`), where it keeps each replay a distinct outbox record. */
+    /** NR-151 — the frame's `attempt_id`. Never part of the charge (the claim is keyed by operation, and the bound is
+     *  the claim's). Since NR-208 the replica's record id no longer uses it either (every forwarded call gets a fresh
+     *  id, node/forwarding-usage-tracker.ts). */
     attempt_id?: string,
     /** NR-224 (book 22 §4.12) — the recording audio this session covered (`coverageRefOf`, the server's own measure
      *  of what it received). Absent ⇒ metered exactly as before NR-224. An own-key session never passes it on: nothing
@@ -450,6 +451,8 @@ export function makeUsageTracker(repo: UsageRepo, config: UsageTrackerConfig): U
      *  of a fact `resolvePayer` already owns, and the two would disagree the
      *  first time either moved. */
     principal?: MeteredPrincipalRef;
+    /** NR-150 — copied, never derived here (billing/usage-event-trace.ts). Omitted ⇒ four NULLs. */
+    trace?: UsageEventTrace;
   }): void {
     if (!enabled || !events) return;
     try {
@@ -499,6 +502,7 @@ export function makeUsageTracker(repo: UsageRepo, config: UsageTrackerConfig): U
         // `'host'` exactly when a key is expected, so the two columns check
         // each other.
         ...(input.principal?.integrator_key_id !== undefined ? { integrator_key_id: input.principal.integrator_key_id } : {}),
+        ...input.trace,
       });
     } catch (err) {
       log.error('usage_events: append FAILED — the meter is unaffected, the detail row is lost', {
@@ -552,7 +556,7 @@ export function makeUsageTracker(repo: UsageRepo, config: UsageTrackerConfig): U
   }
 
   return {
-    recordSttUsage(user_id, engine, duration_ms, chars, principal, operation_id, failure, binding, _attempt_id, coverage): void {
+    recordSttUsage(user_id, engine, duration_ms, chars, principal, operation_id, failure, binding, attempt_id, coverage): void {
       if (config.mode !== 'saas') return; // standalone never bills
       // 🔴 NR-138 item 5 (owner ruling 2026-10-01, book 22 §4.10) — an engine failure with no usable transcript is
       // NOT CHARGED, and the return is BEFORE `meterOnce` on purpose: no `usage_records` increment, and no
@@ -651,6 +655,7 @@ export function makeUsageTracker(repo: UsageRepo, config: UsageTrackerConfig): U
           // card MP-6 — likewise verbatim: WHY this account and WHO spoke are
           // the admission's answers, not this layer's.
           principal,
+          trace: usageEventTraceOf({ operation_id, binding, coverage, attempt_id }), // NR-150
         });
       }, binding, engine.is_byok ? undefined : coverage);
       // The ledger skips the effect when nothing is charged (a free re-send, usage-effects.repo.ts `step`); the cap
@@ -668,7 +673,7 @@ export function makeUsageTracker(repo: UsageRepo, config: UsageTrackerConfig): U
       // without an operation id).
       countCap();
     },
-    recordLlmUsage(user_id, engine, tokens_in, tokens_out, principal, operation_id, binding): void {
+    recordLlmUsage(user_id, engine, tokens_in, tokens_out, principal, operation_id, binding, attempt_id): void {
       if (config.mode !== 'saas') return;
       const inN = Number.isFinite(tokens_in) ? Math.max(0, tokens_in) : 0;
       const outN = Number.isFinite(tokens_out) ? Math.max(0, tokens_out) : 0;
@@ -697,6 +702,7 @@ export function makeUsageTracker(repo: UsageRepo, config: UsageTrackerConfig): U
           // `cap_user_id` debit accompanies it: see `recordLlmUsage` on the
           // interface for why a seconds ceiling has no meaning on a token count.
           principal,
+          trace: usageEventTraceOf({ operation_id, binding, attempt_id }), // NR-150
         });
       }, binding);
     },

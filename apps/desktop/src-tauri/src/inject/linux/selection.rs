@@ -49,12 +49,27 @@ pub(super) struct Owner {
     /// (`paste.rs`, D-MKT-2): "has the target's own client re-read us yet".
     /// Never a landing receipt — see this file's header.
     asked_since_publish: Vec<xlib::Window>,
+    /// Requestor, the name of the property it had us write into (its
+    /// toolkit's selection code picks it, e.g. `GDK_SELECTION`) and arrival
+    /// of every accepted request for one of our TEXT targets since our last
+    /// ownership change, bounded. Read only by the paste verdict and hold
+    /// (`paste.rs`); who may count is decided there.
+    content_served: Vec<(xlib::Window, String, Instant)>,
+    /// An INCR transfer of our text timed out unfinished since our last
+    /// ownership change (DW-1: such a read counts as started, not as none).
+    transfer_abandoned: bool,
     #[cfg(test)]
     requests: Vec<(Instant, String, xlib::Window)>,
 }
 
 impl Owner {
     pub fn open() -> Result<Self, String> {
+        Self::open_selection("CLIPBOARD")
+    }
+
+    /// An owner for another selection; `clipboard` then names that one
+    /// (PRIMARY, for the Shift+Insert paste in `paste.rs`).
+    pub fn open_selection(selection: &str) -> Result<Self, String> {
         let connection = Connection::open()?;
         let window = unsafe {
             (connection.api.XCreateSimpleWindow)(
@@ -72,7 +87,7 @@ impl Owner {
         unsafe {
             (connection.api.XSelectInput)(connection.display, window, xlib::PropertyChangeMask);
         }
-        let clipboard = connection.atom("CLIPBOARD")?;
+        let clipboard = connection.atom(selection)?;
         let targets = connection.atom("TARGETS")?;
         let timestamp = connection.atom("TIMESTAMP")?;
         let incr = connection.atom("INCR")?;
@@ -95,6 +110,8 @@ impl Owner {
             saved: None,
             monitor,
             asked_since_publish: Vec::new(),
+            content_served: Vec::new(),
+            transfer_abandoned: false,
             #[cfg(test)]
             requests: Vec::new(),
         })
@@ -458,6 +475,8 @@ impl Owner {
         self.values = values;
         self.owned_since = time;
         self.asked_since_publish.clear();
+        self.content_served.clear();
+        self.transfer_abandoned = false;
         self.generation = self
             .generation
             .checked_add(1)
@@ -482,6 +501,7 @@ impl Owner {
             self.event(event)?;
         }
         let now = Instant::now();
+        let mut abandoned = false;
         self.outgoing.retain(|(window, property), transfer| {
             if transfer.deadline > now {
                 true
@@ -490,9 +510,11 @@ impl Owner {
                     "inject",
                     &format!("X11 outgoing INCR timed out requestor={window} property={property}"),
                 );
+                abandoned = true;
                 false
             }
         });
+        self.transfer_abandoned |= abandoned;
         Ok(())
     }
 
@@ -534,7 +556,14 @@ impl Owner {
 
     fn serve(&mut self, request: xlib::XSelectionRequestEvent) -> Result<(), String> {
         #[cfg(test)]
-        self.requests.push((Instant::now(), self.name(request.target), request.requestor));
+        self.requests.push((
+            Instant::now(),
+            match request.property {
+                0 => self.name(request.target),
+                property => format!("{}<-{}", self.name(request.target), self.name(property)),
+            },
+            request.requestor,
+        ));
         if request.selection == self.clipboard && self.asked_since_publish.len() < 64 {
             self.asked_since_publish.push(request.requestor);
         }
@@ -555,6 +584,7 @@ impl Owner {
             self.values.get(&request.target).cloned()
         };
         let mut accepted = false;
+        let content = self.values.contains_key(&request.target);
         if let Some(value) = value {
             let result = if value.bytes.len() <= CHUNK {
                 transfer::write(&self.connection, request.requestor, property, &value)
@@ -586,6 +616,10 @@ impl Owner {
                 })
             };
             match result {
+                Ok(()) if content && self.content_served.len() < 64 => {
+                    self.content_served.push((request.requestor, self.name(property), Instant::now()));
+                    accepted = true
+                }
                 Ok(()) => accepted = true,
                 Err(e) => {
                     crate::forensic::record("inject", &format!("X11 selection serve failed: {e}"))

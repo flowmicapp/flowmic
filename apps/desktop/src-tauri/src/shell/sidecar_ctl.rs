@@ -46,16 +46,19 @@ use crate::socket::channel::{self as chan, Channel};
 use crate::socket::bridge;
 use crate::socket::node_select;
 
-use super::channel_session::{connect_on_main, has_socket, mark_slot_transient, set_socket};
+use super::channel_session::{
+    connect_cloud_on_main, connect_on_main, connect_replacing_on_main, has_usable_socket,
+    take_socket_for_rebuild,
+};
 use super::cloud;
 
-/// Re-exported so that `shell::cloud`'s two `sidecar_ctl::drop_socket` call sites
-/// needed no edit when the session layer moved out to `channel_session` for the
-/// 800-line cap — the same technique the `tray` split used for
-/// `shell::setup_tray`. Not a convenience alias: delete it and `shell/cloud.rs`
-/// stops compiling.
-pub use super::channel_session::drop_socket;
 pub(super) use super::channel_session::is_registered_on;
+pub(in crate::shell) use sidecar_redial::{
+    clear_cloud_for_identity_change, reconcile_channel, reconcile_cloud, reconcile_lan,
+    CloudSlotSnapshot,
+};
+#[cfg(test)]
+pub(in crate::shell) use sidecar_redial::{plan_cloud_reconcile, plan_lan_reconcile, ReconcileStep};
 
 /// Managed sidecar control state (one per desktop process).
 pub struct SidecarState {
@@ -159,6 +162,17 @@ impl SidecarState {
     /// D8 — claim the single bring-up slot. `false` = one is already running.
     fn claim_bring_up(&self) -> bool {
         !self.bringing_up.swap(true, std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Claim the single bring-up slot first; only when claimed does it reset phase
+    /// and the automatic-restart streak, so overlapping calls never clobber an active run.
+    fn begin_bring_up(&self) -> bool {
+        if !self.claim_bring_up() {
+            return false;
+        }
+        self.set_phase(Phase::Resolving);
+        self.reset_restart_attempts();
+        true
     }
 
     fn release_bring_up(&self) {
@@ -269,7 +283,7 @@ impl SidecarState {
         let mut g = self.dialed_endpoint.lock().unwrap_or_else(|p| p.into_inner());
         *g = endpoint;
     }
-    fn phase_snapshot(&self) -> Phase {
+    pub(super) fn phase_snapshot(&self) -> Phase {
         self.phase.lock().map(|g| g.clone()).unwrap_or(Phase::Resolving)
     }
     fn dialed_snapshot(&self) -> Option<String> {
@@ -360,28 +374,25 @@ pub fn start(app: &AppHandle) {
     // With both channels resident the LAN sidecar is always wanted: it IS the
     // local channel, and GA-28 removed the only thing that used to hold it back
     // (see the file header's in-place correction on the retired `suspended` state).
-    {
+    // D8: claim the single bring-up slot BEFORE touching phase/restart streak or
+    // spawning the worker thread, so two overlapping calls to `start()` cannot
+    // reset an active supervisor streak or both run `bring_up_and_connect`.
+    let claimed = {
         let state: State<SidecarState> = app.state();
-        state.set_phase(Phase::Resolving);
-        // 2026-09-02 (sidecar supervisor leftovers, item 1): `start()` is the
-        // ONLY manual entry point (cold boot, the Retry button, and
-        // ensure_dialed()'s "never brought up" fallback all run through it) —
-        // resetting the automatic-restart streak here means a human's own
-        // choice to retry never counts against the crash-loop budget that
-        // SUPERVISOR_MAX_RESTARTS bounds.
-        state.reset_restart_attempts();
-    }
-    emit_state(app, &Phase::Resolving, None);
-    // D8: claim the single bring-up slot BEFORE spawning the worker thread, so
-    // two overlapping calls to `start()` (a device-page retry racing a
-    // heartbeat-death rebuild, say) cannot both end up running
-    // `bring_up_and_connect` — see `SidecarState::bringing_up`'s doc comment
-    // for what that used to cost (two `node server.js` children, one of them
-    // orphaned and then killed by a job-object slot replace).
-    let state: State<SidecarState> = app.state();
-    if state.claim_bring_up() {
+        state.begin_bring_up()
+    };
+    if claimed {
+        emit_state(app, &Phase::Resolving, None);
         let app2 = app.clone();
-        std::thread::spawn(move || bring_up_and_connect(&app2));
+        if let Err(e) = std::thread::Builder::new()
+            .name("flowmic-sidecar-bringup".into())
+            .spawn(move || bring_up_and_connect(&app2))
+        {
+            let state: State<SidecarState> = app.state();
+            state.release_bring_up();
+            forensic::record("sidecar", &format!("bring-up thread NOT started: {e}"));
+            crate::socket::redial::note_outcome(Channel::Lan);
+        }
     } else {
         forensic::record(
             "sidecar",
@@ -390,8 +401,9 @@ pub fn start(app: &AppHandle) {
         );
     }
     // The cloud leg needs no local process, so it dials in PARALLEL rather than
-    // waiting behind the sidecar handshake.
-    start_cloud(app);
+    // waiting behind the sidecar handshake — unless Cloud already holds a live session
+    // (when `start` is reached from `ensure_dialed(Lan)` or `sidecar_retry`).
+    reconcile_cloud(app);
 }
 
 // Cloud-relay node tracking + selection moved to sidecar_node_select.rs
@@ -405,12 +417,51 @@ mod sidecar_node_select;
 pub use sidecar_node_select::{current_node, current_node_id};
 use sidecar_node_select::{cloud_registration_due, remember_node, select_relay_node};
 
+static CLOUD_PREPARING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+struct CloudPrepareGuard;
+
+impl Drop for CloudPrepareGuard {
+    fn drop(&mut self) {
+        CLOUD_PREPARING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        crate::socket::redial::note_outcome(Channel::Cloud);
+    }
+}
+
+pub(super) fn is_dial_in_progress(app: &AppHandle, channel: Channel) -> bool {
+    if crate::socket::dial_slot::DialSlots::global().is_busy(channel) {
+        return true;
+    }
+    match channel {
+        Channel::Cloud => CLOUD_PREPARING.load(std::sync::atomic::Ordering::SeqCst) > 0,
+        Channel::Lan => {
+            let state: State<SidecarState> = app.state();
+            state.bringing_up.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+}
+
 /// Bring the CLOUD channel up alongside the LAN one. A relay that cannot be dialed
 /// stays loudly disconnected (T-2 ⑤) — it never degrades the LAN channel, and
 /// since GA-28 it never REPLACES it either.
 fn start_cloud(app: &AppHandle) {
+    CLOUD_PREPARING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let app2 = app.clone();
-    std::thread::spawn(move || connect_cloud(&app2));
+    if let Err(e) = std::thread::Builder::new()
+        .name("flowmic-cloud-dial".into())
+        .spawn(move || {
+            {
+                let _guard = CloudPrepareGuard;
+                connect_cloud(&app2);
+            }
+            reconcile_cloud(&app2);
+        })
+    {
+        CLOUD_PREPARING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        forensic::record("cloud", &format!("cloud dial thread NOT started: {e}"));
+        crate::socket::redial::note_outcome(Channel::Cloud);
+        reconcile_cloud(app);
+    }
 }
 
 /// Dial the cloud relay, or fail LOUD (T-2 ⑤). There is deliberately NO fallback
@@ -419,36 +470,37 @@ fn start_cloud(app: &AppHandle) {
 /// connection the user did not ask for.
 fn connect_cloud(app: &AppHandle) {
     let cfg = cloud::snapshot(app);
-    // Card E-D: `KeyExpired` dials too — the local clock no longer decides
-    // (`CloudReadiness::is_dialable`, socket/channel_dial.rs).
     match cfg.readiness(chan::now_secs()) {
         verdict if verdict.is_dialable() => {
             let head = cfg.key_head().unwrap_or_default();
-            // 2026-08-29 multi-node — WHICH DOOR of this endpoint to use. This
-            // never rewrites `cfg.endpoint`: that field answers「which service
-            // am I on」and is the one a self-hosted operator sets, while a node
-            // answers「which door is nearest me」. Candidates come only from what
-            // that endpoint itself publishes, so a self-hosted install cannot be
-            // moved onto our infrastructure here (socket/node_select.rs).
-            //
-            // On every non-choosing path `dial` IS the endpoint, so this line
-            // is unconditional and there is no「no node」branch to forget.
+            let cfg_ep = cloud::normalise_stored_endpoint(&cfg.endpoint);
             let choice = select_relay_node(&cfg.endpoint, cloud_registration_due());
+            let live = cloud::snapshot(app);
+            if !live.holds_key(cfg.jwt.as_deref())
+                || cloud::normalise_stored_endpoint(&live.endpoint) != cfg_ep
+            {
+                forensic::record(
+                    "cloud",
+                    "stale cloud dial abandoned after node selection (key or endpoint changed)",
+                );
+                return;
+            }
+            if has_usable_socket(app, Channel::Cloud) {
+                forensic::record("cloud", "cloud dial skipped after node selection: live session already in slot");
+                return;
+            }
             forensic::record("cloud", &format!("relay node: {}", choice.reason.describe()));
             forensic::record(
                 "cloud",
                 &format!("dialing relay {} with Cloud Key (head={head})", choice.url),
             );
             remember_node(choice.node.clone(), choice.short.clone(), choice.url.clone());
-            connect_on_main(app, &choice.url, Channel::Cloud, cfg.jwt.clone());
+            connect_cloud_on_main(app, &choice.url, cfg.jwt.clone(), cfg_ep);
         }
         not_ready => {
-            // Fail-loud, and scoped to the CLOUD slot only: emptying it must not
-            // disturb the LAN session sitting in the other slot.
-            set_socket(app, Channel::Cloud, None);
             forensic::record(
                 "cloud",
-                &format!("relay NOT dialable: {} — cloud slot stays empty (LAN untouched)", not_ready.tag()),
+                &format!("relay NOT dialable: {} — skipping cloud dial (LAN untouched)", not_ready.tag()),
             );
             eprintln!("[flowmic] cloud channel not dialable: {}", not_ready.tag());
             cloud::emit_state(app);
@@ -456,35 +508,20 @@ fn connect_cloud(app: &AppHandle) {
     }
 }
 
-/// Make sure `target` has a live session, dialing it if its slot is empty.
-///
-/// This used to be `switch_channel`, the device page's「设为主通道」("set as
-/// primary channel") verb, and it did
-/// two things: move the user's preference in the latch AND dial. owner 2026-07-30 ②
-/// deleted the preference, and what is left is the half that was always the useful
-/// one — 「这条通道还没拨上，去拨」("this channel hasn't been dialed yet, dial it")
-/// — now named after it. NOTHING is torn down (the
-/// 「切通道拆掉自己已占的端点」("switching channels tears down an endpoint it
-/// already holds") F-2363 hazard 07 §6 warns about), and a phone that
-/// owns the capsule keeps it: dialing a second resident channel takes nothing away
-/// from the one being spoken through.
 pub fn ensure_dialed(app: &AppHandle, target: Channel) {
-    if has_socket(app, target) {
+    if has_usable_socket(app, target) {
         return;
     }
     forensic::record("channel", &format!("{} has no session — dialing it", target.tag()));
     match target {
-        Channel::Cloud => start_cloud(app),
+        Channel::Cloud => reconcile_cloud(app),
         Channel::Lan => {
             let state: State<SidecarState> = app.state();
             match state.phase_snapshot() {
-                // The sidecar is already up — re-dial its endpoint instead of
-                // restarting the whole bring-up.
                 Phase::Healthy { endpoint } | Phase::AdoptedExternal { endpoint } => {
                     emit_state(app, &state.phase_snapshot(), Some(endpoint.clone()));
                     connect_on_main(app, &endpoint, Channel::Lan, None);
                 }
-                // Never brought up (bring-up failed, or is still running).
                 _ => start(app),
             }
         }
@@ -511,22 +548,45 @@ pub fn ensure_dialed(app: &AppHandle, target: Channel) {
 /// is unaffected (its release never depended on this flag); see
 /// `session_gen::closing_gate`'s `transient` parameter for the decision this
 /// feeds.
-pub(super) fn rebuild_after_heartbeat_death(app: &AppHandle, channel: Channel) {
+pub(super) fn rebuild_after_heartbeat_death(app: &AppHandle, channel: Channel, session_tag: u64) {
     let app = app.clone();
-    std::thread::spawn(move || {
+    if let Err(e) = std::thread::Builder::new()
+        .name(format!("flowmic-hb-rebuild-{}", channel.tag()))
+        .spawn(move || {
+            if !take_socket_for_rebuild(&app, channel, session_tag) {
+                forensic::record(
+                    "socket",
+                    &format!(
+                        "heartbeat death ignored ({}): slot already cleared or replaced (session={session_tag})",
+                        channel.tag()
+                    ),
+                );
+                return;
+            }
+            forensic::record(
+                "socket",
+                &format!(
+                    "heartbeat death: emptied {} slot (session={session_tag}) then ensure_dialed — new `open` owns the \
+                     room-entering emit (Edge 1; session was not closing)",
+                    channel.tag()
+                ),
+            );
+            // DN-1: not one dial but the redial loop — a dial made while the new
+            // network is not up yet used to leave this slot empty for good. Pass `kick = false`
+            // so an unstable session dropping soon after connect keeps its back-off rather
+            // than being treated as a network change.
+            sidecar_redial::redial(&app, channel, "link judged dead", false);
+        })
+    {
         forensic::record(
             "socket",
-            &format!(
-                "heartbeat death: emptying {} slot then ensure_dialed — new `open` owns the \
-                 room-entering emit (Edge 1; session was not closing)",
-                channel.tag()
-            ),
+            &format!("heartbeat-death rebuild thread NOT started ({}): {e}", channel.tag()),
         );
-        mark_slot_transient(&app, channel);
-        set_socket(&app, channel, None);
-        ensure_dialed(&app, channel);
-    });
+    }
 }
+
+#[path = "sidecar_redial.rs"]
+mod sidecar_redial;
 
 /// D8 — releases the `bringing_up` slot on drop. `bring_up_and_connect` has
 /// more than one return path (the dev-override short-circuit, the ordinary
@@ -541,6 +601,7 @@ impl Drop for BringUpGuard {
     fn drop(&mut self) {
         let state: State<SidecarState> = self.app.state();
         state.release_bring_up();
+        reconcile_lan(&self.app);
     }
 }
 
@@ -565,7 +626,7 @@ fn bring_up_and_connect(app: &AppHandle) {
         let phase = Phase::AdoptedExternal { endpoint: url.clone() };
         state.set_phase(phase.clone());
         emit_state(app, &phase, Some(url.clone()));
-        connect_on_main(app, &url, Channel::Lan, None);
+        connect_replacing_on_main(app, &url, Channel::Lan, None);
         spawn_lan_poll(app);
         return;
     }
@@ -597,15 +658,13 @@ fn bring_up_and_connect(app: &AppHandle) {
 
     match &phase {
         Phase::Healthy { endpoint } | Phase::AdoptedExternal { endpoint } => {
-            connect_on_main(app, endpoint, Channel::Lan, None);
+            connect_replacing_on_main(app, endpoint, Channel::Lan, None);
             spawn_lan_poll(app);
             spawn_health_supervisor(app);
         }
         _ => {
-            // Failed → empty the LAN slot (fail-loud). The cloud slot is a
-            // different channel's business and is left exactly as it was.
-            set_socket(app, Channel::Lan, None);
             forensic::record("sidecar", &format!("bring-up FAILED: {phase:?}"));
+            crate::socket::redial::note_outcome(Channel::Lan);
         }
     }
 }
@@ -644,6 +703,7 @@ pub fn sidecar_state(state: State<'_, SidecarState>) -> SidecarStatusDto {
 pub fn sidecar_retry(app: AppHandle) -> SidecarStatusDto {
     let state: State<SidecarState> = app.state();
     state.kill_child(crate::exit_reason::SidecarKillCause::DevicePageRetry);
+    state.reset_restart_attempts();
     forensic::record("sidecar", "retry requested (device page)");
     start(&app);
     dto(&Phase::Resolving, None)
@@ -654,53 +714,5 @@ pub fn sidecar_retry(app: AppHandle) -> SidecarStatusDto {
 mod bring_up_guard_tests;
 
 #[cfg(test)]
-mod child_stderr_tail_tests {
-    use super::*;
-    use std::sync::Arc;
-
-    /// D-B2L (2026-09-02 audit, sidecar supervisor leftovers item 3): before
-    /// this plumbing existed, the post-handshake stderr reader thread kept
-    /// filling a buffer for the child's whole life, but nothing outside
-    /// io::bring_up() ever held a handle to it again once that function
-    /// returned — so a LATER death (the health supervisor's job to notice)
-    /// had no tail to report, only "it's gone". This proves the buffer
-    /// SidecarState now holds actually reaches the caller, formatted.
-    #[test]
-    fn take_child_stderr_tail_reads_the_buffered_lines() {
-        let state = SidecarState::new();
-        let buf: io::SharedStderrTail = Arc::new(Mutex::new(vec![
-            "Error: listen EADDRINUSE".to_string(),
-            "    at Server.setupListenHandle".to_string(),
-        ]));
-        state.set_child_stderr_tail(Some(buf));
-
-        let tail = state.take_child_stderr_tail();
-        assert_eq!(
-            tail.as_deref(),
-            Some("Error: listen EADDRINUSE | at Server.setupListenHandle"),
-            "both lines must reach the caller, joined the same way the handshake-exit path formats them"
-        );
-    }
-
-    /// Taking clears it — a stale tail from a PREVIOUS child must never be
-    /// attributed to the next one after a restart.
-    #[test]
-    fn take_child_stderr_tail_clears_after_reading() {
-        let state = SidecarState::new();
-        state.set_child_stderr_tail(Some(Arc::new(Mutex::new(vec!["boom".to_string()]))));
-        assert!(state.take_child_stderr_tail().is_some());
-        assert_eq!(
-            state.take_child_stderr_tail(),
-            None,
-            "a second read after the first must not replay the previous child's words"
-        );
-    }
-
-    /// Before any bring-up has completed a handshake, there is nothing to
-    /// read — this must say so honestly (None), not fabricate an empty tail.
-    #[test]
-    fn no_buffer_ever_set_reads_as_none() {
-        let state = SidecarState::new();
-        assert_eq!(state.take_child_stderr_tail(), None);
-    }
-}
+#[path = "child_stderr_tail_tests.rs"]
+mod child_stderr_tail_tests;

@@ -105,6 +105,18 @@ export class InjectPendingRegistry {
     return this.answers.get(requestId);
   }
 
+  /** Clear a remembered NO-INPUT refusal (`ok === false && mode === 'cached'`)
+   *  when the user explicitly pressed Resend (`user_resend === true`). Never
+   *  clears a typed/pasted conclusion, a timeout/uncertainty, or in-flight. */
+  forgetCachedRefusal(requestId: string): boolean {
+    const prev = this.answers.get(requestId);
+    if (!prev || prev.ok !== false || prev.mode !== 'cached') return false;
+    this.answers.delete(requestId);
+    const idx = this.answerOrder.indexOf(requestId);
+    if (idx >= 0) this.answerOrder.splice(idx, 1);
+    return true;
+  }
+
   /** Remember the answer [requestId] was given, so its retry is served this
    *  instead of a second injection. Called by the route with the EXACT body it
    *  sent — a replay is then the same statement, not a reconstruction of it. */

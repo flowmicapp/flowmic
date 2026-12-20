@@ -49,9 +49,17 @@
 // cover `node_modules/` (a `pnpm install` between the gate and the publish is
 // invisible to it), nor gitignored build outputs like `packages/protocol/dist`
 // or the staged sidecar payload. The toolchain readings catch the coarsest form
-// of that (a different cargo/node/pnpm/flutter), and the age window bounds the
-// rest. If you have just reinstalled dependencies, delete the receipt or let it
-// age out; the writer will not know.
+// of that (a different cargo/node/pnpm/flutter), and the `deps@` reading (a
+// digest of pnpm's own record of what is installed, node_modules/.pnpm/lock.yaml)
+// catches a reinstall that changed the dependency set. Gitignored build outputs
+// are still invisible; every consumer that ships them rebuilds them first
+// (ship's DIST step, the release gate's STAGE 0).
+//
+// There is NO age limit (TL-1, r0137). It used to be 120 minutes, and on the
+// cluster that only meant a proof of an unchanged tree went stale while a build
+// ran, so the next publish re-proved the same bytes for half an hour. A proof
+// is valid for the tree, HEAD and toolchain it was written for; time changes
+// none of those three.
 //
 // Usage:
 //   node scripts/gate-receipt.mjs --begin    # first link of verify:delivery
@@ -140,12 +148,19 @@ export const SEQUENTIAL_GATE_NAME = 'verify:delivery';
 export const RELEASE_GATE_NAME = 'verify:delivery:release';
 export const ACCEPTED_GATE_NAMES = Object.freeze([SEQUENTIAL_GATE_NAME, RELEASE_GATE_NAME]);
 
-/** How long a proof stays usable. Deliberately a constant with no env override:
- *  an env var that lengthens the window is a bypass nobody would see in a diff,
- *  and this repo's standing position on gate bypasses is that they must be
- *  visible as code. Two hours is longer than a build+publish round and shorter
- *  than a working session, so an overnight tree never reuses yesterday's proof. */
-export const MAX_AGE_MS = 120 * 60 * 1000;
+/** pnpm's record of the installed dependency set. Hashing it puts "someone ran
+ *  `pnpm install` with a different lockfile since the gate" into the toolchain
+ *  comparison, which is the hole the old 120-minute age limit used to bound. */
+export const DEPS_RECORD = join('node_modules', '.pnpm', 'lock.yaml');
+
+export function depsStamp(root = REPO_ROOT) {
+  try {
+    const digest = createHash('sha256').update(readFileSync(join(root, DEPS_RECORD))).digest('hex');
+    return `deps@${digest.slice(0, 16)}`;
+  } catch {
+    return 'deps@MISSING';
+  }
+}
 
 /** Below this, `--end` refuses to write: nothing that finished in under a minute
  *  was the delivery chain. Measured on 0.3.6, a full `verify:delivery` is ~184s,
@@ -252,8 +267,8 @@ export function fingerprint(root = REPO_ROOT) {
  *  A tool that cannot be probed becomes `id@MISSING`, which can never equal a
  *  successful reading, so a toolchain that broke since the gate ran refuses
  *  reuse instead of silently matching. */
-export function toolStamp(results = probeTools()) {
-  return results.map((r) => `${r.id}@${r.ok ? r.version : 'MISSING'}`).sort();
+export function toolStamp(results = probeTools(), root = REPO_ROOT) {
+  return [...results.map((r) => `${r.id}@${r.ok ? r.version : 'MISSING'}`), depsStamp(root)].sort();
 }
 
 function readJsonOrNull(p) {
@@ -372,7 +387,7 @@ export function end({ root = REPO_ROOT, now = Date.now(), dir = RECEIPT_DIR, gat
   try {
     unlinkSync(pendingPath);
   } catch { /* the pending marker is superseded either way */ }
-  console.log(`✓ gate receipt written by \`${gate}\` for ${fp.sha.slice(0, 12)} (${fp.dirtyCount} uncommitted path(s)) — publish may reuse it for the next ${Math.round(MAX_AGE_MS / 60000)} minutes.`);
+  console.log(`✓ gate receipt written by \`${gate}\` for ${fp.sha.slice(0, 12)} (${fp.dirtyCount} uncommitted path(s)) — publish may reuse it while HEAD, the tree and the toolchain stay as they are.`);
   return 0;
 }
 
@@ -395,9 +410,12 @@ export function readValidReceipt({ root = REPO_ROOT, now = Date.now(), tools = n
       reason: `receipt names gate \`${receipt.gate ?? '(none recorded)'}\`, which is not one a release may stand on (${ACCEPTED_GATE_NAMES.join(', ')})`,
     };
   }
-  const ageMs = now - Number(receipt.finishedAt ?? 0);
-  if (!(ageMs >= 0) || ageMs > MAX_AGE_MS) {
-    return { ok: false, receipt, ageMs, reason: `receipt is ${Math.round(ageMs / 60000)} min old (limit ${Math.round(MAX_AGE_MS / 60000)} min)` };
+  // No age limit (see the file header). A finish time that is not a number or
+  // lies in the future still refuses: that receipt was not written by --end on
+  // this clock, so nothing else in it can be trusted either.
+  const ageMs = now - Number(receipt.finishedAt ?? NaN);
+  if (!(ageMs >= 0)) {
+    return { ok: false, receipt, reason: 'receipt has no usable finish time (missing, or later than now)' };
   }
   const fp = fingerprint(root);
   if (fp == null) return { ok: false, receipt, ageMs, reason: 'working tree cannot be fingerprinted now' };
@@ -426,7 +444,7 @@ export function reuseBanner(result) {
     '── REUSING A GATE PROOF — verify:delivery is NOT being run now ──────────',
     `   gate:  ${result.receipt.gate}   (§1-22: a gate result must name its gate)`,
     `   proved at ${hh}:${mm} (${Math.round(result.ageMs / 60000)} min ago) for HEAD ${result.receipt.sha.slice(0, 12)}`,
-    `   same HEAD, same working tree (${result.receipt.dirtyCount} uncommitted path(s)), same toolchain, inside the ${Math.round(MAX_AGE_MS / 60000)}-minute window`,
+    `   same HEAD, same working tree (${result.receipt.dirtyCount} uncommitted path(s)), same toolchain and dependency set (no age limit: the proof is for this tree)`,
     '   To force a fresh run: delete .local/gate-receipt.json (or change anything in the tree).',
     '────────────────────────────────────────────────────────────────────────',
   ].join('\n');
@@ -461,7 +479,6 @@ export function status({ root = REPO_ROOT, now = Date.now(), dir = RECEIPT_DIR, 
       dirtyCount: r.receipt?.dirtyCount ?? null,
       finishedAt: r.receipt?.finishedAt ?? null,
       ageMs: r.ageMs ?? null,
-      maxAgeMs: MAX_AGE_MS,
       banner: r.ok ? reuseBanner(r) : null,
     }));
     return r.ok ? 0 : 1;

@@ -341,7 +341,9 @@ function freshDb(): DbConnection {
   // that is not production-shaped, and a dead engine makes the claim stronger, not
   // weaker: the ceiling is the SESSION's, and it fires with no engine at all.
   db.settings.write(USER, 'stt.routings', [
-    { language: '*', engine_id: 'custom-openai-compatible', endpoint: 'http://127.0.0.1:1/v1', api_key: '' },
+    // `provenance: 'seed'` = operator configuration. A user-authored row at loopback is refused at open on the
+    // relay (NR-15, net/endpoint-dial.ts), which would end the session before the cap this file measures.
+    { language: '*', engine_id: 'custom-openai-compatible', endpoint: 'http://127.0.0.1:1/v1', api_key: '', provenance: 'seed' },
   ]);
   return db;
 }

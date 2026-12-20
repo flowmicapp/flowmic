@@ -18,6 +18,10 @@ fn ctrl_shift_v() -> KeyChord {
     KeyChord { vk: XK_V, modifiers: vec![XK_CONTROL_L, XK_SHIFT_L] }
 }
 
+fn shift_insert() -> KeyChord {
+    KeyChord { vk: XK_INSERT, modifiers: vec![XK_SHIFT_L] }
+}
+
 #[test]
 fn the_measured_gnome_terminal_gets_its_own_paste_chord() {
     // The exact identity of the D-MKT-2 target (forensic + xdotool reading).
@@ -76,12 +80,7 @@ fn ordinary_targets_keep_exactly_the_old_chord() {
         id("gedit", "Gedit", "gedit"),
         id("libreoffice", "libreoffice-writer", "soffice.bin"),
         id("Navigator", "firefox", "firefox"),
-        // VS Code (snap, measured 2026-11-05: WM_CLASS code_code/code_code,
-        // exe code). Its integrated terminal shares this identity and does
-        // NOT paste on Ctrl+V — measured too — but the editor decides here
-        // (see the note on CTRL_SHIFT_V_TERMINALS).
-        id("code_code", "code_code", "code"),
-        id("code", "Code", "code"),
+        id("jetbrains-idea", "jetbrains-idea", "java"),
         X11WindowIdentity::default(),
     ] {
         let target = classify_x11_paste_target(&app);
@@ -103,8 +102,30 @@ fn xterm_family_never_gets_ctrl_shift_v() {
         let target = classify_x11_paste_target(&app);
         assert_eq!(target, X11PasteTarget::TerminalWithoutClipboardKey, "{app:?}");
         assert_ne!(x11_paste_chord(target), ctrl_shift_v(), "{app:?}");
-        assert_eq!(x11_paste_chord(target), ctrl_v(), "unchanged pending MAIN: {app:?}");
+        assert_eq!(x11_paste_chord(target), shift_insert(), "{app:?}");
+        assert!(target.pastes_both_selections(), "xterm pastes PRIMARY: {app:?}");
     }
+}
+
+#[test]
+fn vs_code_family_windows_paste_shift_insert_with_both_selections() {
+    // One X window holds the editor and the terminal panel (DL-1).
+    for app in [
+        id("code", "Code", "code"),
+        // snap, measured 2026-11-05
+        id("code_code", "code_code", "code"),
+        id("cursor", "Cursor", "cursor"),
+        id("vscodium", "VSCodium", "codium"),
+        id("", "", "windsurf"),
+    ] {
+        let target = classify_x11_paste_target(&app);
+        assert_eq!(target, X11PasteTarget::VsCodeFamily, "{app:?}");
+        assert_eq!(x11_paste_chord(target), shift_insert(), "{app:?}");
+        assert!(target.pastes_both_selections(), "{app:?}");
+    }
+    assert!(!X11PasteTarget::Ordinary.pastes_both_selections());
+    assert!(!X11PasteTarget::TerminalCtrlShiftV.pastes_both_selections());
+    assert_eq!(shift_insert(), KeyChord { vk: 0xFF63, modifiers: vec![0xFFE1] });
 }
 
 #[test]
@@ -122,14 +143,14 @@ fn near_misses_are_not_terminals() {
 
 #[test]
 fn the_two_lists_are_disjoint_and_lowercase() {
-    for name in CTRL_SHIFT_V_TERMINALS.iter().chain(NO_CLIPBOARD_KEY_TERMINALS) {
-        assert_eq!(*name, name.to_ascii_lowercase(), "{name}");
-    }
-    for name in CTRL_SHIFT_V_TERMINALS {
-        assert!(
-            !NO_CLIPBOARD_KEY_TERMINALS.iter().any(|n| n.eq_ignore_ascii_case(name)),
-            "{name} is on both lists"
-        );
+    let lists = [CTRL_SHIFT_V_TERMINALS, NO_CLIPBOARD_KEY_TERMINALS, VS_CODE_FAMILY];
+    for (i, list) in lists.iter().enumerate() {
+        for name in *list {
+            assert_eq!(*name, name.to_ascii_lowercase(), "{name}");
+            for other in lists.iter().skip(i + 1) {
+                assert!(!other.iter().any(|n| n.eq_ignore_ascii_case(name)), "{name} is on two lists");
+            }
+        }
     }
 }
 
@@ -139,6 +160,7 @@ fn each_target_kind_logs_a_distinct_phrase() {
         X11PasteTarget::Ordinary.forensic_phrase(),
         X11PasteTarget::TerminalCtrlShiftV.forensic_phrase(),
         X11PasteTarget::TerminalWithoutClipboardKey.forensic_phrase(),
+        X11PasteTarget::VsCodeFamily.forensic_phrase(),
     ];
     for (i, a) in phrases.iter().enumerate() {
         assert!(a.starts_with("chord="), "{a}");
@@ -151,10 +173,11 @@ fn each_target_kind_logs_a_distinct_phrase() {
 #[test]
 fn only_the_terminal_arm_waits_for_the_clipboard_reread() {
     // Ordinary targets keep the V-15 timing byte for byte; the measured race
-    // is the terminal's, and the xterm arm keeps its old behaviour entirely.
+    // is the terminal's.
     assert!(X11PasteTarget::TerminalCtrlShiftV.waits_for_clipboard_reread());
     assert!(!X11PasteTarget::Ordinary.waits_for_clipboard_reread());
     assert!(!X11PasteTarget::TerminalWithoutClipboardKey.waits_for_clipboard_reread());
+    assert!(!X11PasteTarget::VsCodeFamily.waits_for_clipboard_reread());
 }
 
 #[test]

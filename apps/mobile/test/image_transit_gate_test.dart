@@ -96,6 +96,7 @@ class _Host implements ManualDeliveryHost, OutboxDrainHost {
     blobs: newTestOutboxBlobs(),
     host: this,
     retryLinkUp: () => false,
+    pcAway: (known: () => false, writeRows: (_) {}),
   );
 
   /// Bound by [_Rig] right after construction — the queue needs the very gate

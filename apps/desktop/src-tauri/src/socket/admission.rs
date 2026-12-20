@@ -70,10 +70,15 @@
 // is unit-testable without a socket, a window, or a server. The one thread this
 // module spawns is a 15-line wrapper that does nothing but call `tick` on a timer.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::atomic::AtomicBool;
+#[cfg(test)]
+std::thread_local! {
+    static THREAD_LOCK_OPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use crate::socket::reconcile::RoomSnapshot;
 use crate::socket::Channel;
 
 /// How long the owning channel may be disconnected before the capsule is freed.
@@ -121,6 +126,10 @@ pub enum Verdict {
 
 struct Inner {
     owner: Option<Owner>,
+    /// Monotonic session id of the session that originally created `owner` (`None`
+    /// if granted without a session, e.g. unit helpers). Used to distinguish an owner
+    /// created by a rejected install from a pre-existing owner keeping grace.
+    owner_session: Option<u64>,
     /// Which channel carries the runtime while NO phone owns the capsule.
     ///
     /// IMMUTABLE after construction, and deliberately so (owner 2026-07-30 ②): it
@@ -143,21 +152,32 @@ struct Inner {
     /// let a channel whose pump had been joined read as healthy forever.
     link_lan: Option<(bool, Instant)>,
     link_cloud: Option<(bool, Instant)>,
-    /// RV-新C — did the LAST handshake ack on the LAN / cloud channel report a
-    /// NON-EMPTY room? Written only by [`Admission::observe_roster`].
-    ///
-    /// NOT a presence set: `Reconciler` owns「这条通道的房里有哪些手机」("which
-    /// phones are in this channel's room"), one per
-    /// session, and copying it here would be a second answer to its question. This
-    /// is the single BIT the latch needs in order to COMPARE the two channels, and
-    /// this process is the only vantage point that sees both at once.
-    roster_lan: bool,
-    roster_cloud: bool,
-    /// RV-新C — the channel the roster evidence points at, derived from the two
-    /// flags above (see [`Admission::observe_roster`] for the rule and why a tie
-    /// resolves to `None`). Consulted by [`Admission::primary`] ONLY while no phone
-    /// owns the capsule; it is deliberately NOT an owner.
-    inferred_channel: Option<Channel>,
+    /// Whether the resident usable session on `[Lan, Cloud]` last confirmed a non-empty room.
+    roster_has_phones: [bool; 2],
+    /// Live usability per channel ([Lan, Cloud]), synced from `Sessions` when active.
+    /// Defaults to `[true, true]` for headless/unit callers that construct `Admission` alone.
+    usable: [bool; 2],
+    /// Currently resident session id per channel ([Lan, Cloud]).
+    slot_sessions: [Option<u64>; 2],
+}
+
+/// What event is driving [`Admission::apply_room`].
+#[derive(Debug, Clone, Copy)]
+pub enum RoomTrigger<'a> {
+    AckRoster,
+    Joined(&'a str),
+    Left(&'a str),
+    Install,
+}
+
+/// Outcome returned by [`Admission::apply_room`] so callers can log and emit
+/// `pc:release-mobile` outside the `Admission` lock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoomApplyOutcome {
+    pub join_verdict: Option<Verdict>,
+    pub busy_mobiles: Vec<String>,
+    pub evicted: Option<Owner>,
+    pub inferred: Option<Channel>,
 }
 
 impl Inner {
@@ -201,6 +221,76 @@ impl Inner {
     }
 }
 
+fn slot_has_mobiles(g: &Inner, channel: Channel) -> bool {
+    let i = channel_idx(channel);
+    g.usable[i] && g.roster_has_phones[i]
+}
+
+fn inferred_from(g: &Inner) -> Option<Channel> {
+    match (slot_has_mobiles(g, Channel::Lan), slot_has_mobiles(g, Channel::Cloud)) {
+        (true, false) => Some(Channel::Lan),
+        (false, true) => Some(Channel::Cloud),
+        _ => None,
+    }
+}
+
+fn clear_owner(g: &mut Inner) -> Option<Owner> {
+    g.owner_session = None;
+    g.owner.take()
+}
+
+fn join_locked(
+    g: &mut Inner,
+    channel: Channel,
+    mobile_id: &str,
+    session_id: Option<u64>,
+) -> Verdict {
+    match &g.owner {
+        Some(o) if o.channel == channel && o.mobile_id == mobile_id => Verdict::Granted,
+        Some(o) => Verdict::Refused { holder: o.clone() },
+        None => {
+            g.owner = Some(Owner { channel, mobile_id: mobile_id.to_string() });
+            g.owner_session = session_id;
+            // F8① — a phone arriving over this channel is first-hand evidence
+            // that the channel is up RIGHT NOW, so seed the report with it.
+            g.set_link(channel, true, Instant::now());
+            Verdict::Granted
+        }
+    }
+}
+
+fn left_locked(g: &mut Inner, channel: Channel, mobile_id: &str) {
+    let is_holder = matches!(&g.owner, Some(o) if o.channel == channel && o.mobile_id == mobile_id);
+    if is_holder {
+        clear_owner(g);
+    }
+}
+
+fn reconcile_holder_locked(
+    g: &mut Inner,
+    channel: Channel,
+    mut contains: impl FnMut(&str) -> bool,
+) -> Option<Owner> {
+    match &g.owner {
+        Some(o) if o.channel == channel && !contains(&o.mobile_id) => clear_owner(g),
+        _ => None,
+    }
+}
+
+fn channel_idx(channel: Channel) -> usize {
+    match channel {
+        Channel::Lan => 0,
+        Channel::Cloud => 1,
+    }
+}
+
+fn other_channel(channel: Channel) -> Channel {
+    match channel {
+        Channel::Lan => Channel::Cloud,
+        Channel::Cloud => Channel::Lan,
+    }
+}
+
 /// The process-wide capsule-ownership latch. One instance is shared (Arc) by both
 /// channel sessions; `None` in headless builds means「无闸门」("no gate"), which is exactly the
 /// single-socket behaviour every existing test and the golden example already have.
@@ -219,243 +309,142 @@ impl Admission {
         Self {
             inner: Mutex::new(Inner {
                 owner: None,
+                owner_session: None,
                 no_owner_fallback,
                 born: Instant::now(),
                 link_lan: None,
                 link_cloud: None,
-                roster_lan: false,
-                roster_cloud: false,
-                inferred_channel: None,
+                roster_has_phones: [false, false],
+                usable: [true, true],
+                slot_sessions: [None, None],
             }),
             watchdog_started: AtomicBool::new(false),
         }
     }
 
+    #[cfg(test)]
+    pub fn lock_ops(&self) -> usize {
+        THREAD_LOCK_OPS.with(std::cell::Cell::get)
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        #[cfg(test)]
+        THREAD_LOCK_OPS.with(|n| n.set(n.get().wrapping_add(1)));
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn apply_room_locked(
+        g: &mut Inner,
+        channel: Channel,
+        session_id: Option<u64>,
+        snap: &RoomSnapshot,
+        trigger: RoomTrigger<'_>,
+    ) -> RoomApplyOutcome {
+        let i = channel_idx(channel);
+        let mut evicted = None;
+        if matches!(trigger, RoomTrigger::AckRoster)
+            || (matches!(trigger, RoomTrigger::Install) && snap.roster_confirmed)
+        {
+            g.roster_has_phones[i] = !snap.ids.is_empty();
+            evicted = reconcile_holder_locked(g, channel, |id| snap.ids.contains(id));
+        } else if matches!(trigger, RoomTrigger::Left(_)) && snap.roster_confirmed && snap.ids.is_empty() {
+            g.roster_has_phones[i] = false;
+        }
+        if matches!(trigger, RoomTrigger::Install)
+            && matches!(&g.owner, Some(o) if o.channel == channel && snap.departed.contains(&o.mobile_id))
+        {
+            evicted = clear_owner(g).or(evicted);
+        }
+        let (join_verdict, busy_mobiles) = match trigger {
+            RoomTrigger::Joined(id) => {
+                let v = join_locked(g, channel, id, session_id);
+                let busy = if matches!(v, Verdict::Refused { .. }) { vec![id.to_string()] } else { Vec::new() };
+                (Some(v), busy)
+            }
+            RoomTrigger::Left(id) => {
+                left_locked(g, channel, id);
+                (None, Vec::new())
+            }
+            RoomTrigger::Install => {
+                let mut last = None;
+                let mut busy = Vec::new();
+                for id in &snap.joined {
+                    let v = join_locked(g, channel, id, session_id);
+                    if matches!(v, Verdict::Refused { .. }) {
+                        busy.push(id.clone());
+                    }
+                    last = Some(v);
+                }
+                (last, busy)
+            }
+            RoomTrigger::AckRoster => (None, Vec::new()),
+        };
+        let inferred = inferred_from(g);
+        RoomApplyOutcome {
+            join_verdict,
+            busy_mobiles,
+            evicted,
+            inferred,
+        }
+    }
+
+    /// Single evaluator for live presence/roster events AND `install` replay of a
+    /// session's recorded room snapshot. When `session_id` is `Some(sid)`, only
+    /// sessions currently occupying `channel`'s slot AND usable are evaluated.
+    pub fn apply_room(
+        &self,
+        channel: Channel,
+        session_id: Option<u64>,
+        snap: &RoomSnapshot,
+        trigger: RoomTrigger<'_>,
+    ) -> Option<RoomApplyOutcome> {
+        let mut g = self.lock();
+        let i = channel_idx(channel);
+        if let Some(sid) = session_id {
+            if !g.usable[i] || g.slot_sessions[i] != Some(sid) {
+                return None;
+            }
+        }
+        Some(Self::apply_room_locked(&mut g, channel, session_id, snap, trigger))
+    }
+
+    /// Atomically install `channel`'s slot and evaluate its recorded `RoomSnapshot`
+    /// under ONE `Admission` lock so no event from that session can interleave.
+    pub fn install_slot(
+        &self,
+        channel: Channel,
+        slots: [(Option<u64>, bool); 2],
+        drop_prior_owner: bool,
+        snap: &RoomSnapshot,
+    ) -> Option<RoomApplyOutcome> {
+        let mut g = self.lock();
+        if drop_prior_owner {
+            Self::apply_clear_channel(&mut g, channel, true, None);
+        }
+        Self::apply_sync_slots(&mut g, slots);
+        let i = channel_idx(channel);
+        if !g.usable[i] {
+            return None;
+        }
+        let session_id = g.slot_sessions[i];
+        Some(Self::apply_room_locked(
+            &mut g,
+            channel,
+            session_id,
+            snap,
+            RoomTrigger::Install,
+        ))
     }
 
     /// A phone joined `channel`'s room. Grants the capsule when it is free (or
     /// already this phone's), refuses otherwise.
     pub fn join(&self, channel: Channel, mobile_id: &str) -> Verdict {
-        let mut g = self.lock();
-        match &g.owner {
-            Some(o) if o.channel == channel && o.mobile_id == mobile_id => Verdict::Granted,
-            Some(o) => Verdict::Refused { holder: o.clone() },
-            None => {
-                g.owner = Some(Owner { channel, mobile_id: mobile_id.to_string() });
-                // F8① — a phone arriving over this channel is first-hand evidence
-                // that the channel is up RIGHT NOW, so seed the report with it. The
-                // alternative is a window between the join and the channel's first
-                // pump report in which the latch would read「从来没人报告过」("nobody has ever reported") as down
-                // and start counting the grace against a phone that just walked in.
-                g.set_link(channel, true, Instant::now());
-                Verdict::Granted
-            }
-        }
+        join_locked(&mut self.lock(), channel, mobile_id, None)
     }
 
-    /// A phone left. Releases the capsule ONLY when the departing phone is the
-    /// holder — a non-owner leaving (the refused second phone giving up) must not
-    /// hand the capsule away from whoever is still speaking.
+    /// A phone left. Releases the capsule ONLY when the departing phone is the holder.
     pub fn left(&self, channel: Channel, mobile_id: &str) {
-        let mut g = self.lock();
-        let is_holder = matches!(&g.owner, Some(o) if o.channel == channel && o.mobile_id == mobile_id);
-        if is_holder {
-            g.owner = None;
-        }
-    }
-
-    /// B5 (owner report, 2026-08-20) — the OPERATOR said this phone is out
-    /// (device page 断开 / 取消配对). Frees the capsule at that instant when the
-    /// named phone is the holder, and returns it so the caller can put the WHY on
-    /// the record. Not the holder ⇒ `None`, and nothing moves.
-    ///
-    /// THE DEFECT THIS CLOSES, measured on the owner's own machine (forensic +
-    /// `server.log`, times UTC):
-    ///
-    /// ```text
-    /// 21:58:41.796  pc:release-mobile revoke:false released:1   ← the user pressed 断开
-    /// 21:58:48.830  REFUSING 51023543… — capsule held by e4c383cf…
-    /// 21:59:05.975  REFUSING 51023543… — capsule held by e4c383cf…
-    /// 21:59:11.812  pc:mobile-left e4c383cf…                    ← 30.0 s after the press
-    /// ```
-    ///
-    /// For thirty seconds the PC **refused other phones on behalf of a phone it
-    /// had already evicted**. `shell::release_mobile` told the SERVER and returned;
-    /// the latch that actually decides admission was told nothing, and only learned
-    /// through the round trip in `presence.rs` (`pc:mobile-left` → [`Self::left`]).
-    ///
-    /// 🔴 The module header above says ownership 「is released by a REMOTE event」
-    /// and builds a watchdog for the case where that event never comes. This is the
-    /// case it did NOT cover: a **local, authoritative, user-initiated** eviction
-    /// that still waited for the network to agree. A watchdog shortens the worst
-    /// case; it cannot make a decision arrive earlier than the decision itself.
-    /// ⇒ The rule read one level stricter again: **when this process is the one
-    /// deciding, it must not learn its own decision from a peer.**
-    ///
-    /// ⚠️ NO `channel` PARAMETER, and that is deliberate rather than sloppy.
-    /// The two channels are two servers with two `mobile_pairings` tables and two
-    /// id spaces (`lib/paired-mobiles.test.ts` pins exactly this: 「two tables, two
-    /// ids — 断开/撤销 on one does nothing to the other」), so a `mobile_id`
-    /// already names one row on one server. The caller cannot always supply the
-    /// channel either: `shell::release_mobile`'s legacy branch (an untagged row)
-    /// goes through `with_socket`, which is free to fall back to the OTHER slot, so
-    /// the channel there would be a guess — and a wrong guess makes this a silent
-    /// no-op that restores the thirty-second window this exists to close.
-    pub fn released_by_operator(&self, mobile_id: &str) -> Option<Owner> {
-        let mut g = self.lock();
-        let is_holder = matches!(&g.owner, Some(o) if o.mobile_id == mobile_id);
-        if is_holder {
-            g.owner.take()
-        } else {
-            None
-        }
-    }
-
-    /// B4 (iOS-2 §2-1, 2026-08-11) — release a holder that its OWN channel's
-    /// APPLIED handshake roster disproves. Returns the evicted owner so the
-    /// caller can put the WHY on the record (an ownership change with no trace
-    /// is unexplainable in support).
-    ///
-    /// THE DEFECT THIS CLOSES (real iPad + Mac mini forensic): the cloud pump
-    /// printed `mobiles=0` while the latch still answered `capsule held by
-    /// 698f5fe3… on cloud`, so the iPad's LAN join was refused and every inject
-    /// came back 「channel not primary」 — with NO second live phone anywhere.
-    /// One process held two answers to 「云端房里有没有手机」("is there a phone in the cloud room"):
-    ///   · the per-channel `Reconciler` set (reconcile.rs — the pump's
-    ///     `mobiles=` count is its mirror), which an ack roster replaces
-    ///     wholesale;
-    ///   · this latch's `owner`, which until this method could ONLY be released
-    ///     by the exact `pc:mobile-left` frame ([`Admission::left`]) or by the
-    ///     link watchdog ([`Admission::tick`]).
-    /// A left frame that fires while this side's socket is mid-reconnect is
-    /// simply gone (socket.io replays nothing), and the link watchdog guards
-    /// 「通道死了」("the channel is dead"), not 「房间空了」("the room is empty") — a healthy cloud socket over an empty room
-    /// keeps reporting `connected=true` forever, so the latch stayed pinned to a
-    /// phone that had already gone home. This method is the missing edge: the
-    /// roster fact the desktop ALREADY holds, applied to the holder it already
-    /// disproves.
-    ///
-    /// WHY EVENT-DRIVEN AND NOT A TIMER: the roster fact only ever changes on
-    /// edges that all have call sites —
-    ///   (a) a matching `pc:mobile-left` → [`Admission::left`] (pre-existing);
-    ///   (b) an APPLIED ack roster → HERE, from the single roster funnel
-    ///       (pairing.rs `apply_connected_mobiles`);
-    ///   (c) `Reconciler::reset` on dead-token / auth:expired — deliberately NOT
-    ///       wired here: losing our token says nothing about who is in the room.
-    ///       On LAN the very next register ack's roster flows through (b); on
-    ///       cloud the auth-failure hook drops the socket, whose ensuing silence
-    ///       the link watchdog already converts into a release within
-    ///       [`OWNER_GRACE`] (F8①).
-    /// A timer would be a second clock guessing at a fact these edges carry.
-    ///
-    /// THE SERVER'S ~30 s MOBILE-DROP GRACE IS MIRRORED, NOT UNDERCUT. An
-    /// APPLIED empty roster is not 「我们没听见那台手机」("we didn't hear from that phone") — it is the server's own
-    /// `confirmedMobiles` answer (pc.handler.ts), which sys:pings every candidate
-    /// and EVICTS the non-ponging ones from ITS store before answering. So this
-    /// release can never run EARLIER than the server's own store eviction: a
-    /// phone merely mid-flap produces NO roster event at all (the server defers
-    /// `pc:mobile-left` through the grace and no ack leg runs), and a stale-empty
-    /// snapshot racing a fresh join is stopped one layer up (the Suppressed arm
-    /// of `apply_connected_mobiles` never calls here — JOINED_SUPPRESS). When the
-    /// probe DOES evict a flapping phone, its comeback is a fresh presence to the
-    /// server ⇒ a fresh `pc:mobile-joined` ⇒ [`Admission::join`] re-grants
-    /// (fix-001 re-announces on every slot-take, so that edge is guaranteed).
-    ///
-    /// THE SINGLE-HOLDER RULE (owner 2026-08-11:「胶囊只许一台手机」, "the capsule
-    /// only allows one phone") IS NOT
-    /// WEAKENED: this only RELEASES on the server's confirmed evidence about the
-    /// holder's OWN channel. It never grants, never writes an owner, and a holder
-    /// on the OTHER channel is untouched — that channel's roster says nothing
-    /// about it.
-    ///
-    /// The test is 「holder absent from the roster」, not 「roster empty」: the ack
-    /// roster is a WHOLE-SET replace of confirmed-live phones on this channel
-    /// (GA-26), so a roster naming only OTHER phones disproves the holder exactly
-    /// as hard as an empty one does.
-    pub fn reconcile_holder(&self, channel: Channel, ids: &[String]) -> Option<Owner> {
-        let mut g = self.lock();
-        match &g.owner {
-            Some(o) if o.channel == channel && !ids.iter().any(|id| id == &o.mobile_id) => {
-                g.owner.take()
-            }
-            _ => None,
-        }
-    }
-
-    /// F8① — a channel's pump REPORTING its own socket health. Pure bookkeeping: it
-    /// decides nothing, returns nothing, and the caller is allowed to stop calling
-    /// it at any moment (that is the whole point — see the module header). The
-    /// decision it feeds is [`Admission::tick`].
-    ///
-    /// `now` is a parameter rather than a second `Instant::now()` inside so the
-    /// tests can drive a whole session's timeline without sleeping through it.
-    pub fn observe_link(&self, channel: Channel, connected: bool, now: Instant) {
-        self.lock().set_link(channel, connected, now);
-    }
-
-    /// The LOCAL watchdog's ENTIRE decision, and it takes NO channel argument on
-    /// purpose: 「是谁的通道」("whose channel is it") is the latch's own business, and asking the caller to
-    /// name it is what let the answer disappear along with a socket. Frees the
-    /// capsule once the OWNING channel has failed to show itself alive for
-    /// [`OWNER_GRACE`], and returns the owner it evicted so the caller can record it
-    /// (an ownership change that leaves no trace is unexplainable in support).
-    ///
-    /// Called by [`Admission::ensure_watchdog`]'s thread in production. Pure in
-    /// `now`, so the tests below drive it at synthetic instants.
-    pub fn tick(&self, now: Instant) -> Option<Owner> {
-        let mut g = self.lock();
-        let channel = g.owner.as_ref()?.channel;
-        if now.saturating_duration_since(g.quiet_since(channel, now)) < OWNER_GRACE {
-            return None;
-        }
-        g.owner.take()
-    }
-
-    /// F8① — start the latch's OWN watchdog thread. Idempotent, and deliberately so:
-    /// the one production caller is `shell::sidecar_ctl::admission_of`, which runs
-    /// every time a session is dialled, so 「表在跑吗」("is the watchdog running") stops depending on any single
-    /// one of those sessions still existing.
-    ///
-    /// The thread holds a [`Weak`], so it belongs to the LATCH's lifetime and to
-    /// nothing else: it cannot be joined by a socket teardown (that was the defect),
-    /// and it cannot keep a dead latch alive either — it returns the first time the
-    /// upgrade fails.
-    ///
-    /// ⚠️ Not called by headless callers, and they need nothing: they pass
-    /// `admission: None`, so there is no latch and no capsule to arbitrate.
-    pub fn ensure_watchdog(latch: &Arc<Admission>) {
-        if latch.watchdog_started.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        let weak: Weak<Admission> = Arc::downgrade(latch);
-        let spawned = std::thread::Builder::new()
-            .name("flowmic-admission-watchdog".to_string())
-            .spawn(move || loop {
-                std::thread::sleep(WATCHDOG_INTERVAL);
-                let Some(latch) = weak.upgrade() else { return };
-                if let Some(evicted) = latch.tick(Instant::now()) {
-                    crate::forensic::record(
-                        "admission",
-                        &format!(
-                            "capsule freed by watchdog — {} on {} unreachable for {}s",
-                            evicted.mobile_id,
-                            evicted.channel.tag(),
-                            OWNER_GRACE.as_secs()
-                        ),
-                    );
-                }
-            });
-        if let Err(e) = spawned {
-            // Fail loud, and leave the door open for the next session to retry —
-            // a latch with no watchdog is the exact state F8① describes.
-            latch.watchdog_started.store(false, Ordering::SeqCst);
-            crate::forensic::record(
-                "admission",
-                &format!("FAILED to start the capsule watchdog thread ({e}) — the capsule can be held open by a dead channel until one starts"),
-            );
-        }
+        left_locked(&mut self.lock(), channel, mobile_id);
     }
 
     /// RV-新C — a handshake ack's `connectedMobiles` roster, from the session on
@@ -506,41 +495,150 @@ impl Admission {
     /// injecting either way.
     pub fn observe_roster(&self, channel: Channel, ids: &[String]) -> Option<Channel> {
         let mut g = self.lock();
-        match channel {
-            Channel::Lan => g.roster_lan = !ids.is_empty(),
-            Channel::Cloud => g.roster_cloud = !ids.is_empty(),
-        }
-        g.inferred_channel = match (g.roster_lan, g.roster_cloud) {
-            (true, false) => Some(Channel::Lan),
-            (false, true) => Some(Channel::Cloud),
-            _ => None,
-        };
-        g.inferred_channel
+        g.roster_has_phones[channel_idx(channel)] = !ids.is_empty();
+        inferred_from(&g)
     }
 
-    /// The channel currently carrying the runtime, most-specific evidence first:
-    ///   1. the OWNER's channel — 「哪台手机被准入」("which phone was admitted"), the only thing a phone announced;
-    ///   2. RV-新C: the handshake ROSTER's channel — 「哪条通道的房里有手机」("which
-    ///      channel's room has a phone in it"), which is
-    ///      the only evidence that exists in the window where a phone was already in
-    ///      the room before this process started (see [`Admission::observe_roster`]);
-    ///   3. the construction fallback — no evidence at all.
-    ///
-    /// There is no setter for the fallback (owner 2026-07-30 ②): primary is derived,
-    /// never chosen. Note that 2 does NOT make anybody an owner — [`Admission::owner`]
-    /// still answers only for phones that announced themselves, which is what keeps a
-    /// roster from ever refusing a real phone in [`Admission::join`].
-    pub fn primary(&self) -> Channel {
-        let g = self.lock();
-        g.owner
+    pub fn inferred_channel(&self) -> Option<Channel> {
+        inferred_from(&self.lock())
+    }
+
+    fn apply_clear_channel(
+        g: &mut Inner,
+        channel: Channel,
+        drop_owner: bool,
+        rejected_session: Option<u64>,
+    ) {
+        let i = channel_idx(channel);
+        let made_by_rejected = rejected_session.is_some() && g.owner_session == rejected_session;
+        let clear_link_and_owner = drop_owner || made_by_rejected;
+        if clear_link_and_owner {
+            match channel {
+                Channel::Lan => g.link_lan = None,
+                Channel::Cloud => g.link_cloud = None,
+            }
+        }
+        g.roster_has_phones[i] = false;
+        if clear_link_and_owner && matches!(&g.owner, Some(o) if o.channel == channel) {
+            clear_owner(g);
+        }
+    }
+
+    fn apply_sync_slots(g: &mut Inner, slots: [(Option<u64>, bool); 2]) {
+        for (i, (sid, usable)) in slots.into_iter().enumerate() {
+            if g.slot_sessions[i] != sid {
+                g.roster_has_phones[i] = false;
+            }
+            g.slot_sessions[i] = sid;
+            g.usable[i] = usable;
+        }
+    }
+
+    /// Called when `channel` stops holding a usable session.
+    pub fn clear_channel(&self, channel: Channel, drop_owner: bool) {
+        let mut g = self.lock();
+        Self::apply_clear_channel(&mut g, channel, drop_owner, None);
+    }
+
+    /// Sync live slot session ids and usability (`[Lan, Cloud]`).
+    pub fn sync_slots(&self, slots: [(Option<u64>, bool); 2]) {
+        let mut g = self.lock();
+        Self::apply_sync_slots(&mut g, slots);
+    }
+
+    /// Sync slot usability and return the matching primary channel under one lock.
+    pub fn sync_slots_and_primary(&self, slots: [(Option<u64>, bool); 2]) -> Channel {
+        let mut g = self.lock();
+        Self::apply_sync_slots(&mut g, slots);
+        Self::primary_from(&g, [slots[0].1, slots[1].1])
+    }
+
+    /// Atomically sync emptied `[Lan, Cloud]` slots and clear `channel`'s roster/owner
+    /// under a single `Admission` lock so no in-flight join can land between.
+    pub fn leave_slot(
+        &self,
+        channel: Channel,
+        slots: [(Option<u64>, bool); 2],
+        drop_owner: bool,
+    ) {
+        let mut g = self.lock();
+        Self::apply_sync_slots(&mut g, slots);
+        Self::apply_clear_channel(&mut g, channel, drop_owner, None);
+    }
+
+    /// Atomically roll back a rejected install: keep any pre-existing owner's grace
+    /// (`!drop_owner`), while removing an owner created by `rejected_session`.
+    pub fn leave_slot_rejecting_install(
+        &self,
+        channel: Channel,
+        slots: [(Option<u64>, bool); 2],
+        drop_owner: bool,
+        rejected_session: u64,
+    ) {
+        let mut g = self.lock();
+        Self::apply_sync_slots(&mut g, slots);
+        Self::apply_clear_channel(&mut g, channel, drop_owner, Some(rejected_session));
+    }
+
+    /// Mark `channel` unusable immediately if `session_id` is the session currently recorded there.
+    pub fn mark_session_ended(&self, channel: Channel, session_id: u64) {
+        let mut g = self.lock();
+        let i = channel_idx(channel);
+        if g.slot_sessions[i] == Some(session_id) {
+            g.usable[i] = false;
+        }
+    }
+
+    fn primary_from(g: &Inner, usable: [bool; 2]) -> Channel {
+        let raw = g
+            .owner
             .as_ref()
             .map(|o| o.channel)
-            .or(g.inferred_channel)
-            .unwrap_or(g.no_owner_fallback)
+            .or_else(|| inferred_from(g))
+            .unwrap_or(g.no_owner_fallback);
+        let idx = channel_idx(raw);
+        if !usable[idx] && usable[1 - idx] {
+            other_channel(raw)
+        } else {
+            raw
+        }
+    }
+
+    /// The channel currently carrying the runtime, constrained to channels that
+    /// currently hold a usable session when at least one does:
+    ///   1. owner's channel (or peer if owner's channel is unusable while peer is usable);
+    ///   2. roster-inferred channel;
+    ///   3. construction fallback (`no_owner_fallback`).
+    pub fn primary_for(&self, usable: [bool; 2]) -> Channel {
+        let g = self.lock();
+        Self::primary_from(&g, usable)
+    }
+
+    /// Same rule using the live slot usability synced into [`Admission`].
+    pub fn primary(&self) -> Channel {
+        let g = self.lock();
+        Self::primary_from(&g, g.usable)
     }
 
     pub fn is_primary(&self, channel: Channel) -> bool {
         self.primary() == channel
+    }
+
+    /// Whether `channel` (and optionally `session_id`) holds an active usable
+    /// primary session right now. Unlike [`Self::is_primary`], returns `false`
+    /// when `channel`'s slot is empty, closing, or unusable (e.g. offline teardown).
+    pub fn session_is_primary(&self, channel: Channel, session_id: Option<u64>) -> bool {
+        let g = self.lock();
+        let i = channel_idx(channel);
+        if !g.usable[i] {
+            return false;
+        }
+        if let Some(sid) = session_id {
+            if g.slot_sessions[i] != Some(sid) {
+                return false;
+            }
+        }
+        Self::primary_from(&g, g.usable) == channel
     }
 
     pub fn owner(&self) -> Option<Owner> {
@@ -577,6 +675,9 @@ pub fn fallback_order(primary: Channel) -> [Channel; 2] {
 // left, so keeping the router would be a rule guarding nothing, which is exactly the
 // façade shape this repo keeps paying for. `(channel, id)` remains a row's only
 // ADDRESS in the frontend (`bridge::tag_channel`); what is gone is the routing.
+
+#[path = "admission_watchdog.rs"]
+mod watchdog;
 
 // Tests split out at the 800-line file-size cap (B4 pushed this file over) —
 // the `dedup_tests.rs`/`pairing_tests.rs` move. `super::*` there IS this module.

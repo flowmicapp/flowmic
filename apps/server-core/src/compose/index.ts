@@ -19,6 +19,7 @@ import type { SettingsRepo } from '../db/repos/settings.repo';
 import type { UsageTracker, MeteredPrincipalRef } from '../billing/usage-tracker';
 import { streamerFor as defaultStreamerFor, type LlmStreamer } from './llm';
 import { resolveLlmConfigWithSource, resolveByokLlm } from './llm-config';
+import { llmRouteFor } from './llm-fallback';
 import { resolveScenarioContext, resolveReplacementRules } from './scenario-context';
 import { buildScenarioBlock } from './scenario';
 import { renderSystemPrompt } from './prompt';
@@ -27,6 +28,8 @@ import { buildDictionaryReplacer } from './dictionary-replace';
 import { COMPOSE_BUDGET_MS } from './mode';
 import { ScenarioInferenceStore, SCENARIO_INFERENCE_CONSENT_KEY, type ScenarioInferenceSeams } from './scenario-infer-store';
 import { overlaySettings, type SessionPrefs } from '../settings/session-overlay';
+import { appCategoryDescriptorFor, type FocusCategoryDeclaration } from './app-category';
+import { resolveDescriptor } from './scenario-inference';
 import { newTraceId, trace, traceEnabled, tracedText } from '../trace/pipeline-trace';
 
 /** Args the compose handler passes per compose:start. `processName` is the
@@ -39,6 +42,15 @@ export interface ComposeStartArgs {
   sourceLang?: string;
   targetLang?: string;
   processName?: string;
+  /** 04 §3.3-c — the speaker's own `compose:start.focus_category`, present only
+   *  when declared (app-category.ts `focusCategoryArg`). Declared ⇒ the
+   *  app-scenario descriptor comes only from it and `processName` is ignored. */
+  focusCategory?: FocusCategoryDeclaration;
+  /** 04 §3.4-a — the person's request, present only when it is IN EFFECT
+   *  (`composeRequestArg`: task organize, not blank). Present ⇒ the organize
+   *  request template and the request profile of the guard; the run reports
+   *  it through `requestApplied()`, which is what the handler echoes. */
+  request?: string;
   /** 2026-09-03 (design D2) — the bundle THIS compose:start carried in its
    *  `prefs` field (compose.handler.ts → wire.ts setSessionPrefs). The scenario
    *  card, its terms and the inference consent are read from it through
@@ -144,32 +156,42 @@ export function createComposeFactory(
     // gates it; only WHERE the row comes from changed. Variable key on purpose
     // (no settings-key-drift anchor until a UI SET literal exists — see the
     // CONSENT_KEY doc in scenario-infer-store.ts).
-    const appScenario = inference.resolve({
-      userId: args.userId,
-      cfg,
-      byok,
-      consent: { row: settings.read(args.userId, SCENARIO_INFERENCE_CONSENT_KEY)?.value },
-      // card MP-9 — this turn's admission, forwarded rather than re-derived.
-      ...(args.principal !== undefined ? { principal: args.principal } : {}),
-      ...(args.processName !== undefined ? { processName: args.processName } : {}),
-    });
+    // 04 §3.3-c: a declared focus category answers source ② by itself — no
+    // process name, no override lookup, no inference call. Same built-in
+    // descriptor table and the same validation as the room-focus path.
+    const declaredDescriptor = args.focusCategory?.declared === true ? appCategoryDescriptorFor(args.focusCategory.category) : undefined;
+    const appScenario = args.focusCategory?.declared === true
+      ? resolveDescriptor(declaredDescriptor !== undefined ? { builtin: declaredDescriptor } : {})
+      : inference.resolve({
+        userId: args.userId,
+        cfg,
+        byok,
+        consent: { row: settings.read(args.userId, SCENARIO_INFERENCE_CONSENT_KEY)?.value },
+        // card MP-9 — this turn's admission, forwarded rather than re-derived.
+        ...(args.principal !== undefined ? { principal: args.principal } : {}),
+        ...(args.processName !== undefined ? { processName: args.processName } : {}),
+      });
     const ctx = resolveScenarioContext(settings, args.userId, appScenario);
     const scenarioBlock = buildScenarioBlock(ctx);
-    const system = renderSystemPrompt(
-      {
-        task: args.task,
-        ...(args.sourceLang !== undefined ? { source_lang: args.sourceLang } : {}),
-        ...(args.targetLang !== undefined ? { target_lang: args.targetLang } : {}),
-      },
-      scenarioBlock,
-    );
     // §4.1 source ③ deterministic-replacement leg: build the alias→canonical
     // replacer from the SAME terminology sources the scenario block references,
     // and apply it to the correction INPUT (the user message) in run() BEFORE the
     // LLM sees it — the pipeline's `dictionary replacement` step, sitting ahead of the scenario
     // correction. The raw source_text ROW (as spoken) is never rewritten by this
     // (the server compose reads source_text, it does not persist it).
+    // (Built before the prompt since 04 §3.4-a: the request is spoken too, so the
+    // same vocabulary fixes its terms; the guard is handed this same string.)
     const replacer = buildDictionaryReplacer(resolveReplacementRules(settings, args.userId));
+    const request = args.task === 'organize' && args.request !== undefined ? replacer.apply(args.request) : undefined;
+    const system = renderSystemPrompt(
+      {
+        task: args.task,
+        ...(args.sourceLang !== undefined ? { source_lang: args.sourceLang } : {}),
+        ...(args.targetLang !== undefined ? { target_lang: args.targetLang } : {}),
+        ...(request !== undefined ? { request } : {}),
+      },
+      scenarioBlock,
+    );
     // ── pipeline trace (off unless FLOWMIC_TRACE_PIPELINE) ──────────────────
     // The compose turn's own correlation id. It is NOT the audio session's:
     // compose:start is a separate client verb that may arrive for text the user
@@ -195,18 +217,32 @@ export function createComposeFactory(
         block: tracedText(scenarioBlock),
       });
     }
+    // LLM-FALLBACK: undefined unless the switch is on and this is the managed default.
+    const llmRoute = llmRouteFor(selected);
     return createComposeRun(cfg, system, byok, {
       llmSource: selected.source,
+      ...(llmRoute ? { llmRoute } : {}),
       streamerFor,
       budgetMs,
       replace: (text) => replacer.apply(text),
+      ...(request !== undefined ? { request } : {}),
       traceId,
       ...(deps.fetch ? { fetch: deps.fetch } : {}),
     });
   };
 }
 
-export { type ComposeRun, type ComposeUsage, readComposeUsage, readComposeOutput, createComposeRun } from './orchestrator';
+/**
+ * 04 §3.4-a — the ONE answer to "is this compose:start's request in effect".
+ * Only organize honours it; a blank request carries no instruction, so treating
+ * it as absent loses nothing. Returns a spread-ready object so an absent request
+ * leaves ComposeStartArgs without the key (byte-identical to before).
+ */
+export function composeRequestArg(data: { task: string; request?: string | undefined }): { request?: string } {
+  return data.task === 'organize' && data.request !== undefined && data.request.trim() !== '' ? { request: data.request } : {};
+}
+
+export { type ComposeRun, type ComposeUsage, readComposeUsage, readComposeOutput, readComposeRequestApplied, createComposeRun } from './orchestrator';
 // W2-2 output guard. The guard function is exported for the resident evaluation
 // (`verify/eval/run-eval.mjs --mode=guard` bundles THIS source, never a copy);
 // the error class is exported because the compose handler catches it by type.

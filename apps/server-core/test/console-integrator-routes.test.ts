@@ -44,7 +44,7 @@ let deps: ConsoleRoutesDeps;
 
 function makeDeps(over: Partial<ConsoleRoutesDeps> = {}): ConsoleRoutesDeps {
   return {
-    auth,
+    sessions: { closeDead: () => ({ evicted: 0, pairings: [], pcs: [] }) }, auth,
     billing: new BillingService({
       settings: db.settings,
       users: db.users,
@@ -68,6 +68,7 @@ function makeDeps(over: Partial<ConsoleRoutesDeps> = {}): ConsoleRoutesDeps {
     users: db.users,
     usage: db.usage,
     passwordLimiter: new RegisterRateLimiter(),
+    byokTestLimiter: new RegisterRateLimiter(),
     verifiedEmail: { emailVerifiedAt: () => NOW },
     mail: unconfiguredPasswordResetMailer(),
     now: () => NOW,

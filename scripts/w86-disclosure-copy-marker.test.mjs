@@ -163,13 +163,17 @@ section('§3 each refusal names the action, and the two are not interchangeable'
 // ── §4 wiring: the check is not merely correct, it is CALLED ────────────────
 section('§4 publish.mjs actually calls it, before staging, with no bypass');
 {
-  // Gates body lives in publish-apk-gates.mjs (800-line cap split, UP-9
-  // precedent). Wiring proof = import + call-before-stage in publish.mjs,
-  // plus the scanner import and function body in the gates module.
+  // Gates body + shared stageAndroidApk() live in publish-apk-gates.mjs
+  // (800-line cap split, UP-9 precedent; PUB-1b shared staging across Linux
+  // and non-Linux branches).
   const GATES_SRC = readFileSync(join(ROOT, 'scripts', 'publish-apk-gates.mjs'), 'utf8');
   assertTrue(
-    /import\s*\{[^}]*verifyApkDisclosureCopy[^}]*\}\s*from\s*'\.\/publish-apk-gates\.mjs'/s.test(PUBLISH_SRC),
-    'publish.mjs imports verifyApkDisclosureCopy from publish-apk-gates.mjs'
+    /import\s*\{[^}]*\bstageAndroidApk\b[^}]*\}\s*from\s*'\.\/publish-apk-gates\.mjs'/s.test(PUBLISH_SRC),
+    'publish.mjs imports stageAndroidApk from publish-apk-gates.mjs'
+  );
+  assertTrue(
+    /\bstageAndroidApk\s*\(\s*\{/.test(PUBLISH_SRC),
+    'publish.mjs calls stageAndroidApk()'
   );
   assertTrue(
     /import\s*\{[^}]*scanApkForDisclosureCopy[^}]*\}\s*from\s*'\.\/apk-disclosure-copy-marker\.mjs'/s.test(
@@ -181,8 +185,9 @@ section('§4 publish.mjs actually calls it, before staging, with no bypass');
     /export function verifyApkDisclosureCopy\(/.test(GATES_SRC),
     'publish-apk-gates.mjs defines verifyApkDisclosureCopy()'
   );
+  const stageBody = GATES_SRC.slice(GATES_SRC.indexOf('export function stageAndroidApk('));
   assertTrue(
-    /const disclosureOk = verifyApkDisclosureCopy\(apk, fail, ok\)/.test(PUBLISH_SRC),
+    /const disclosureOk = verifyApkDisclosureCopy\(apk, fail, ok\)/.test(stageBody),
     'it is called on the APK candidate'
   );
   // Pinned as a whole expression on purpose — see the same assertion in
@@ -192,11 +197,11 @@ section('§4 publish.mjs actually calls it, before staging, with no bypass');
   // (scripts/apk-target-sdk-gate.test.mjs owns that gate). Fifth conjunct added
   // 2026-09-17: the commit the APK was built from (card SC-5, publish GATE 0f).
   assertTrue(
-    /if \(versionOk && featureOk && disclosureOk && targetOk && shaOk\) stage\(apk, OUT/.test(PUBLISH_SRC),
+    /if \(versionOk && featureOk && disclosureOk && targetOk && shaOk\) stage\(apk, outDir/.test(stageBody),
     'staging is gated on version + self-update + disclosure-copy + target-SDK + build sha'
   );
-  const callIdx = PUBLISH_SRC.indexOf('const disclosureOk = verifyApkDisclosureCopy(apk, fail, ok)');
-  const stageIdx = PUBLISH_SRC.indexOf('stage(apk, OUT');
+  const callIdx = stageBody.indexOf('const disclosureOk = verifyApkDisclosureCopy(apk, fail, ok)');
+  const stageIdx = stageBody.indexOf('stage(apk, outDir');
   assertTrue(
     callIdx !== -1 && stageIdx !== -1 && callIdx < stageIdx,
     'the check runs BEFORE stage() copies anything into publish/'

@@ -300,6 +300,9 @@ const Map<String, List<String>> _writers = <String, List<String>>{
   'lib/src/audio/retained_audio_unverified.dart': <String>['file:retained_audio'],
   // Round 10b: a legacy session's record of the rows it withdrew (ids only).
   'lib/src/audio/retained_audio_withdrawn.dart': <String>['file:retained_audio'],
+  // NR-165: a session's segment indexes whose words a note already holds
+  // (a JSON list of ints, no row id, no row content): it cannot hold a row.
+  'lib/src/audio/retained_audio_covered.dart': <String>['file:retained_audio'],
   'lib/src/auth/deep_link_source.dart': <String>['prefs:flowmic.auth.*'],
   'lib/src/auth/account_store.dart': <String>['secure:cloud-account'],
   'lib/src/auth/token_storage.dart': <String>['secure:sessions'],

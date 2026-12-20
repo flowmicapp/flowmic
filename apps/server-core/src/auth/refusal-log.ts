@@ -34,6 +34,7 @@
 // decides whether a LINE gets written; it never touches `next()`/`safeAck()`.
 
 import { log } from '../log';
+import type { HandshakeClientFacts } from '../socket/handshake-client';
 
 /** Free-form on purpose (not a closed union): a new call site names its own
  *  decision point without editing this file. The four points OPS-1 asked for
@@ -64,6 +65,13 @@ export interface AuthRefusalFields {
    *  restricted-account check, which by definition already knows the user).
    *  Never an email — callers must not pass one. */
   userId?: string | null;
+  /** NR-207 — closed facts about the handshake (`handshakeClientFacts`), never
+   *  the raw User-Agent or a credential. */
+  client?: HandshakeClientFacts | null;
+  /** NR-207 — the frame's own `client_version` where the frame carries one
+   *  (pc:register / pc:reconnect / mobile:pair). Capped by the protocol schema
+   *  (`CLIENT_VERSION_MAX_LENGTH`). */
+  clientVersion?: string | null;
 }
 
 /** How long one (token-prefix, code) pair stays suppressed after it logs. */
@@ -109,13 +117,14 @@ export class AuthRefusalLog {
       kind: fields.kind ?? null,
       node: fields.node ?? null,
       token_prefix: prefix,
+      ...(fields.client ?? {}),
+      ...(fields.clientVersion ? { client_version: fields.clientVersion } : {}),
       ...(fields.userId ? { user_id: fields.userId } : {}),
     });
     return true;
   }
 
-  /** Test-only: forget every suppression timestamp. Exposed (same precedent as
-   *  `room/pc-absence.ts`'s `drainForTests()`) because `authRefusalLog` below
+  /** Test-only: forget every suppression timestamp. Exposed because `authRefusalLog` below
    *  is a shared singleton and tests that reuse a token string across `it()`
    *  blocks in one file would otherwise suppress each other's assertions. */
   resetForTests(): void {

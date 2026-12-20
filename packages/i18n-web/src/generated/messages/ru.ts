@@ -409,4 +409,5 @@ export const RU: WebMessages = {
   "pcAdmissionRefusalNote_INJECT_TARGET_NOT_READY": "Получатель пока не готов. Запись остается в очереди, попытка повторится автоматически.",
   "sttStallIntegratorQuotaExceeded": "На этом сайте закончился лимит распознавания речи, поэтому эта запись не была расшифрована",
   "integratorVoiceUnavailable": "Голосовой ввод на этой странице недоступен.",
+  "recordingStoppedLinkLoss": "Связь пропала, поэтому запись остановилась",
 };

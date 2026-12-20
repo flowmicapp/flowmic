@@ -33,6 +33,7 @@ import serverCoreBundleStamp, {
   BUNDLE_BUILD_COMMAND,
   BUNDLE_CONTROL_MARKER,
   BUNDLE_REL,
+  GOLDEN_REBUILDS_ENV,
   STAMP_PREFIX,
   bundleStampDetail,
   classifyBundleStamp,
@@ -149,16 +150,50 @@ section('§3 the gate on real trees: skips when unbuilt, fails when stale');
       return root;
     };
 
-    const fresh = await serverCoreBundleStamp(mkTree('fresh-clone'));
+    const fresh = await serverCoreBundleStamp(mkTree('fresh-clone'), {});
     assertTrue(fresh.status === 'SKIP', 'bundle never built → SKIP, not FAIL');
     assertTrue(/never been built/.test(fresh.detail) && fresh.detail.includes(BUNDLE_BUILD_COMMAND), 'and the skip says so in words, and names the command');
 
-    const stale = await serverCoreBundleStamp(mkTree('stale', { bundle: fakeBundle({ stamps: [`0.3.84+${SHA}`] }) }));
+    const stale = await serverCoreBundleStamp(mkTree('stale', { bundle: fakeBundle({ stamps: [`0.3.84+${SHA}`] }) }), {});
     assertTrue(stale.status === 'FAIL', 'RED: a bundle stamped with an older version is refused');
     console.log(`        refusal: ${stale.detail.slice(0, 110)}…`);
 
-    const green = await serverCoreBundleStamp(mkTree('green', { bundle: fakeBundle({ stamps: [`0.3.85+${SHA}`] }) }));
+    const green = await serverCoreBundleStamp(mkTree('green', { bundle: fakeBundle({ stamps: [`0.3.85+${SHA}`] }) }), {});
     assertTrue(green.status === 'PASS', 'GREEN: the same path accepts a bundle stamped with the repo version');
+
+    // NR-56: inside the parallel gates golden rebuilds the bundle while this
+    // lint runs, so the flag the gate sets turns the check into a named SKIP.
+    // TL-2 item 3: the flag is honoured only when it names a parallel gate
+    // runner that is an ancestor of this lint; the same flag exported in a
+    // shell must not switch the check off in the sequential release gate.
+    const staleTree = mkTree('racing', { bundle: fakeBundle({ stamps: [`0.3.84+${SHA}`] }) });
+    const gateTable = (runnerCmd) => ({
+      ok: true,
+      procs: [
+        { pid: 100, ppid: 1, cmd: runnerCmd },
+        { pid: 200, ppid: 100, cmd: 'node pnpm.cjs verify:lint' },
+        { pid: 300, ppid: 200, cmd: 'node verify/lint/run-all.mjs' },
+      ],
+    });
+    const inGate = { pid: 300, readProcs: () => gateTable('node /t/verify/run-delivery-fast.mjs') };
+    const racing = await serverCoreBundleStamp(staleTree, { [GOLDEN_REBUILDS_ENV]: '100' }, inGate);
+    assertTrue(racing.status === 'SKIP' && /GOLDEN lane/.test(racing.detail), 'inside a parallel gate (flag = the runner, an ancestor) the bundle is not read: SKIP naming golden');
+    const exported = await serverCoreBundleStamp(staleTree, { [GOLDEN_REBUILDS_ENV]: '1' }, inGate);
+    assertTrue(exported.status === 'FAIL' && exported.detail.includes(`${GOLDEN_REBUILDS_ENV}=1 ignored`),
+      `RED: the flag exported in a shell (=1) does not switch the check off; it runs and says the flag was ignored (got ${exported.status})`);
+    const sequential = await serverCoreBundleStamp(staleTree, { [GOLDEN_REBUILDS_ENV]: '100' },
+      { pid: 300, readProcs: () => gateTable('node /t/node_modules/pnpm/bin/pnpm.cjs verify:delivery') });
+    assertTrue(sequential.status === 'FAIL', 'RED: a pid that is an ancestor but not a parallel gate runner (the sequential chain) does not switch it off');
+    const notAncestor = await serverCoreBundleStamp(staleTree, { [GOLDEN_REBUILDS_ENV]: '100' },
+      { pid: 999, readProcs: () => gateTable('node /t/verify/run-delivery-fast.mjs') });
+    assertTrue(notAncestor.status === 'FAIL', 'RED: a live parallel gate that is not this lint\'s ancestor (another lane, a copied pid) does not switch it off');
+    const blind = await serverCoreBundleStamp(staleTree, { [GOLDEN_REBUILDS_ENV]: '100' }, { pid: 300, readProcs: () => ({ ok: false, procs: [], reason: 'x' }) });
+    assertTrue(blind.status === 'FAIL', 'an unreadable process table runs the check rather than skipping it');
+    const fast = await import('../verify/run-delivery-fast.mjs');
+    const lintStep = fast.LANES.find((l) => l.name === 'TSC').steps.find((st) => st.args.join(' ') === 'verify:lint');
+    assertTrue(lintStep?.env?.[GOLDEN_REBUILDS_ENV] === String(process.pid), "the fast/release plan sets that flag on TSC's verify:lint, to the pid of the process that runs the plan");
+    assertTrue(fast.LANES.filter((l) => l.name !== 'TSC').every((l) => l.steps.every((st) => st.env?.[GOLDEN_REBUILDS_ENV] === undefined)),
+      '...and on no other step');
 
     assertTrue(
       fakeBundle({ stamps: [`0.3.84+${SHA}`] }).replace('0.3.84', '0.3.85') === fakeBundle({ stamps: [`0.3.85+${SHA}`] }),

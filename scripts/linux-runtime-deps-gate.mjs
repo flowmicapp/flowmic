@@ -28,8 +28,8 @@
 // The core (`evaluateLinuxRuntimeDeps`) is pure so the drill can remove one entry
 // and watch it go red; `runLinuxRuntimeDepsGate` does the file and dpkg reading.
 
-import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
+import { basename, dirname, join, relative, sep } from 'node:path';
 
 import { readElfNeeded } from './elf64.mjs';
 import { debIdentityProblems, parseDebControl, readDebControlWithDpkg } from './linux-deb-package-name.mjs';
@@ -75,25 +75,11 @@ export function binaryHasCString(bytes, value) {
   return false;
 }
 
-/**
- * Pure verdict. `elfFiles` = [{ label, needed: string[], bundled: Set<string> }].
- * Returns { problems: string[], nonStock: Map<soname, package> }.
- */
-export function evaluateLinuxRuntimeDeps({
+export function classifyElfRuntimeDeps(
   elfFiles,
-  debDepends,
-  debFields,
-  launcherBytes,
-  launcherNeeded,
-  launcherTarget,
-  readmeText,
-  stock = STOCK_UBUNTU_2204_DESKTOP,
-  needsInstall = NEEDS_INSTALL,
-  launcherAllowed = LAUNCHER_ALLOWED_NEEDED,
-}) {
+  { stock = STOCK_UBUNTU_2204_DESKTOP, needsInstall = NEEDS_INSTALL } = {},
+) {
   const problems = [];
-  if (!debFields) problems.push('the .deb control was not read (NR-114 package identity unchecked)');
-  else problems.push(...debIdentityProblems(debFields));
   const nonStock = new Map();
   for (const file of elfFiles) {
     for (const soname of file.needed) {
@@ -109,12 +95,36 @@ export function evaluateLinuxRuntimeDeps({
       nonStock.set(soname, pkg);
     }
   }
+  return { problems, nonStock };
+}
+
+function checkDebControlDeps({ nonStock, debFields, debDepends }) {
+  const problems = [];
+  if (!debFields) {
+    problems.push('the .deb control was not read (NR-114 package identity unchecked)');
+  } else {
+    problems.push(...debIdentityProblems(debFields));
+    for (const [soname, pkg] of nonStock) {
+      if (!debDepends.has(pkg)) problems.push(`.deb Depends is missing ${pkg} (for ${soname})`);
+    }
+  }
+  return problems;
+}
+
+function checkPortableLauncherAndReadme({
+  nonStock,
+  launcherBytes,
+  launcherNeeded,
+  launcherTarget,
+  readmeText,
+  launcherAllowed = LAUNCHER_ALLOWED_NEEDED,
+}) {
+  const problems = [];
   const launcherPackages = extractInstallPackages(launcherBytes);
   const readmePackages = extractInstallPackages(readmeText);
   if (launcherPackages.size === 0) problems.push('the launcher carries no `sudo apt install` line');
   if (readmePackages.size === 0) problems.push('README-LINUX.txt carries no `sudo apt install` line');
   for (const [soname, pkg] of nonStock) {
-    if (!debDepends.has(pkg)) problems.push(`.deb Depends is missing ${pkg} (for ${soname})`);
     if (!binaryHasCString(launcherBytes, soname)) problems.push(`the launcher does not check ${soname}`);
     if (launcherPackages.size && !launcherPackages.has(pkg)) {
       problems.push(`the launcher's install line does not name ${pkg} (for ${soname})`);
@@ -131,10 +141,41 @@ export function evaluateLinuxRuntimeDeps({
   if (launcherTarget && !binaryHasCString(launcherBytes, launcherTarget)) {
     problems.push(`the launcher does not name the real binary ${launcherTarget}`);
   }
+  return problems;
+}
+
+/**
+ * Pure verdict. `elfFiles` = [{ label, needed: string[], bundled: Set<string> }].
+ * Returns { problems: string[], nonStock: Map<soname, package> }.
+ */
+export function evaluateLinuxRuntimeDeps({
+  elfFiles,
+  debDepends,
+  debFields,
+  launcherBytes,
+  launcherNeeded,
+  launcherTarget,
+  readmeText,
+  stock = STOCK_UBUNTU_2204_DESKTOP,
+  needsInstall = NEEDS_INSTALL,
+  launcherAllowed = LAUNCHER_ALLOWED_NEEDED,
+}) {
+  const { problems, nonStock } = classifyElfRuntimeDeps(elfFiles, { stock, needsInstall });
+  problems.push(...checkDebControlDeps({ nonStock, debFields, debDepends }));
+  problems.push(
+    ...checkPortableLauncherAndReadme({
+      nonStock,
+      launcherBytes,
+      launcherNeeded,
+      launcherTarget,
+      readmeText,
+      launcherAllowed,
+    }),
+  );
   return { problems, nonStock };
 }
 
-function isElf(path) {
+export function isElf(path) {
   const head = Buffer.alloc(4);
   const fd = openSync(path, 'r');
   try {
@@ -144,18 +185,121 @@ function isElf(path) {
   }
 }
 
-/** Every ELF file under `dir` (native addons, their bundled libraries). */
-function elfFilesUnder(dir) {
+/** Every ELF file under `dir` discovered by ELF magic; symlinks are not followed. */
+export function elfFilesUnder(dir) {
   const found = [];
+  if (!existsSync(dir) || lstatSync(dir).isSymbolicLink()) return found;
   const walk = (current) => {
     for (const entry of readdirSync(current, { withFileTypes: true })) {
+      if (entry.isSymbolicLink()) continue;
       const path = join(current, entry.name);
       if (entry.isDirectory()) walk(path);
-      else if (entry.isFile() && /\.(so(\.\d+)*|node)$/.test(entry.name) && isElf(path)) found.push(path);
+      else if (entry.isFile() && isElf(path)) found.push(path);
     }
   };
-  if (existsSync(dir)) walk(dir);
-  return found;
+  walk(dir);
+  return found.sort();
+}
+
+function collectTreeElfFiles(treeDir, { bundledRoot = null, excludePaths = new Set() } = {}) {
+  const bundledPrefix = bundledRoot ? `${bundledRoot}${sep}` : null;
+  const files = [];
+  for (const elfPath of elfFilesUnder(treeDir)) {
+    if (excludePaths.has(elfPath)) continue;
+    const isBundledDir = bundledPrefix !== null && elfPath.startsWith(bundledPrefix);
+    files.push({
+      label: relative(treeDir, elfPath).replace(/\\/g, '/'),
+      needed: readElfNeeded(elfPath),
+      bundled: isBundledDir ? new Set(readdirSync(dirname(elfPath))) : new Set(),
+    });
+  }
+  return files;
+}
+
+function requireGateFile(path, label) {
+  if (!path || !existsSync(path) || !statSync(path).isFile()) {
+    throw new Error(`runtime dependency gate: ${label} missing at ${path}`);
+  }
+}
+
+function throwIfProblems(problems, summary, log) {
+  if (problems.length > 0) {
+    throw new Error(
+      `Linux runtime dependency gate RED (${problems.length}):\n  - ${problems.join('\n  - ')}`,
+    );
+  }
+  log(summary);
+}
+
+/** Verify runtime dependencies across all ELFs in an extracted portable tree. */
+export function runLinuxPortableRuntimeDepsGate({
+  treeDir,
+  executable,
+  node,
+  launcherPath,
+  launcherTarget,
+  readmePath,
+  debControlText = null,
+  log = () => {},
+}) {
+  for (const [label, path] of [
+    ['app binary', executable],
+    ['bundled node', node],
+    ['launcher', launcherPath],
+    ['README-LINUX.txt', readmePath],
+  ]) {
+    requireGateFile(path, label);
+  }
+  const elfFiles = collectTreeElfFiles(treeDir, {
+    bundledRoot: join(treeDir, 'resources', 'node_modules'),
+    excludePaths: new Set([launcherPath]),
+  });
+  const { problems, nonStock } = classifyElfRuntimeDeps(elfFiles);
+  const launcherBytes = readFileSync(launcherPath);
+  problems.push(
+    ...checkPortableLauncherAndReadme({
+      nonStock,
+      launcherBytes,
+      launcherNeeded: readElfNeeded(launcherBytes, 'launcher'),
+      launcherTarget,
+      readmeText: readFileSync(readmePath, 'utf8'),
+    }),
+  );
+  if (debControlText !== null) {
+    const debFields = parseDebControl(debControlText);
+    problems.push(...checkDebControlDeps({ nonStock, debFields, debDepends: parseDebDepends(debFields.Depends) }));
+  }
+  throwIfProblems(
+    problems,
+    `portable runtime dependency gate green: ${elfFiles.length} ELF file(s); needs install on stock 22.04: ` +
+      `${[...nonStock.keys()].join(', ') || '(none)'}`,
+    log,
+  );
+  return { problems, nonStock };
+}
+
+/** Verify runtime dependencies across all ELFs in an extracted .deb tree. */
+export function runLinuxDebRuntimeDepsGate({
+  treeDir,
+  executable,
+  node,
+  debControlText,
+  log = () => {},
+}) {
+  requireGateFile(executable, '.deb app binary');
+  requireGateFile(node, '.deb bundled node');
+  const elfFiles = collectTreeElfFiles(treeDir, {
+    bundledRoot: join(treeDir, 'usr', 'lib', 'FlowMic', 'resources', 'node_modules'),
+  });
+  const { problems, nonStock } = classifyElfRuntimeDeps(elfFiles);
+  const debFields = parseDebControl(debControlText);
+  problems.push(...checkDebControlDeps({ nonStock, debFields, debDepends: parseDebDepends(debFields.Depends) }));
+  throwIfProblems(
+    problems,
+    `.deb runtime dependency gate green: ${elfFiles.length} ELF file(s); Package: ${debFields.Package} (replaces ${debFields.Replaces})`,
+    log,
+  );
+  return { problems, nonStock };
 }
 
 /**
@@ -175,7 +319,7 @@ export function runLinuxRuntimeDepsGate({
 }) {
   for (const [label, path] of [['app binary', executable], ['bundled node', node], ['.deb', debPath],
     ['launcher', launcherPath], ['README-LINUX.txt', readmePath]]) {
-    if (!path || !existsSync(path) || !statSync(path).isFile()) throw new Error(`runtime dependency gate: ${label} missing at ${path}`);
+    requireGateFile(path, label);
   }
   const elfFiles = [
     { label: basename(executable), needed: readElfNeeded(executable), bundled: new Set() },
@@ -199,15 +343,12 @@ export function runLinuxRuntimeDepsGate({
     launcherTarget,
     readmeText: readFileSync(readmePath, 'utf8'),
   });
-  if (verdict.problems.length > 0) {
-    throw new Error(
-      `Linux runtime dependency gate RED (${verdict.problems.length}):\n  - ${verdict.problems.join('\n  - ')}`,
-    );
-  }
-  log(
+  throwIfProblems(
+    verdict.problems,
     `runtime dependency gate green: ${elfFiles.length} ELF file(s); needs install on stock 22.04: ` +
       `${[...verdict.nonStock.keys()].join(', ') || '(none)'}; all in .deb Depends, launcher and README; ` +
       `.deb Package: ${debFields.Package} (replaces ${debFields.Replaces})`,
+    log,
   );
   return verdict;
 }

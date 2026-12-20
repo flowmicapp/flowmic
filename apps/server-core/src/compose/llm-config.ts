@@ -27,6 +27,7 @@ import { findLlmPreset, LLM_PRESETS, type LlmConfig, type LlmProtocol } from '@f
 import type { SettingRow, SettingsRepo } from '../db/repos/settings.repo';
 import { isSeedMarked } from '../settings/provenance';
 import { ServerError } from '../errors';
+import { markUserSupplied } from '../net/endpoint-dial';
 
 // settings-key-drift GET ANCHOR (decision 2026-07-23-settings-key-drift-literal-
 // anchors): WP-R2-2 gives the desktop a real UI SET face for `llm.config`
@@ -294,10 +295,10 @@ export function resolveLlmConfigWithSource(
   if (row.value === null || typeof row.value !== 'object') {
     throw new LlmNotConfiguredError('llm.config is not configured');
   }
-  return {
-    cfg: validate(mergeConfig(row.value as Record<string, unknown>)),
-    source: seeded ? 'seed' : 'user',
-  };
+  const cfg = validate(mergeConfig(row.value as Record<string, unknown>));
+  // NR-15: a config the user authored dials only a checked address on the relay
+  // (compose/llm/*.ts `userEndpointFetch`); seed and managed configs are ours.
+  return { cfg: seeded ? cfg : markUserSupplied(cfg), source: seeded ? 'seed' : 'user' };
 }
 
 /**

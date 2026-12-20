@@ -48,6 +48,8 @@ export type SuppressReason = 'manual' | 'busy';
 interface Entry {
   until: number;
   reason: SuppressReason;
+  /** NR-20 — refusals answered from this entry; a new entry starts at 0. */
+  refused: number;
 }
 
 export class ReleaseSuppression {
@@ -64,7 +66,7 @@ export class ReleaseSuppression {
    *  the caller can report `retry_after_ms` truthfully rather than guessing. */
   suppress(pairingId: string, reason: SuppressReason = 'manual'): number {
     const ms = reason === 'busy' ? this.busyWindowMs : this.windowMs;
-    this.until.set(pairingId, { until: this.now() + ms, reason });
+    this.until.set(pairingId, { until: this.now() + ms, reason, refused: 0 });
     return ms;
   }
 
@@ -86,6 +88,17 @@ export class ReleaseSuppression {
   reasonFor(pairingId: string): SuppressReason | null {
     if (this.remainingMs(pairingId) <= 0) return null;
     return this.until.get(pairingId)?.reason ?? null;
+  }
+
+  /** NR-20 — count one refusal answered from this pairing's live entry and
+   *  return the running count (0 when the pairing is free). The caller logs on
+   *  the counts it chooses; the count resets with every new entry. */
+  noteRefusal(pairingId: string): number {
+    if (this.remainingMs(pairingId) <= 0) return 0;
+    const entry = this.until.get(pairingId);
+    if (entry === undefined) return 0;
+    entry.refused += 1;
+    return entry.refused;
   }
 
   isSuppressed(pairingId: string): boolean {

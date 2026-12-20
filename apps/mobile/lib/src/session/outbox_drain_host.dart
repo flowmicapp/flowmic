@@ -46,6 +46,8 @@ abstract class OutboxDrainHost {
 
   /// Put ONE item on the wire, addressed to [targetPcId]. Returns whether the
   /// frame left the device (false ⇒ the item goes back to `queued`).
+  /// Must perform no `await` before emitting on the transport so the caller's
+  /// post-write target check stays synchronous with the emit.
   ///
   /// The implementation builds the `inject:request` from the item's OWN frozen
   /// fields — its `request_id`, its `created_at`, and the [targetPcId] this

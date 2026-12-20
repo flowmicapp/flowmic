@@ -156,6 +156,7 @@ class SocketCore implements SocketTransport {
   String? _lastConnectError;
   LinkEncryption _linkEncryption = LinkEncryption.unknown;
   bool _lastDialPinMismatch = false;
+  final Set<void Function()> _pendingAckCancels = <void Function()>{};
 
   @override
   LinkEncryption get lastLinkEncryption => _linkEncryption;
@@ -371,6 +372,9 @@ class SocketCore implements SocketTransport {
   /// exists. [connect] re-publishes `connecting` a few lines later; `_setStatus`
   /// de-dupes it.
   Future<void> _teardown({required bool superseded}) async {
+    for (final void Function() cancel in _pendingAckCancels.toList()) {
+      cancel();
+    }
     final a = _adapter;
     _adapter = null;
     if (a == null) return;
@@ -416,13 +420,24 @@ class SocketCore implements SocketTransport {
     }
     final completer = Completer<R>();
     Timer? timer;
+    late final void Function() abort;
+    abort = () {
+      timer?.cancel();
+      _pendingAckCancels.remove(abort);
+      if (!completer.isCompleted) {
+        completer.completeError(StateError('Socket torn down before $event ack'));
+      }
+    };
+    _pendingAckCancels.add(abort);
     timer = Timer(timeout, () {
+      _pendingAckCancels.remove(abort);
       if (!completer.isCompleted) {
         completer.completeError(TimeoutException('ack timeout for $event'));
       }
     });
     a.emitWithAck(event, payload, (resp) {
       timer?.cancel();
+      _pendingAckCancels.remove(abort);
       if (!completer.isCompleted) {
         completer.complete(resp as R);
       }

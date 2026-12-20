@@ -55,8 +55,13 @@ function swapped(values: readonly string[], a: readonly string[], b: readonly st
 /** True when two numbers with different values trade the nouns they count.
  *  Only meaningful once the value sequences are equal (numberDrift false). */
 export function numberSubjectSwap(raw: string, polished: string, lang?: string): boolean {
-  const a = readNumbers(raw, lang);
-  const b = readNumbers(polished, lang);
+  // Both readers, as numberDrift: a swap either sees is a swap (fourth review).
+  return swapUnder(raw, polished, lang, false) || swapUnder(raw, polished, lang, true);
+}
+
+function swapUnder(raw: string, polished: string, lang: string | undefined, main: boolean): boolean {
+  const a = readNumbers(raw, lang, main);
+  const b = readNumbers(polished, lang, main);
   if (a.spans.length !== b.spans.length || a.spans.length < 2) return false;
   const values = a.spans.map((s) => s.value);
   if (!b.spans.every((s, i) => s.value === values[i])) return false;

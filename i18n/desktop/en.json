@@ -737,6 +737,20 @@
     "injectFailReason.INJECT_WAYLAND_UNSUPPORTED": "'Cannot type into other windows'",
     "injectFailReason.INJECT_DISPLAY_UNAVAILABLE": "'Cannot type in this display environment'",
     "injectFailReason.INJECT_SUBMISSION_UNCERTAIN": "'Part of the text may already be typed.'",
+    "injectFailReasonFull.INJECT_FOCUS_LOST": "'No place to type was found, so nothing was typed. The text is kept here; click into a text field, then press \"Re-inject\".'",
+    "injectFailReasonFull.INJECT_TARGET_INVALID": "'This text is too long to type at once, so nothing was typed. The full text is kept in this row.'",
+    "injectFailReasonFull.INJECT_CLIPBOARD_FAIL": "'The paste did not complete and nothing entered the window. The text is here; finish any unfinished word or close the candidate window, then press \"Re-inject\".'",
+    "injectFailReasonFull.INJECT_SENDINPUT_FAIL": "'Typing into the window did not go through, so nothing was typed. The text is kept in this row; press \"Re-inject\" to try again.'",
+    "injectFailReasonFull.INJECT_DEFERRED_NOT_AUTOINJECTED": "'This text arrived late, so FlowMic kept it here instead of typing into what may now be a different window. Click where it should go, then press \"Re-inject\".'",
+    "injectFailReasonFull.INJECT_SELF_WINDOW_NO_INPUT": "'FlowMic\\'s own window was in front with no cursor in a text field, so nothing was typed. Click where you want the text, then press \"Re-inject\".'",
+    "injectFailReasonFull.INJECT_NO_TEXT_TARGET": "'The front window had no text focus (or a menu was open), so nothing was typed to avoid shortcuts. The text is here; click a text field and press \"Re-inject\".'",
+    "injectFailReasonFull.INJECT_IMAGE_UNSUPPORTED": "'This picture could not be handled (unsupported format or too large) and was not pasted. It is kept in this row.'",
+    "injectFailReasonFull.INJECT_SECURE_INPUT_ACTIVE": "'Secure input is active (such as a password field), which blocks typed input from apps. The text is kept here; leave that field, then press \"Re-inject\".'",
+    "injectFailReasonFull.INJECT_NO_ACCESSIBILITY": "'Without Accessibility, macOS discards typing. The text is here; turn FlowMic on in System Settings ▸ Privacy & Security ▸ Accessibility and press \"Re-inject\".'",
+    "injectFailReasonFull.INJECT_TARGET_ELEVATED": "'The window in front runs as administrator, so Windows blocked FlowMic from typing. The text is here; bring another window to the front and press \"Re-inject\".'",
+    "injectFailReasonFull.INJECT_WAYLAND_UNSUPPORTED": "'FlowMic cannot type into other apps in this Wayland session, so nothing was typed. The text is kept here; press \"Copy\" and paste it by hand.'",
+    "injectFailReasonFull.INJECT_DISPLAY_UNAVAILABLE": "'No supported display environment was found, so nothing was typed. The text is kept in this row; press \"Copy\" and paste it by hand.'",
+    "injectFailReasonFull.INJECT_SUBMISSION_UNCERTAIN": "'FlowMic cannot confirm it all arrived. It may be in the window, so it was not retyped to avoid duplicates. Check it first; if any is missing, press \"Re-inject\".'",
     "openSourceLicenses": "'Open source licenses'"
   }
 }

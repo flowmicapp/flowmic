@@ -98,6 +98,11 @@ export interface WithdrawalMailInput {
    *  and a retry an hour later must not silently move that date. */
   receivedAt: string;
   subscriptionId: string;
+  /** The provider recorded on the subscription row that was withdrawn
+   *  (`subscriptions.provider`, `null` read as `'paddle'` by billing-routes.ts
+   *  at the one place that infers it). The refund sentence names this one: it
+   *  is the merchant that took the payment and the one that returns it. */
+  provider: string;
   /** What we did about the money. All three are stated in plain words, and
    *  'submitted' is deliberately NOT written as 「refunded」 — see below. */
   refundState: 'submitted' | 'failed' | 'none_due';
@@ -113,8 +118,14 @@ function money(amountMinor: number | null, currency: string | null): string | nu
   return `${currency} ${(amountMinor / 100).toFixed(2)}`;
 }
 
+/** Display names for the providers this server can write to. An id missing from
+ *  this table is rendered as 「our payment provider」 (the refund policy's own
+ *  words), never as one of the two names. */
+const PROVIDER_NAME: Readonly<Record<string, string>> = { paddle: 'Paddle', creem: 'Creem' };
+
 export function buildWithdrawalEmail(input: WithdrawalMailInput): MailMessage {
   const amount = money(input.amountMinor, input.currency);
+  const providerName = PROVIDER_NAME[input.provider] ?? 'our payment provider';
   // 🔴 THREE OUTCOMES, THREE SENTENCES, AND NONE OF THEM SAYS 「REFUNDED」.
   // Paddle holds most refunds for approval, so at the moment this mail is written
   // the money has NOT moved. 「We have requested」 is what is true; 「we have
@@ -127,7 +138,7 @@ export function buildWithdrawalEmail(input: WithdrawalMailInput): MailMessage {
             ? 'We have requested a refund of your most recent payment.'
             : `We have requested a refund of ${amount}, your most recent payment.`,
           '',
-          'Refunds are issued by Paddle, who processed the payment, and are returned',
+          `Refunds are issued by ${providerName}, who processed the payment, and are returned`,
           'to the payment method you used. This normally takes a few working days to',
           'appear on your statement.',
         ]
@@ -149,7 +160,8 @@ export function buildWithdrawalEmail(input: WithdrawalMailInput): MailMessage {
     text: [
       // The acknowledgement itself, and it comes first because it is the part
       // the article requires.
-      `We received your withdrawal from your FlowMic subscription contract on ${day(input.receivedAt)}.`,
+      `We received your withdrawal from your FlowMic subscription contract on ${minuteUtc(input.receivedAt)}.`,
+      `You submitted this withdrawal for subscription ${input.subscriptionId} through your FlowMic console.`,
       '',
       `Subscription: ${input.subscriptionId}`,
       '',
@@ -164,6 +176,16 @@ export function buildWithdrawalEmail(input: WithdrawalMailInput): MailMessage {
       '— FlowMic',
     ].join('\n'),
   };
+}
+
+/** `2026-09-15T13:22:51.000Z` → `2026-09-15 13:22 UTC`, for the one mail whose
+ *  job is to be the user's proof of WHEN. A value that does not parse is printed
+ *  as stored rather than hidden: a receipt with a gap in it is worse than an odd
+ *  one. */
+function minuteUtc(iso: string): string {
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return iso;
+  return `${new Date(ms).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 }
 
 /** `2026-09-15T00:00:00.000Z` → `2026-09-15`. A time-of-day would imply a

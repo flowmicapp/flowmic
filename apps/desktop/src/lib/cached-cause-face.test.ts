@@ -160,7 +160,7 @@ describe('Timeline: the cached row\'s hover tooltip really can answer "why"', ()
   // `injectProvenanceTooltip` alone, which returns null for every non-injected row.
   it('TimelinePage really binds the cause to the status chip', () => {
     const page = src('../main-window/TimelinePage.vue');
-    expect(page).toContain('cachedCauseTooltip(e.status, e.cached_cause, INJECT_FAIL_REASON)');
+    expect(page).toContain('cachedCauseTooltip(e.status, e.cached_cause, INJECT_FAIL_REASON_FULL)');
     expect(page).toContain(':title="provenanceTip(e) ?? undefined"');
   });
 });
@@ -213,7 +213,7 @@ describe('Timeline: the failed row names its reason INLINE (§C-2 reason slot)',
   it('TimelinePage really passes the failed reason into statusLine', () => {
     const page = src('../main-window/TimelinePage.vue');
     expect(page).toContain(
-      "statusLine(e.status, targetLabel(e), e.focus_evidence, failedCauseInline(e.status, e.cached_cause, INJECT_FAIL_REASON), e.control_outcome === 'submission_uncertain' ? 'INJECT_SUBMISSION_UNCERTAIN' : e.cached_cause)",
+      "statusLine(e.status, targetLabel(e), e.focus_evidence, failedCauseInline(e.status, e.cached_cause, INJECT_FAIL_REASON_FULL), e.control_outcome === 'submission_uncertain' ? 'INJECT_SUBMISSION_UNCERTAIN' : e.cached_cause)",
     );
   });
 });

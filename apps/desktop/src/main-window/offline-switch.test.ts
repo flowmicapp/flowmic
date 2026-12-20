@@ -26,6 +26,14 @@ import { CH } from '../lib/bridge';
 const read = (rel: string): string =>
   readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
 
+/** The body of Rust `fn name(`, comments blanked; up to the first line that is a lone `}`. */
+const rustFn = (src: string, name: string): string => {
+  const start = src.search(new RegExp(`\\bfn ${name}\\(`));
+  expect(start, `fn ${name}( not found`).toBeGreaterThan(-1);
+  const end = src.indexOf('\n}\n', start);
+  return src.slice(start, end).replace(/\/\/[^\n]*/g, '');
+};
+
 const RUST_BRIDGE = read('../../src-tauri/src/socket/bridge.rs');
 const RUST_OFFLINE = read('../../src-tauri/src/shell/offline.rs');
 const RUST_TRAY = read('../../src-tauri/src/shell/tray.rs');
@@ -61,8 +69,7 @@ describe('P7 · offline switch wiring', () => {
     // Rust: going offline drops BOTH slots, then emits its own TRAY_STATE and
     // clears the change-only memo so the post-online repaint cannot be
     // swallowed by 「tooltip unchanged」.
-    expect(RUST_OFFLINE).toContain('set_socket(app, Channel::Lan, None)');
-    expect(RUST_OFFLINE).toContain('set_socket(app, Channel::Cloud, None)');
+    expect(RUST_OFFLINE).toContain('clear_slots(app, &[Channel::Lan, Channel::Cloud], true)');
     expect(RUST_OFFLINE).toMatch(/tray_showing_reset\(\)/);
     expect(RUST_OFFLINE).toContain('channel::TRAY_STATE');
     // Store: the OFFLINE_STATE handler rewrites the frozen rows to
@@ -70,7 +77,28 @@ describe('P7 · offline switch wiring', () => {
     expect(STORE).toContain("reason: 'manual-offline'");
     // Rust: every dial funnels through connect_on_main, and the gate lives
     // exactly there (gating any single caller would miss the other three).
-    expect(RUST_SESSION).toMatch(/connect_on_main[\s\S]{0,600}is_offline\(\)/);
+    // DN-4: pinned on the function bodies with comments blanked, so prose that
+    // mentions the gate cannot stand in for it (the DN-3 rework moved the read
+    // into the `is_offline(app)` helper and the old 600-character probe broke).
+    expect(rustFn(RUST_SESSION, 'connect_on_main')).toContain('connect_on_main_inner(');
+    const funnel = rustFn(RUST_SESSION, 'connect_on_main_inner');
+    const gate = funnel.indexOf('if is_offline(app)');
+    const launch = funnel.indexOf('DialSlots::global().launch(');
+    expect(gate, 'connect_on_main must ask is_offline(app)').toBeGreaterThan(-1);
+    expect(launch, 'connect_on_main must launch the dial').toBeGreaterThan(-1);
+    expect(gate, 'the offline gate must come before the dial is launched').toBeLessThan(launch);
+    expect(funnel.slice(gate, launch)).toContain('return;');
+    // …and the helper really reads the switch's state.
+    expect(rustFn(RUST_SESSION, 'is_offline')).toMatch(/State<super::offline::OfflineState>[\s\S]*\.is_offline\(\)/);
+    // DN-3: a dial that comes back after the switch went offline is neither
+    // registered (the open handler's admit check) nor installed. Both checks
+    // go through `unwanted`, which asks the same helper.
+    expect(rustFn(RUST_SESSION, 'unwanted_by_the_user')).toContain('is_offline(app)');
+    expect(rustFn(RUST_SESSION, 'unwanted')).toContain('unwanted_by_the_user(app, attempt)');
+    expect(rustFn(RUST_SESSION, 'dial_off_main')).toMatch(/Admit = Arc::new\(\{[\s\S]*?unwanted\(&app, &attempt\)\.is_none\(\)/);
+    const install = rustFn(RUST_SESSION, 'install');
+    expect(install.indexOf('unwanted(app, &attempt)'), 'install must ask unwanted before finishing').toBeGreaterThan(-1);
+    expect(install.indexOf('unwanted(app, &attempt)')).toBeLessThan(install.indexOf('dialed.finish()'));
   });
 
   // ── P7b (owner 2026-08-15: 「做成胶囊形状的开关」) ──────────────────────────

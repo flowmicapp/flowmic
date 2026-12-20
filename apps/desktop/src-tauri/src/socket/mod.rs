@@ -18,6 +18,10 @@ pub mod bridge;
 pub mod channel;
 pub(in crate::socket) mod chord_exit;
 pub mod client;
+// DN-3: `client::dial` + `Dialed::finish`, the two halves of a connect.
+pub mod dialed;
+// DN-3: one connect per channel, off the caller's thread, with our own limit.
+pub mod dial_slot;
 /// The `control:key` subscription — one remote keypress in, one local act, one
 /// row, and (card MP-14) one `control:key-result` back to the phone that pressed
 /// it. Split out of client.rs at the 800-line cap; its header carries the
@@ -61,7 +65,11 @@ pub mod pairing;
 /// socket at all (which is what keeps it unit-testable); this is the seam where a
 /// frame becomes a call on it, plus the `Admission` verdict a set cannot make.
 pub mod presence;
+pub mod link_probe;
+pub mod net_watch;
 pub mod pump;
+pub mod redial;
+mod pump_tray;
 pub mod reconcile;
 /// 0.2.28+ — "one delivery frame → one timeline row". The server stopped storing (and therefore
 /// broadcasting) transcripts, so a delivery frame is now the ONLY way a new row
@@ -132,8 +140,10 @@ pub mod wire;
 pub use admission::{Admission, Owner, Verdict};
 pub use bridge::{BridgeSink, channel as bridge_channel};
 pub use channel::{Channel, CloudConfig, CloudReadiness};
-pub use client::{connect, DesktopSocket, SocketConfig};
+pub use client::{connect, dial, DesktopSocket, SocketConfig};
+pub use dialed::Dialed;
 pub use credentials::Credentials;
+pub use pump_tray::{tray_state, ChannelFacts};
 // `SharedDeduper` is deliberately NOT re-exported: nothing outside `socket`
 // names it today (the golden example infers it), and an export with no importer
 // is the same façade shape this repo greps for. `socket::dedup::SharedDeduper`

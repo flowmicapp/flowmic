@@ -45,8 +45,10 @@ use super::{with_lan_socket, with_socket_handle, SocketState};
 #[tauri::command]
 pub fn settings_update(state: State<'_, SocketState>, key: String, value: Value, stamp: Option<String>) -> bool {
     // owner ⑤, restored whole (owner 2026-09-03): there is no per-key branch any
-    // more, so there is no list to quietly grow either.
-    with_lan_socket(&state, |s| s.emit_settings_update(&key, value, stamp.as_deref()), false)
+    // more, so there is no list to quietly grow either. Clone out of `SocketState`
+    // before emitting so network I/O never runs under the lock.
+    let handles = with_lan_socket(&state, |s| Some(s.outbound_handles()), None);
+    handles.is_some_and(|h| h.emit_settings_update(&key, value, stamp.as_deref()))
 }
 
 /// settings:list snapshot pull (WP-R3.5; 07 §8). Unlike history_list this AWAITS

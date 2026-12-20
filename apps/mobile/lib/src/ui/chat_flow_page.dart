@@ -27,10 +27,12 @@ import 'dart:typed_data' show Uint8List;
 
 import '../audio/continuous_offer.dart';
 import '../auth/cloud_summary_controller.dart' show CloudSummaryController;
+import '../float/float_surface.dart';
 import '../ptt/ptt_session.dart' show PttSession, PttSessionContinuous;
 import '../session/chat_controller.dart';
 import '../session/compose_gate.dart';
 import '../session/image_clipboard.dart';
+import '../session/image_send_vocabulary.dart' show ImageBatchFocusLostPrompt;
 // Card F2 addendum — see [_onInjectReceipt]: a `mode` fabricated by the
 // desktop must never be used as a verdict.
 import '../session/outbox_inject_authorship.dart'
@@ -140,6 +142,8 @@ part 'chat_flow_scroll.dart';
 // RC-H (the cap again, this file stood at 800/800): the haptic receipt
 // observer. Same verbatim-move contract as above.
 part 'chat_flow_inject_receipt.dart';
+part 'chat_flow_image_batch.dart';
+part 'chat_flow_float.dart';
 
 class ChatFlowPage extends StatefulWidget {
   const ChatFlowPage({
@@ -156,8 +160,10 @@ class ChatFlowPage extends StatefulWidget {
     this.isSignedIn,
     this.onSignIn,
     this.cloudSummary,
+    this.floatSurface,
   });
   final ChatController controller;
+  final FloatSurface? floatSurface;
 
   /// Card CR-9 — the live account the continuous-recording entry reads.
   /// 🔴 NULL MEANS 「THIS BUILD DOES NOT OFFER IT」: the entry is then ABSENT,
@@ -299,6 +305,7 @@ class _ChatFlowPageState extends State<ChatFlowPage> {
   /// chat_flow_exits.dart. Never merge it with [_sessionLostHandled].
   bool _capsuleTakenHandled = false;
   bool _pcReleasedHandled = false; // owner 2026-08-20 — third latch, same never-merge argument (chat_flow_exits.dart).
+  VoidCallback? _floatDispose;
 
   /// Card FB-7 — which rows are ticked, and whether the mode is on at all.
   ///
@@ -446,7 +453,15 @@ class _ChatFlowPageState extends State<ChatFlowPage> {
     _lastBackLeaves = _backLeavesPage;
     controller.addListener(_onBackDispositionChanged);
     controller.addListener(_pullBalanceAfterContinuous); // RC-H, chat_flow_continuous.dart
+    controller.addListener(_syncImageBatchFocusLostDialog);
+    _syncImageBatchFocusLostDialog();
+    _initFloatRouted(this);
   }
+
+  BuildContext? _focusLostDialogContext;
+  bool _focusLostDialogOpening = false;
+  void _syncImageBatchFocusLostDialog() =>
+      _syncImageBatchFocusLostDialogRouted(this);
 
   /// Card FB-7 — a `setState`, not a merge into `build`'s `Listenable.merge`:
   /// [PopScope.canPop] is computed OUTSIDE that builder, so a repaint-only
@@ -464,9 +479,13 @@ class _ChatFlowPageState extends State<ChatFlowPage> {
 
   @override
   void dispose() {
+    _disposeFloatRouted(this);
     controller.removeListener(_syncComposeText);
     controller.removeListener(_onBackDispositionChanged);
     controller.removeListener(_pullBalanceAfterContinuous);
+    controller.removeListener(_syncImageBatchFocusLostDialog);
+    _focusLostDialogContext = null;
+    controller.imageSend.abortForScreenClose(deferNotify: true);
     controller.removeListener(_syncSheetOnController);
     controller.removeListener(_maybeLeaveOnSessionLost);
     controller.removeListener(_maybeLeaveOnCapsuleTaken);
@@ -569,6 +588,7 @@ class _ChatFlowPageState extends State<ChatFlowPage> {
       // here changes when they do.
       ?widget.cloudSummary,
       ?widget.appSettings,
+      ?widget.floatSurface,
     ];
     // 🔴 0.3.43 Q6 — `interceptBack` STOOD HERE as
     // `onBack != null || _selection.active || _sheetOpen`, and the whole content
@@ -592,6 +612,7 @@ class _ChatFlowPageState extends State<ChatFlowPage> {
         // the leave cleanup, and [_runLeaveCleanupAfterPop] decides whether this
         // departure is ours to clean up at all.
         if (didPop) {
+          controller.imageSend.abortForScreenClose();
           _runLeaveCleanupAfterPop();
           return;
         }
@@ -720,6 +741,8 @@ class _ChatFlowPageState extends State<ChatFlowPage> {
     onOpenSettings: onOpenSettings,
     onClearHistory: controller.articleFinishing ? null : onClearHistory,
     hasUpdate: widget.hasUpdate,
+    floatSurface: widget.floatSurface,
+    onToggleFloat: widget.floatSurface == null ? null : () => _toggleFloatRouted(this, context, strings),
   );
 
   // ── recording strip (R6 T-5d → PA-3) ───────────────────────────────────
@@ -727,8 +750,6 @@ class _ChatFlowPageState extends State<ChatFlowPage> {
   // (`_recordingStripRouted`) with the strip itself — the dock owns it now,
   // and the edit sheet reuses the SAME constructor for the in-sheet append
   // strip (PA-5), so 「what feeds the meters」 keeps one author.
-
-
 
   // ── scroll ─────────────────────────────────────────────────────────────
   // Body moved to chat_flow_scroll.dart (800-line cap), VERBATIM, together with

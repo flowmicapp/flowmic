@@ -18,6 +18,7 @@
 import 'dart:async' show unawaited;
 
 import '../session/chat_controller.dart';
+import '../session/image_send_vocabulary.dart' show ImageBatchSummary;
 // CR-3: `continuousCapturingOffline` is an EXTENSION member (ptt_link_loss.dart,
 // part of this library), so the library has to be in scope for it to resolve.
 // The dependency itself is not new — two fields below already read off
@@ -64,6 +65,18 @@ BannerQueue chatBannerSources({
     flow: controller.session.micPermission,
     strings: strings,
   );
+  final ImageBatchSummary? batchSummary = controller.imageBatchSummary;
+  if (batchSummary != null && batchSummary.hasIssue) {
+    queue.push(
+      BannerItem(
+        id: BannerIds.imageBatchSummary,
+        severity: BannerSeverity.blocking,
+        message: strings.imageBatchSummaryMessage(batchSummary),
+        dismissible: true,
+        onAction: controller.dismissImageBatchSummary,
+      ),
+    );
+  }
   // 🔴 Card PAIR-SUCCESS MOVED OFF THIS QUEUE 2026-08-26 (owner). It is now a
   // CENTRED, self-fading panel (ui/pairing_success_toast.dart), for three
   // reasons written out in that file. The one that belongs here: this slot

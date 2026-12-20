@@ -28,7 +28,17 @@ def listening(port):
         return sock.connect_ex(("127.0.0.1", port)) == 0
 
 
-def wait_for(check, seconds=5):
+# Liveness ceilings, not product promises: the product exits on a signal or a
+# pipe EOF (src-tauri/src/sidecar/parent_death.rs), with no timer of its own,
+# so these bound only how long a loaded machine may take to deliver and act on
+# it. A green run returns at the first poll that sees the fact; the unguarded
+# reverse control waits out EXIT_CEILING_S and goes red. They were 5 s and 3 s,
+# and went red under gate load without any product change.
+READY_CEILING_S = 30
+EXIT_CEILING_S = 15
+
+
+def wait_for(check, seconds=READY_CEILING_S):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         if check():
@@ -103,13 +113,13 @@ def main():
                 parent.kill()
                 parent.wait(timeout=5)
             started = time.monotonic()
-            assert wait_for(lambda: not alive(child) and not listening(port), 3), \
-                "FAIL sidecar survived parent SIGKILL or retained its port after 3 seconds"
+            assert wait_for(lambda: not alive(child) and not listening(port), EXIT_CEILING_S), \
+                f"FAIL sidecar survived parent SIGKILL or retained its port after {EXIT_CEILING_S} seconds"
             # A bind proves release independently of HTTP health/probe behavior.
             with socket.socket() as probe:
                 probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 probe.bind(("127.0.0.1", port))
-            print(f"PASS SIGKILL: mode={args.mode} sidecar exited + port freed in {time.monotonic()-started:.3f}s (<3s)", flush=True)
+            print(f"PASS SIGKILL: mode={args.mode} sidecar exited + port freed in {time.monotonic()-started:.3f}s (<{EXIT_CEILING_S}s)", flush=True)
         finally:
             for parent in parents:
                 if parent.poll() is None:

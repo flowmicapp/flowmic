@@ -737,6 +737,20 @@
     "injectFailReason.INJECT_WAYLAND_UNSUPPORTED": "'Escritura no disponible en Wayland'",
     "injectFailReason.INJECT_DISPLAY_UNAVAILABLE": "'Escritura no disponible en este entorno gráfico'",
     "injectFailReason.INJECT_SUBMISSION_UNCERTAIN": "'La inserción puede ser parcial.'",
-    "openSourceLicenses": "'Licencias de código abierto'"
+    "openSourceLicenses": "'Licencias de código abierto'",
+    "injectFailReasonFull.INJECT_FOCUS_LOST": "'No se encontró una ventana con campo de texto y no se escribió nada. El texto queda en esta fila: haz clic donde quieras escribir y pulsa «Reinyectar».'",
+    "injectFailReasonFull.INJECT_TARGET_INVALID": "'El texto es demasiado largo para escribirlo de una vez, así que no se escribió nada. El texto completo se conserva en esta fila.'",
+    "injectFailReasonFull.INJECT_CLIPBOARD_FAIL": "'El pegado no se completó; no entró nada en la ventana. Queda en esta fila: termina la palabra a medias o cierra la ventana de candidatos y pulsa «Reinyectar».'",
+    "injectFailReasonFull.INJECT_SENDINPUT_FAIL": "'La escritura falló y no se escribió nada. El texto se conserva en esta fila y puedes volver a intentarlo con «Reinyectar».'",
+    "injectFailReasonFull.INJECT_DEFERRED_NOT_AUTOINJECTED": "'Llegó tarde; a propósito FlowMic no lo escribió solo por si cambió la ventana y no se escribió nada. Queda aquí: pon el cursor donde va y pulsa «Reinyectar».'",
+    "injectFailReasonFull.INJECT_SELF_WINDOW_NO_INPUT": "'La ventana de FlowMic estaba en primer plano sin cursor en ningún campo, así que no se escribió nada. Haz clic donde quieras escribir y pulsa «Reinyectar».'",
+    "injectFailReasonFull.INJECT_NO_TEXT_TARGET": "'No había dónde escribir (menú abierto o ventana sin foco) y no se escribió nada para evitar atajos. Queda aquí: haz clic en un campo y pulsa «Reinyectar».'",
+    "injectFailReasonFull.INJECT_IMAGE_UNSUPPORTED": "'No se pudo tratar esta imagen (formato no admitido o demasiado grande), por lo que no se pegó. La imagen se conserva en esta fila.'",
+    "injectFailReasonFull.INJECT_SECURE_INPUT_ACTIVE": "'El modo de entrada segura del sistema (como un campo de contraseña) bloquea la escritura; no se escribió nada. Queda aquí: sal del campo y pulsa «Reinyectar».'",
+    "injectFailReasonFull.INJECT_NO_ACCESSIBILITY": "'Sin permiso el sistema lo descartó; nada se escribió. Queda aquí: activa FlowMic en Ajustes del sistema ▸ Privacidad y seguridad ▸ Accesibilidad y «Reinyectar».'",
+    "injectFailReasonFull.INJECT_TARGET_ELEVATED": "'La ventana se ejecuta como administrador y Windows no deja a FlowMic escribir ahí; no se escribió nada. Queda aquí: pasa a otra ventana y pulsa «Reinyectar».'",
+    "injectFailReasonFull.INJECT_WAYLAND_UNSUPPORTED": "'FlowMic no puede escribir en otras aplicaciones en esta sesión de Wayland y no se escribió nada. El texto queda en esta fila: usa «Copiar» y pégalo a mano.'",
+    "injectFailReasonFull.INJECT_DISPLAY_UNAVAILABLE": "'No se encontró ningún entorno gráfico compatible, así que no se escribió nada. El texto queda en esta fila: puedes copiarlo con «Copiar» y pegarlo a mano.'",
+    "injectFailReasonFull.INJECT_SUBMISSION_UNCERTAIN": "'Se envió sin confirmar si entró todo y quizá ya esté en la ventana. FlowMic no lo escribió de nuevo para no duplicarlo: mírala y, si falta, pulsa «Reinyectar».'"
   }
 }

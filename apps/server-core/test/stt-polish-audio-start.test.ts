@@ -257,7 +257,7 @@ describe('M6 — the llm_tokens valve gates the polish pass (and never the recor
 //
 //   FAIL … > …and for a present-but-MALFORMED llm.config too
 //   ServerError: llm.config.protocol must be one of openai-compatible|anthropic
-//    ❯ validate src/compose/llm-config.ts:77:11
+//    ❯ validate src/compose/llm-config.ts
 //
 // The other 11 stayed green, which is the point of the last three cases in this
 // block: they pin what the degrade must NOT have changed.

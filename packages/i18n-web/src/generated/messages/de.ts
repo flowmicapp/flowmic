@@ -92,7 +92,7 @@ export const DE: WebMessages = {
   "continuousStop": "Stoppen",
   "admissionUnverifiableNotice": "Diese Verbindung konnte gerade nicht bestätigt werden – erneuter Versuch läuft automatisch.",
   "admissionRefusedUnknownCode": "Der Computer hat diese Verbindung abgelehnt ({code}). Zum Koppeln den QR-Code erneut scannen.",
-  "guideStatusPcOtherAccount": "Dieser Computer gehört jetzt zu einem anderen Konto. Koppel ihn erneut. Er läuft und ist in Ordnung — er antwortet nur nicht mehr für diese Kopplung.",
+  "guideStatusPcOtherAccount": "Dieser Computer gehört jetzt zu einem anderen Konto. Koppel ihn erneut. Er läuft und ist in Ordnung, aber diese Kopplung wird nicht mehr erkannt.",
   "pcOtherAccountChip": "Computer unter anderem Konto",
   "sessionNotSavedNotice": "Dieses Transkript wird nicht gespeichert und ist weg, sobald du diese Seite schließt.",
   "pairScanForeign": "Kein FlowMic-Kopplungscode — den auf deinem Computer scannen",
@@ -409,4 +409,5 @@ export const DE: WebMessages = {
   "pcAdmissionRefusalNote_INJECT_TARGET_NOT_READY": "Das Ziel ist noch nicht bereit. Dieser Eintrag bleibt für einen erneuten Versuch in der Warteschlange.",
   "sttStallIntegratorQuotaExceeded": "Diese Website hat ihr Kontingent für die Sprachtranskription aufgebraucht, deshalb wurde diese Aufnahme nicht transkribiert",
   "integratorVoiceUnavailable": "Auf dieser Seite ist die Spracheingabe nicht verfügbar.",
+  "recordingStoppedLinkLoss": "Die Verbindung war weg, daher endete die Aufnahme",
 };

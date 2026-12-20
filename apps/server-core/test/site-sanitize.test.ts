@@ -79,6 +79,13 @@ describe('site sanitize — the whole site, not six pages (SITE-COUNT-2)', () =>
     expect(sanitizePath('/vs/pc-dictation')).toBe('/vs/pc-dictation');
   });
 
+  it('keeps the four scenario pages added with the 0.3.123 website round', () => {
+    expect(sanitizePath('/use/one-button-when-typing-hurts')).toBe('/use/one-button-when-typing-hurts');
+    expect(sanitizePath('/use/dictate-without-ai-rewording')).toBe('/use/dictate-without-ai-rewording');
+    expect(sanitizePath('/use/dictate-on-linux-x11')).toBe('/use/dictate-on-linux-x11');
+    expect(sanitizePath('/use/dictate-helpdesk-replies')).toBe('/use/dictate-helpdesk-replies');
+  });
+
   // 🔴 THE NEGATIVE HALF, AND IT IS THE REASON THIS IS A LIST AND NOT A PATTERN.
   // `/guide/<anything>` would have counted these too, and the client is whoever
   // is holding an HTTP library: a pattern turns dim_value into somewhere an

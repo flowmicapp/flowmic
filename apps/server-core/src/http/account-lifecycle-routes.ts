@@ -46,6 +46,7 @@ import { accountUserFromBearer, type AccountUserVerdict } from './account-auth';
 import { readJsonBody, sendJson } from './console-http';
 import { log } from '../log';
 import { errorPayload } from '../errors';
+import type { SessionCloser } from '../socket/session-close';
 
 /**
  * What these two routes need — a STRUCTURAL SUBSET of `ConsoleRoutesDeps`, in
@@ -61,6 +62,8 @@ import { errorPayload } from '../errors';
  */
 export interface AccountLifecycleRoutesDeps extends AccountExportStores, AccountDeleteStores {
   auth: AuthService;
+  /** NR-233 — see ConsoleRoutesDeps.sessions. */
+  sessions: Pick<SessionCloser, 'closeDead'>;
   /** ms-since-epoch clock; defaults to Date.now. Injectable for tests. */
   now?: () => number;
 }
@@ -200,6 +203,8 @@ export function tryHandleAccountLifecycleRoutes(
         return sendJson(res, 400, { error: 'SETTINGS_SCHEMA_INVALID', message: confirmed.message });
       }
       const result = deleteAccount(user.id, deps);
+      // NR-233 — the rows are gone; close the sessions admitted under them.
+      if (result.deleted) deps.sessions.closeDead('account_deleted');
       // 🔴 THE ONLY RECORD THIS EVENT LEAVES. `ops_audit_log` has exactly one
       // production writer by design (the admin gate — test/ops-audit-wiring.test.ts
       // asserts it from the source tree) and a self-service deletion is not an

@@ -40,6 +40,7 @@
 import { polishFinalText, type PolishDeps } from '../stt/stt-polish';
 import { refinedTextOrNull } from '../stt/stt-refine';
 import type { SelectedLlmConfig } from '../compose/llm-config';
+import { llmRouteFor } from '../compose/llm-fallback';
 import { log } from '../log';
 import { guardFamily } from '../obs/polish-telemetry';
 
@@ -94,7 +95,9 @@ export async function runDetachedPolish(
   // its provenance (stt-factory resolvePolishDep). It is NEVER re-resolved here:
   // a second resolve would drop `source` and hand the meter a BYOK verdict
   // derived from key shape — the exact "one value answers two questions" that M4 deleted.
-  const result = await polishFinalText(pureText, polish.llm.cfg, polish.deps ?? {});
+  // LLM-FALLBACK: undefined unless the switch is on and this is the managed default.
+  const llmRoute = llmRouteFor(polish.llm);
+  const result = await polishFinalText(pureText, polish.llm.cfg, { ...(polish.deps ?? {}), ...(llmRoute ? { llmRoute } : {}) });
   meterPolish(polish, result);
   // ── delivery ────────────────────────────────────────────────────────────
   //

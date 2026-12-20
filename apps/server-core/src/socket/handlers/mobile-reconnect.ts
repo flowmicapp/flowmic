@@ -34,11 +34,13 @@ import {
 import type { PcRecord } from '../../db/repos/pc.repo';
 import { errorPayload } from '../../errors';
 import { logAuthRefusal } from '../../auth/refusal-log';
+import { handshakeClientFacts, type ClientHandshakeLike } from '../handshake-client'; // NR-207
 import { safeAck, setAuth, setClientCaps, setRoomUuid } from '../wire';
 import { adoptAudioSession, peekAudioLastContiguousSeq } from '../../engine/audio-registry';
 import { budgetAckFields } from './budget-frames';
 import { meteringPrincipal, type MeteringPrincipalInput } from '../../auth/metering-principal';
-import { joinAndNotify, liveContender } from './mobile-room-admission';
+import { enforceCloudRoomCap, joinAndNotify, liveContender } from './mobile-room-admission';
+import { isRealPc } from '../../room/registry-shared';
 import { RECOVERY_CAPABILITY_ACK, targetCapsAck } from './mobile-ack-fields';
 import { log } from '../../log';
 import { type MobileHandlerDeps, refuseRestricted } from './mobile-handler-deps';
@@ -151,7 +153,10 @@ export function makeMobileReconnectHandler(
         }
       }
       if (!result) {
-        logAuthRefusal({ code: refusal, where: 'mobile:reconnect', kind: 'mobile', node: deps.nodeId, token: parsed.data.token });
+        logAuthRefusal({
+          code: refusal, where: 'mobile:reconnect', kind: 'mobile', node: deps.nodeId, token: parsed.data.token,
+          client: handshakeClientFacts(socket.handshake), // NR-207
+        });
         return safeAck(ack, { error: refusal });
       }
       const { mobile, pc } = result;
@@ -214,6 +219,8 @@ export function makeMobileReconnectHandler(
         // Both are retryable and both keep the token — only the words and the
         // window differ.
         const busy = deps.suppression?.reasonFor(mobile.id) === 'busy';
+        logHoldOut(deps, mobile, pc.id, busy ? 'PC_BUSY' : 'PAIR_RELEASED', 'suppression', suppressedFor,
+          deps.suppression?.noteRefusal(mobile.id) ?? 1, socket);
         return safeAck(ack, {
           error: busy ? 'PC_BUSY' : 'PAIR_RELEASED',
           retryable: true,
@@ -227,9 +234,19 @@ export function makeMobileReconnectHandler(
       // see the header above `liveContender`). Checked here, after the existing
       // hold-out, so a phone already serving a window gets the ORIGINAL reason
       // and remaining time rather than a fresh one for the same fact.
-      const contender = liveContender(store, pc.room_uuid, mobile.id);
+      //
+      // card SOLO-SEAT — NOT in a cloud-instance room. There is no computer
+      // there to be 「in use by another phone」, and since each device now has
+      // its own seat in it (registry.ts `admitCloudInstance`), the account's
+      // second device reconnecting would otherwise be told PC_BUSY — a false
+      // sentence that also arms its hold-out timer. That room's only ceiling is
+      // the runaway guard `enforceCloudRoomCap`, applied after the join below.
+      const cloudRoom = !isRealPc(pc);
+      const contender = cloudRoom ? null : liveContender(store, pc.room_uuid, mobile.id);
       if (contender) {
         const suppressedMs = deps.suppression?.suppress(mobile.id, 'busy') ?? 0;
+        logHoldOut(deps, mobile, pc.id, 'PC_BUSY', 'contender', suppressedMs,
+          deps.suppression?.noteRefusal(mobile.id) ?? 1, socket);
         return safeAck(ack, { error: 'PC_BUSY', retryable: true, retry_after_ms: suppressedMs });
       }
       // card MP-6 — same three facts as the pair leg, from the same one rule.
@@ -250,6 +267,7 @@ export function makeMobileReconnectHandler(
       setRoomUuid(socket, pc.room_uuid);
       setClientCaps(socket, parsed.data.client_caps); // card HANGUP-3
       joinAndNotify(store, pc.room_uuid, mobile, socket, deps.armWebLiveness);
+      if (cloudRoom) enforceCloudRoomCap(store, pc.room_uuid, socket);
       // GA-04: re-bind an audio session still inside its mobile-drop grace, so a
       // sub-30s blip resumes on the SAME orchestrator (SeqTracker intact) and the
       // PC never learns the phone was gone. mobile:pair does not need this — it
@@ -302,4 +320,31 @@ export function makeMobileReconnectHandler(
       safeAck(ack, errorPayload(err));
     }
   };
+}
+
+/**
+ * NR-20 — the two hold-out refusals (another phone is using this computer:
+ * PC_BUSY; the computer disconnected this phone a moment ago: PAIR_RELEASED)
+ * used to write no line at all. A held-out phone retries on its own backoff,
+ * so one line per refusal would let one phone fill the log: the line is written
+ * for the 1st, 2nd, 4th, 8th … refusal of each hold-out window, and carries the
+ * running count, so a retry storm still shows its size.
+ */
+export function logHoldOut(
+  deps: Pick<MobileHandlerDeps, 'nodeId'>,
+  mobile: { id: string; client: string | null; client_version: string | null },
+  pcId: string,
+  code: 'PC_BUSY' | 'PAIR_RELEASED',
+  origin: 'suppression' | 'contender',
+  retryAfterMs: number,
+  refusals: number,
+  socket: { handshake?: ClientHandshakeLike },
+): void {
+  if (refusals < 1 || (refusals & (refusals - 1)) !== 0) return;
+  log.info('mobile:reconnect refused', {
+    code, origin, pairing_id: mobile.id, pc_id: pcId, retry_after_ms: retryAfterMs,
+    refusals_this_window: refusals, kind: 'mobile', node: deps.nodeId ?? null,
+    client: mobile.client, client_version: mobile.client_version,
+    ...handshakeClientFacts(socket.handshake),
+  });
 }

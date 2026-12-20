@@ -40,7 +40,13 @@ fn fixture_on(
         Channel::Cloud => Channel::Lan,
     };
     let adm = Arc::new(Admission::new(fallback));
-    build(token, channel, Some(adm))
+    let (p, rec, adm, path) = build(token, channel, Some(adm));
+    let sid = Some(p.session_id());
+    match channel {
+        Channel::Lan => adm.sync_slots([(sid, true), (Some(0), true)]),
+        Channel::Cloud => adm.sync_slots([(Some(0), true), (sid, true)]),
+    }
+    (p, rec, adm, path)
 }
 
 fn build(
@@ -544,6 +550,96 @@ fn begin_closing_is_one_way_and_idempotent() {
     p.mark_handshake_acked("test");
     p.clear_handshake_ack("socket closed");
     assert!(p.is_closing(), "the teardown flag survives a handshake flap");
+}
+
+#[test]
+fn r8_is_registered_never_precedes_roster_recorded() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    // 1. Register leg: while Reconciler::room lock is held, handshake_acked() must NOT flip true
+    //    before apply_connected_mobiles records connectedMobiles.
+    let (p_reg, rec_reg, adm_reg, path_reg) = fixture_on(None, Channel::Cloud);
+    let early_reg = Arc::new(AtomicBool::new(false));
+    let p_r2 = p_reg.clone();
+    let rec_r2 = rec_reg.clone();
+    let h_reg = rec_reg.with_snapshot(|_| {
+        let h = std::thread::spawn(move || {
+            on_register_ack(&json!({ "token": "t", "connectedMobiles": ["m1"] }), &p_r2, &rec_r2)
+        });
+        let dl = Instant::now() + Duration::from_millis(80);
+        while Instant::now() < dl {
+            if p_reg.handshake_acked() {
+                early_reg.store(true, Ordering::SeqCst);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        h
+    });
+    assert_eq!(h_reg.join().unwrap(), RegisterAckVerdict::Accepted);
+    assert!(
+        !early_reg.load(Ordering::SeqCst),
+        "pc:register set handshake_acked/is_registered BEFORE recording connectedMobiles"
+    );
+    assert_eq!(adm_reg.primary(), Channel::Cloud);
+    std::fs::remove_file(&path_reg).ok();
+
+    // 2. Reconnect leg: same ordering guarantee.
+    let (p_rec, rec_rec, adm_rec, path_rec) = fixture_on(Some("fm_tok"), Channel::Cloud);
+    let early_rec = Arc::new(AtomicBool::new(false));
+    let p_c2 = p_rec.clone();
+    let rec_c2 = rec_rec.clone();
+    let h_rec = rec_rec.with_snapshot(|_| {
+        let h = std::thread::spawn(move || {
+            on_reconnect_ack(&json!({ "connectedMobiles": ["m1"] }), &p_c2, &rec_c2)
+        });
+        let dl = Instant::now() + Duration::from_millis(80);
+        while Instant::now() < dl {
+            if p_rec.handshake_acked() {
+                early_rec.store(true, Ordering::SeqCst);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        h
+    });
+    assert_eq!(h_rec.join().unwrap(), ReconnectAckVerdict::Accepted);
+    assert!(
+        !early_rec.load(Ordering::SeqCst),
+        "pc:reconnect set handshake_acked/is_registered BEFORE recording connectedMobiles"
+    );
+    assert_eq!(adm_rec.primary(), Channel::Cloud);
+    std::fs::remove_file(&path_rec).ok();
+}
+
+#[test]
+fn identity_handshake_refusal_marks_auth_refused_while_verb_refusal_does_not() {
+    let cloud_fixture = || {
+        let mut creds = Credentials::fresh("Test PC");
+        creds.accept_registration("fm_tok", None, None);
+        let path = temp_cred_path();
+        let p = Pairing::new(
+            Arc::new(Mutex::new(creds)),
+            Arc::new(path.clone()),
+            Arc::new(Mutex::new(None)),
+            Some(Arc::new(|_, _| {})),
+            Channel::Cloud,
+            None,
+            SessionGenerations::new(),
+        );
+        (p, path)
+    };
+
+    let (p_verb, path_v) = cloud_fixture();
+    p_verb.report_verb_refusal("pc:list-mobiles", "PCS_LIMIT_EXCEEDED");
+    assert!(!p_verb.is_auth_refused(), "device-page verb refusal must not invalidate Cloud session");
+
+    let (p_hs, path_h) = cloud_fixture();
+    p_hs.report_refusal("pc:register", "PCS_LIMIT_EXCEEDED");
+    assert!(p_hs.is_auth_refused(), "IdentityHandshake refusal must invalidate Cloud session");
+    std::fs::remove_file(&path_v).ok();
+    std::fs::remove_file(&path_h).ok();
 }
 
 // 0.2.66 — the PCID cache, in its own file (this one is close to the source cap

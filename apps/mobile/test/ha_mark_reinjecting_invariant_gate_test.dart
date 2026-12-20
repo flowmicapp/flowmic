@@ -50,7 +50,7 @@ import 'support/di.dart';
 ///      in words, and a count stated twice with one copy stale is how this
 ///      invariant drifted the first time.
 const Map<String, int> kExpectedCallSites = <String, int>{
-  // in-row ✗ resend (outboxResendEntry) + image resend (outboxResendImage).
+  // in-row ✗ resend (outboxResendText) + image resend (outboxResendImage).
   'lib/src/session/chat_outbox_host.dart': 2,
   // long-press deferred resend / resend after edit / banner resend — all funnel through runReInject.
   'lib/src/session/manual_delivery_reinject.dart': 1,

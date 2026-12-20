@@ -92,7 +92,7 @@ export const FR: WebMessages = {
   "continuousStop": "Arrêter",
   "admissionUnverifiableNotice": "Impossible de vérifier cette connexion pour le moment — nouvelle tentative automatique.",
   "admissionRefusedUnknownCode": "L'ordinateur a refusé cette connexion ({code}). Scannez à nouveau le QR code pour appairer.",
-  "guideStatusPcOtherAccount": "Cet ordinateur appartient maintenant à un autre compte. Appairez-le à nouveau. Il est allumé et fonctionne — il ne répond simplement plus pour cet appairage.",
+  "guideStatusPcOtherAccount": "Cet ordinateur appartient maintenant à un autre compte. Appairez-le à nouveau. Il est allumé et fonctionne, mais cet appairage n’est plus reconnu.",
   "pcOtherAccountChip": "Ordinateur sur un autre compte",
   "sessionNotSavedNotice": "Cette transcription n'est pas enregistrée et disparaît quand vous fermez cette page.",
   "pairScanForeign": "Pas un code d'appairage FlowMic — scannez celui de votre ordinateur",
@@ -409,4 +409,5 @@ export const FR: WebMessages = {
   "pcAdmissionRefusalNote_INJECT_TARGET_NOT_READY": "La cible n’est pas encore prête. Cet élément reste en file d’attente pour une nouvelle tentative.",
   "sttStallIntegratorQuotaExceeded": "Ce site web a épuisé son quota de transcription vocale, donc cet enregistrement n'a pas été transcrit",
   "integratorVoiceUnavailable": "La saisie vocale n'est pas disponible sur cette page.",
+  "recordingStoppedLinkLoss": "La connexion a été perdue, donc l'enregistrement s'est arrêté",
 };

@@ -48,8 +48,10 @@
 // of every file we sign.
 
 import { spawnSync } from 'node:child_process';
-import { closeSync, existsSync, openSync, readSync, readdirSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { appendFileSync, closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { refuseDirectRun } from './module-entrypoint-guard.mjs';
 
 refuseDirectRun(import.meta.url, 'node scripts/sign-windows.mjs <file>... | --resources <dir> | --check');
@@ -357,8 +359,33 @@ function privateKeyState(thumbprint, timeoutMs) {
 
 /** Everything that can be known WITHOUT making a signature. Returns
  *  { ok, problem, message }. `probe` is injectable so the drill can walk every
- *  branch without touching the machine's real state. */
-export function preflightSigner(config, { platform = process.platform, env = process.env, probe = null } = {}) {
+ *  branch without touching the machine's real state.
+ *
+ *  With FLOWMIC_SIGN_AUTOLOGIN=1 (card CERTUM-AUTOLOGIN-1), a refusal that
+ *  means "SimplySign is not logged in" starts the on-demand scheduled task
+ *  that logs it in (scripts/windows/simplysign-ensure-login.ps1, registered on
+ *  the signing host by scripts/windows/simplysign-install.ps1), waits for its
+ *  result file, and then runs this same preflight again, unchanged: the build
+ *  goes ahead only if the private key really opens the second time. Without
+ *  the variable the first answer is returned as it is, byte for byte
+ *  (pinned by it19-windows-signature-gate.test.mjs §5b). */
+export function preflightSigner(config, opts = {}) {
+  const first = preflightOnce(config, opts);
+  if (first.ok || !AUTOLOGIN_PROBLEMS.has(first.problem)) return first;
+  const env = opts.env ?? process.env;
+  const mode = autologinMode(env);
+  if (mode === 'off') return first;
+  if (mode === 'invalid') {
+    return { ...first, message: `${first.message}\n  ${AUTOLOGIN_ENV}=${env[AUTOLOGIN_ENV]} is not understood (use 1, or unset it), so automatic login was NOT tried.` };
+  }
+  const login = (opts.probe?.autologin ?? (() => runAutologinTask(env)))();
+  const second = preflightOnce(config, opts);
+  const note = describeAutologin(login);
+  if (second.ok) return { ...second, autologin: login, message: `${second.message}; ${note}` };
+  return { ...second, autologin: login, message: `${second.message}\n  automatic login: ${note}` };
+}
+
+function preflightOnce(config, { platform = process.platform, env = process.env, probe = null } = {}) {
   const p = probe ?? {
     signtool: () => findSigntool(env),
     keyHost: () => keyHostRunning(config.keyHostProcess),
@@ -424,6 +451,174 @@ export function preflightSigner(config, { platform = process.platform, env = pro
     message: `signer ready: ${config.thumbprint} via ${st.how}; private key opened in ${key.ms} ms (nothing signed)` };
 }
 
+// ── automatic SimplySign login (card CERTUM-AUTOLOGIN-1) ─────────────────────
+//
+// Off unless FLOWMIC_SIGN_AUTOLOGIN=1 (set machine-wide on the signing host).
+// This file never logs in itself and never sees the seed or a code: it only
+// starts the scheduled task, whose agent runs in the console session where
+// SimplySign Desktop lives, and reads the agent's result file. The agent's own
+// rules live in scripts/windows/simplysign-login-core.ps1 (its header lists
+// them): one login at a time, at most 2 attempts per run, a breaker that trips
+// at 3 rejected codes and stays tripped until a person resets it, never a
+// reused window, refusal when the clock is more than 10 s off or when anything
+// could record the account or the code.
+
+export const AUTOLOGIN_ENV = 'FLOWMIC_SIGN_AUTOLOGIN';
+
+export const SIMPLYSIGN_AUTOLOGIN = Object.freeze({
+  task: 'FlowMic-SimplySign-Login',
+  resultPath: 'F:\\flowmic\\signing-audit\\login-result.json',
+  // Worst case (REVIEW-3 N3): up to 150 s waiting for another run's lock
+  // ($MutexWaitSeconds in simplysign-ensure-login.ps1), then one run: hazard
+  // scan and clock check ~15 s, key probe 20 s, stopping a signed-out
+  // SimplySign up to 15 s, then a rejected attempt (up to ~30 s for a fresh
+  // window + 45 s for SimplySign's answer in its log + 10 s to stop it; if
+  // that process survives, another probe 20 s + stop 15 s) and an accepted
+  // one (30 s + 45 s + 45 s for the key). About 445 s. Beyond this the
+  // preflight stops waiting and re-probes anyway (the task's own limit is
+  // 10 minutes, 600 s).
+  waitMs: 520000,
+  pollMs: 2000,
+});
+
+/** The preflight problems that mean "the key host is not logged in". Others
+ *  (no signtool, expired certificate, a probe that cannot run) are not
+ *  something a login can fix, so they never start the task. */
+export const AUTOLOGIN_PROBLEMS = Object.freeze(new Set(['key-unreachable', 'cert-missing', 'no-private-key', 'key-host-not-running']));
+
+export function autologinMode(env = process.env) {
+  const raw = env[AUTOLOGIN_ENV];
+  if (raw === undefined || raw === '' || raw === '0') return 'off';
+  if (raw === '1') return 'on';
+  return 'invalid';
+}
+
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/** Parse the agent's result file; null when missing or unreadable (the agent
+ *  writes it atomically, but a reader must not trust that). */
+export function readAutologinResult(path, read = (p) => readFileSync(p, 'utf8')) {
+  try {
+    const o = JSON.parse(String(read(path)).replace(/^\uFEFF/, ''));
+    return o && typeof o.verdict === 'string' && typeof o.finishedUtc === 'string' ? o : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Start the task and wait for a result that finished after the start. Every
+ *  dependency is injectable for the drill. Returns { started, verdict, detail?,
+ *  attempts?, waitedMs }. Never throws. */
+export function runAutologinTask(env = process.env, deps = {}) {
+  const cfg = { ...SIMPLYSIGN_AUTOLOGIN, ...(deps.config ?? {}) };
+  const now = deps.now ?? (() => Date.now());
+  const spawn = deps.spawn ?? ((cmd, args) => spawnSync(cmd, args, { encoding: 'utf8', windowsHide: true }));
+  const read = deps.read ?? ((p) => readFileSync(p, 'utf8'));
+  const sleep = deps.sleep ?? sleepSync;
+  const t0 = now();
+  const r = spawn('schtasks', ['/run', '/tn', cfg.task]);
+  if (r.error || r.status !== 0) {
+    return { started: false, verdict: 'task-not-started', detail: r.error ? r.error.message : `schtasks exit ${r.status}`, waitedMs: 0 };
+  }
+  while (now() - t0 < cfg.waitMs) {
+    sleep(cfg.pollMs);
+    const res = readAutologinResult(cfg.resultPath, read);
+    if (res && Date.parse(res.finishedUtc) >= t0) {
+      return { started: true, verdict: res.verdict, detail: res.detail ?? null, attempts: res.attempts ?? null, waitedMs: now() - t0 };
+    }
+  }
+  return { started: true, verdict: 'no-result', detail: null, waitedMs: now() - t0 };
+}
+
+const AUTOLOGIN_WORDS = Object.freeze({
+  'already-open': 'the login task found SimplySign already logged in',
+  'logged-in': 'the login task logged SimplySign in',
+  'task-not-started': `the scheduled task ${SIMPLYSIGN_AUTOLOGIN.task} could not be started (is it registered? run scripts/windows/simplysign-install.ps1)`,
+  'no-result': `the scheduled task ${SIMPLYSIGN_AUTOLOGIN.task} wrote no result in time; it runs only while Administrator is logged on at the console`,
+  'breaker-open': 'stopped: too many failed logins, or a login whose outcome was unknown; a person must check SimplySign and reset the breaker before it tries again',
+  'login-unknown': 'the login task could not tell whether SimplySign logged in, so it stopped and now refuses until a person checks SimplySign',
+  'key-not-open': 'SimplySign accepted the login, but the code-signing key still did not open',
+  'login-start-failed': 'the login task could not start SimplySign Desktop',
+  'host-stop-failed': 'the login task could not stop the signed-out SimplySign Desktop, so it sent no code',
+  'host-other-session': 'SimplySign Desktop runs in another Windows session; the login task stopped nothing and sent no code',
+  'host-unresponsive': 'SimplySign Desktop is signed in by its own log, but its key did not open; the login task stopped nothing and sent no code',
+  'host-state-unknown': 'the key did not open and SimplySign Desktop\'s log could not be read; the login task stopped nothing and sent no code',
+  'failed': 'the login task tried twice and SimplySign did not log in',
+  'logging-on': 'refused: something on this machine could record the account or the login code',
+  'seed-unreadable': 'the imported SimplySign seed could not be read (import it again with import-seed.cmd at the console)',
+  'wrong-session': 'refused: the login task ran outside the console session',
+  'no-seed': 'no SimplySign seed has been imported on this machine (run import-seed.cmd at the console)',
+  'clock-skew': 'refused: this machine\'s clock is too far off for a one-time code',
+  'clock-unknown': 'refused: the clock offset could not be measured',
+});
+
+export function describeAutologin(login) {
+  const base = AUTOLOGIN_WORDS[login.verdict] ?? `the login task answered "${login.verdict}"`;
+  return login.detail ? `${base} (${login.detail})` : base;
+}
+
+// ── per-file signing audit (card CERTUM-AUTOLOGIN-1, A5) ────────────────────
+//
+// One JSON line per file we sign, appended to <dir>\YYYY-MM.jsonl (UTC month),
+// the same file the login agent appends its "login" lines to. Windows only;
+// elsewhere a no-op. A line that cannot be written is reported loudly on
+// stderr but does not fail the build: the signature itself is already made and
+// verified, and the audit trail is a record of it, not a condition for it.
+
+export const SIGNING_AUDIT_DIR = 'F:\\flowmic\\signing-audit';
+
+let gitCommitCache;
+function gitCommit() {
+  if (gitCommitCache === undefined) {
+    const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+    const r = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8', windowsHide: true });
+    gitCommitCache = r.status === 0 ? r.stdout.trim() : null;
+  }
+  return gitCommitCache;
+}
+
+export function sha256File(path) {
+  try { return createHash('sha256').update(readFileSync(path)).digest('hex'); } catch { return null; }
+}
+
+/** Build the audit line. Pure; the drill asserts its exact field set. */
+export function signingAuditEntry({ utc, env, commit, path, sha256Before, sha256After, thumbprint, timestampUrl, verify, ok }) {
+  const ssh = String(env.SSH_CLIENT ?? '').trim().split(/\s+/)[0];
+  return {
+    utc,
+    event: 'sign',
+    initiator: ssh ? `ssh:${ssh}` : 'local',
+    gitCommit: commit,
+    path,
+    sha256Before,
+    sha256After,
+    certThumbprint: thumbprint,
+    timestampUrl,
+    verify,
+    ok,
+  };
+}
+
+/** Append one line; returns the path written, or null off Windows, when the
+ *  audit directory does not exist, or on failure. It never creates the
+ *  directory: only the signing host's installer does (with its restricted
+ *  ACL), so any other Windows machine that signs is left exactly as before. */
+export function appendSigningAudit(entry, { platform = process.platform, env = process.env, dir = null } = {}) {
+  if (platform !== 'win32') return null;
+  const d = dir ?? env.FLOWMIC_SIGN_AUDIT_DIR ?? SIGNING_AUDIT_DIR;
+  if (!existsSync(d)) return null;
+  const file = join(d, `${String(entry.utc).slice(0, 7)}.jsonl`);
+  try {
+    appendFileSync(file, `${JSON.stringify(entry)}\n`);
+    return file;
+  } catch (e) {
+    console.error(`[sign-windows] ⚠ signing audit line NOT written to ${file}: ${e.message}`);
+    return null;
+  }
+}
+
 // ── signing ─────────────────────────────────────────────────────────────────
 
 /** What our identity may sign when Tauri hands us a single file (%1): the
@@ -455,24 +650,46 @@ export function classifySignFailure(text) {
  *  signs without /tr. Returns { ok, url, attempts }. After a reported success
  *  the file is re-verified here: our signer, chained, timestamped — anything
  *  less is a failure even if signtool said "Successfully signed". */
-export function signFile(signtool, file, config) {
+export function signFile(signtool, file, config, { audit = {} } = {}) {
+  const before = sha256File(file);
+  const r = signFileOnce(signtool, file, config);
+  // A5: one audit line per file, success or failure (Windows only, see above).
+  const env = audit.env ?? process.env;
+  appendSigningAudit(signingAuditEntry({
+    utc: new Date().toISOString(),
+    env,
+    commit: audit.commit !== undefined ? audit.commit : gitCommit(),
+    path: file,
+    sha256Before: before,
+    sha256After: sha256File(file),
+    thumbprint: config.thumbprint,
+    timestampUrl: r.ok ? r.url : null,
+    verify: r.verify ?? null,
+    ok: r.ok,
+  }), { platform: audit.platform ?? process.platform, env, dir: audit.dir ?? null });
+  return r;
+}
+
+function signFileOnce(signtool, file, config) {
   const attempts = [];
+  let lastVerdict = null;
   for (const url of config.timestampUrls) {
     const args = ['sign', '/sha1', config.thumbprint, '/fd', 'sha256', '/tr', url, '/td', 'sha256', '/d', config.description, file];
     const r = spawnSync(signtool, args, { encoding: 'utf8', windowsHide: true });
     const text = `${r.stdout ?? ''}\n${r.stderr ?? ''}`.trim();
-    if (r.error) return { ok: false, kind: 'other', attempts: [...attempts, { url, text: r.error.message }] };
+    if (r.error) return { ok: false, kind: 'other', attempts: [...attempts, { url, text: r.error.message }], verify: lastVerdict };
     if (r.status === 0) {
       const v = verifyWithSigntool(signtool, file);
       const verdict = classifySignature(v, { requireThumbprint: config.thumbprint });
-      if (verdict === 'ok') return { ok: true, url, attempts };
+      lastVerdict = verdict;
+      if (verdict === 'ok') return { ok: true, url, attempts, verify: verdict };
       attempts.push({ url, text: `signtool reported success but the result verifies as "${verdict}"` });
       if (verdict === 'untimestamped') continue;
-      return { ok: false, kind: 'other', attempts };
+      return { ok: false, kind: 'other', attempts, verify: verdict };
     }
     const kind = classifySignFailure(text);
     attempts.push({ url, text });
-    if (kind !== 'timestamp') return { ok: false, kind, attempts };
+    if (kind !== 'timestamp') return { ok: false, kind, attempts, verify: lastVerdict };
   }
-  return { ok: false, kind: 'timestamp', attempts };
+  return { ok: false, kind: 'timestamp', attempts, verify: lastVerdict };
 }

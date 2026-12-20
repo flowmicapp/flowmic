@@ -145,7 +145,7 @@ describe('NR-138 round 4 — the free replay of a claimed operation is bounded (
     const billing = new BillingService({ settings: db.settings, users: db.users, usage: db.usage, billing: db.billing, unlockAll: true, now: () => relayNow });
     startBackgroundSweeps({
       config: loadConfig({ mode: 'saas', secret: 'nr-138-r4-replay-bound-secret-32b', port: 0, dbPath: ':memory:', trustedProxies: [] }),
-      db, billing, nodeRole: 'single', now: () => relayNow,
+      db, billing, nodeRole: 'single', sessions: { closeDead: () => ({ evicted: 0, pairings: [], pcs: [] }) }, now: () => relayNow,
       setIntervalFn: (fn) => { ticks.push(fn); return ticks.length; }, clearIntervalFn: () => {},
     });
     relayNow = NOW + 8 * DAY;

@@ -882,7 +882,10 @@ void main() {
       final _Rig rig = await _Rig.open(capabilities: tierACaps);
       addTearDown(rig.dispose);
       rig.transport.finalText = '';
-      await rig.writeJournal(id: 'rec-empty', bytes: 6400 * 3);
+      // Drill B-1 run 2 was a 40 s recording (>= 2000 ms) returning
+      // heard_no_words; under RECL only < 2000 ms heard_no_words without
+      // speech-like PCM may be released.
+      await rig.writeJournal(id: 'rec-empty', bytes: 6400 * 12);
 
       await rig.runner.sweep(sourceLang: 'zh');
 
@@ -891,8 +894,8 @@ void main() {
       expect(
           File('${rig.tmp.path}${Platform.pathSeparator}rec-empty.pcm')
               .lengthSync(),
-          6400 * 3,
-          reason: 'A5-4: not one byte goes on an empty result');
+          6400 * 12,
+          reason: 'A5-4: not one byte goes on an empty result >= 2000 ms');
       final RecordingManifest m = (await rig.manifestOf('rec-empty'))!;
       expect(m.settled, isFalse);
       expect(m.recoveryState, RecoveryQueueState.settledUnverified);

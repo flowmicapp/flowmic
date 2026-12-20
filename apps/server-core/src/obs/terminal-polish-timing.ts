@@ -4,6 +4,7 @@ import { guardFamily, modelFields } from './polish-telemetry';
 import { polishFinalText, type PolishDeps, type PolishResult } from '../stt/stt-polish';
 import type { SelectedLlmConfig } from '../compose/llm-config';
 import type { PolishStage } from '../engine/stt-session-polish-timing';
+import { llmRouteFor } from '../compose/llm-fallback';
 
 /** The bridge's terminal-only call. Logging cannot change the chosen text or wire reason. */
 /** Card INC-1e/1f — which call this was: the whole text (today's only call), a
@@ -12,7 +13,9 @@ import type { PolishStage } from '../engine/stt-session-polish-timing';
 export interface PolishPhase { phase: 'spec' | 'release'; span_idx: number; ctx_chars: number }
 
 export async function observedPolishFinalText(text: string, selected: SelectedLlmConfig, deps: PolishDeps, utteranceId?: string, isSegment?: boolean, phase?: PolishPhase, stage?: PolishStage, afterHoldCap?: () => boolean): Promise<PolishResult> {
-  const result = await polishFinalText(text, selected.cfg, { ...deps, ...(utteranceId ? { utteranceId } : {}) });
+  // LLM-FALLBACK: undefined unless the switch is on and this is the managed default.
+  const llmRoute = llmRouteFor(selected);
+  const result = await polishFinalText(text, selected.cfg, { ...deps, ...(utteranceId ? { utteranceId } : {}), ...(llmRoute ? { llmRoute } : {}) });
   try {
     // Card POL-3: read when the answer is in. The stage-1 hold cap aborted this request
     // (engine/stt-session-units.ts) ⇒ the row timed out: `timeout`, not the `llm_error`
@@ -36,6 +39,8 @@ export async function observedPolishFinalText(text: string, selected: SelectedLl
       ttfb_ms: result.timing?.ttfbMs ?? null, budget_ms: result.timing?.budgetMs ?? null,
       chars_in: text.length, chars_out: result.timing?.charsOut ?? result.text.length,
       strength: deps.strength ?? 'strict', lang: baseLanguage(deps.language), ...modelFields(selected),
+      // LLM-FALLBACK: with a route, the model that answered (or failed last) and whether it was the fallback.
+      ...(result.route ? { model: result.route.model, llm_fallback: result.route.fallback, ...(result.route.cause ? { llm_fallback_cause: result.route.cause } : {}) } : {}),
       finish_reason: result.timing?.finishReason ?? 'none',
       // QP-1: `strength` above is what was REQUESTED; these say what was delivered
       // and, when the Smooth -> Strict fallback was considered, why smooth failed.

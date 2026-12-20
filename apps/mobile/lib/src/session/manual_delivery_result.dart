@@ -89,11 +89,16 @@ class _InFlightSend {
 /// re-delivery (补投) arms the same claim through [_armResultWatch] without
 /// touching the banner — it re-delivers a ROW, and an unrelated visible
 /// failure must not be swept away by it.
-void runArmInFlight(ManualDelivery d, String requestId, List<String> settle) {
+void runArmInFlight(
+  ManualDelivery d,
+  String requestId,
+  List<String> settle, {
+  bool raiseOnTimeout = true,
+}) {
   // Card B4-18: same retirement as before, now refusing to reach across
   // instances — see [ManualDelivery._retireConclusion].
   d._retireConclusion();
-  _armResultWatch(d, requestId, settle);
+  _armResultWatch(d, requestId, settle, raiseOnTimeout: raiseOnTimeout);
   d._host.deliveryNotify();
 }
 
@@ -241,7 +246,20 @@ void disposeInFlightClaims(ManualDelivery d) {
 /// without any of them disarming the others. Correlation was always exact —
 /// the single slot was
 /// the only thing making it ambiguous.
-List<String>? claimInFlightResult(ManualDelivery d, String? correlation) {
+List<String>? claimInFlightResult(
+  ManualDelivery d,
+  String? correlation, {
+  String? requestId,
+}) {
+  if (requestId != null && requestId.isNotEmpty) {
+    final int byReq =
+        d._inFlight.indexWhere((_InFlightSend s) => s.requestId == requestId);
+    if (byReq < 0) return null;
+    final _InFlightSend send = d._inFlight.removeAt(byReq);
+    send.watchdog?.cancel();
+    send.watchdog = null;
+    return send.covered;
+  }
   if (correlation == null || correlation.isEmpty) return null;
   final int i = d._inFlight.indexWhere(
     (_InFlightSend s) =>
@@ -249,35 +267,57 @@ List<String>? claimInFlightResult(ManualDelivery d, String? correlation) {
   );
   if (i < 0) return null;
   final _InFlightSend send = d._inFlight.removeAt(i);
-  // The result arrived — disarm, or the watchdog would later re-settle rows
-  // the PC has already answered for.
   send.watchdog?.cancel();
   send.watchdog = null;
   return send.covered;
 }
 
-/// Route ONE inbound inject:result to the row(s) it settles — the five-state
-/// delivery-truth write-back. Lives here rather than in ChatController because
-/// the branch turns entirely on the in-flight claim this class owns.
-///
-/// A manual send covers N rows with ONE request id; the single truth fans back
-/// onto each of them through the normal write-back (no new status, no schema
-/// change). A typed-only send covers zero rows and simply resolves. Either echo
-/// shape resolves: request_id (what the PC gets for a multi-row manual send) or
-/// the D10 row's own entry_id (stamped only when the send covers exactly one
-/// row, so settling the whole list is settling that row).
+void runSettleKnownCovered(
+  ManualDelivery d,
+  String requestId,
+  List<String> covered,
+  InjectResult r,
+  TimelineStore store,
+) {
+  final List<String>? claimed =
+      claimInFlightResult(d, requestId, requestId: requestId);
+  final List<String> targets = claimed ?? covered;
+  for (final String id in targets) {
+    store.applyInjectResult(
+      correlationId: id,
+      ok: r.ok,
+      target: r.target,
+      pcName: d._host.pcDisplayName,
+      failureReason: r.error,
+      wireMode: r.mode,
+    );
+  }
+  if (r.ok) _retireFailureContradictedBy(d, targets);
+}
+
 void runApplyInjectResult(
   ManualDelivery d,
   InjectResult r,
   TimelineStore store,
 ) {
   final String? correlation = r.correlationId;
+  final String? reqId =
+      (r.requestId != null && r.requestId!.isNotEmpty) ? r.requestId : null;
+  final String? entryId =
+      (r.entryId != null && r.entryId!.isNotEmpty) ? r.entryId : null;
   diag('recv.inject_result', <String, Object?>{
     'ok': r.ok,
     'correlation': correlation,
     'error': r.error,
   });
-  final List<String>? covered = claimInFlightResult(d, correlation);
+  final List<String>? covered =
+      claimInFlightResult(d, correlation, requestId: reqId);
+  if (reqId != null &&
+      covered == null &&
+      entryId != null &&
+      d.hasInFlightWithDifferentRequestId(entryId, reqId)) {
+    return;
+  }
   final List<String?> settled = covered ?? <String?>[correlation];
   for (final String? id in settled) {
     store.applyInjectResult(

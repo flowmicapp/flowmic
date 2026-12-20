@@ -59,7 +59,7 @@ import { dirname } from 'node:path';
 /** What a replica owes the writer. Deliberately a closed union: a new kind is a
  *  deliberate decision about what may cross a node boundary, not something a
  *  caller can invent by passing a string. */
-export type OutboxKind = 'usage' | 'presence' | 'home_node' | 'pc_identity';
+export type OutboxKind = 'usage' | 'presence' | 'home_node' | 'pc_identity' | 'pc_absence';
 
 export interface OutboxRecord {
   /** Unique per fact. The writer keys on it — see the at-least-once note. */

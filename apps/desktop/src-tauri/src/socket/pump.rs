@@ -25,7 +25,7 @@ use crate::events;
 use crate::focus::{self, FocusState, FocusStateMachine, FocusTracker};
 use crate::forensic;
 use crate::socket::admission::Admission;
-use crate::socket::bridge::{self, BridgeSink};
+use crate::socket::bridge::{self, SessionBridge};
 use crate::socket::channel::Channel;
 use crate::socket::client::now_millis;
 use crate::socket::credentials::Credentials;
@@ -39,71 +39,14 @@ use crate::socket::register_watchdog::{RegisterAction, RegisterWatchdog, REGISTE
 // Same split rationale as register_watchdog above.
 use crate::socket::{empty_final::{self, EmptyFinalLatch}, speak_liveness::{lock_starved, SpeakLiveness}};
 use crate::socket::wire;
+use crate::socket::link_probe::{LinkLife, RelayAnswer, TransportLost};
+// The tray half lives in pump_tray.rs (moved verbatim at this file's cap).
+pub use crate::socket::pump_tray::{tray_showing_reset, tray_showing_snapshot};
+use crate::socket::pump_tray::{tray_state, tray_take_forward};
+#[cfg(test)]
+use crate::socket::pump_tray::tray_forward_needed;
 
 type SharedCreds = Arc<Mutex<Credentials>>;
-
-/// What the ONE tray icon is currently displaying, process-wide.
-///
-/// 🔴 F3 — THIS MEMO'S SCOPE IS LOAD-BEARING, and 0.2.48 had it wrong. The forward
-/// below is throttled "only on change", and until now the memo was a LOCAL of the
-/// pump thread, i.e. it answered "what did my channel last send". But there is exactly
-/// ONE tray: `shell/tray.rs` builds a single `TrayIconBuilder` (tray.rs:141) and
-/// `TRAY_STATE` has exactly one listener (tray.rs:171), fed by BOTH channels' pumps
-/// under a `primary` gate — and `primary` FLIPS at runtime
-/// (`Admission::primary`/`is_primary`, admission.rs, driven by join/left/roster).
-///
-/// So: cloud is primary and its phone speaks → the cloud pump forwards "recording now"
-/// and the icon goes red. The phone leaves, primary falls back to LAN, and the LAN
-/// pump compares its current tooltip against ITS OWN last send — which, on a
-/// channel where nothing changed the whole time, is equal — so it forwards
-/// NOTHING. The icon stays red with nobody speaking, forever, and no FSM is stuck.
-///
-/// The question the throttle has to ask is "what is the tray currently showing", and that
-/// question is process-wide because the tray is. This is deliberately NOT the
-/// "a process-level singleton colliding with dual channels" anti-pattern CLAUDE.md warns about: that one is a
-/// singleton answering a PER-CHANNEL question. This is a single value answering a
-/// question about a single OS object.
-static TRAY_SHOWING: Mutex<Option<String>> = Mutex::new(None);
-
-/// Whether a tray forward has to go out this tick. Pure so the flip scenario above
-/// is testable without two live sockets (`pump_tests.rs`).
-fn tray_forward_needed(primary: bool, showing: Option<&str>, tooltip: &str) -> bool {
-    primary && showing != Some(tooltip)
-}
-
-/// Ask-and-claim against the process-wide memo: `true` ⇒ this pump must forward
-/// `tooltip` now, and the memo has been advanced to it.
-///
-/// It exists so the SHARED-ness above is a testable property rather than a comment.
-/// A pure predicate alone cannot catch the regression that matters — putting the
-/// memo back into a pump-thread local would leave `tray_forward_needed` passing and
-/// the icon stale again — but two calls through THIS seam can (see
-/// `the_tray_change_memo_is_shared_by_both_pumps_because_there_is_one_icon`).
-fn tray_take_forward(primary: bool, tooltip: &str) -> bool {
-    let mut showing = TRAY_SHOWING.lock().unwrap_or_else(|p| p.into_inner());
-    if !tray_forward_needed(primary, showing.as_deref(), tooltip) {
-        return false;
-    }
-    *showing = Some(tooltip.to_string());
-    true
-}
-
-/// U6 — forget what the tray is showing so the NEXT pump tick (≤500 ms) re-forwards
-/// the tooltip/status even though the underlying state did not change. The one
-/// production caller is `shell::locale_sync::ui_locale_set`: after a locale switch
-/// the same state renders as different text, and the change-only memo would
-/// otherwise keep the old language on the tray until a real state transition.
-pub fn tray_showing_reset() {
-    *TRAY_SHOWING.lock().unwrap_or_else(|p| p.into_inner()) = None;
-}
-
-/// U6 — whether ANY pump has ever forwarded a tray payload. `None` means the tray
-/// still shows its boot-time (disconnected) strings and no pump session exists to
-/// repaint them, so the locale-change listener in shell/tray.rs repaints the
-/// disconnected strings itself instead of waiting for a tick that may never come.
-pub fn tray_showing_snapshot() -> Option<String> {
-    TRAY_SHOWING.lock().unwrap_or_else(|p| p.into_inner()).clone()
-}
 
 /// The SPEAKING-lock watchdog's ENTIRE action for one tick, and the tick's ONE
 /// answer to "does this machine currently count as recording" — which is what the tray is then told.
@@ -194,58 +137,6 @@ fn fsm_is_recording(fsm: &Mutex<FocusStateMachine>) -> bool {
     matches!(
         m.state(),
         FocusState::SpeakingLocked { .. } | FocusState::Injecting { .. }
-    )
-}
-
-/// Dynamic tray surface (07 §7 / redesign §5.4). The contract is THREE states:
-/// `disconnected|connected-idle|recording` — 07 §7 was narrowed to them on
-/// 2026-08-19. It used to specify seven; the other four (`active-owner|
-/// observer-waiting|owner-grace|vacant`) needed owner/observer role + grace
-/// events the server never emits to the PC, so for the contract's whole life
-/// this function was their only implementation and produced exactly three.
-/// The correction record lives in 07 §7; reviving the four starts with the
-/// server-side events (a protocol change, owner's gate), not here.
-///
-/// Returns `(state_id, tooltip, status_line)` — tooltip for the OS hover,
-/// status_line for the disabled tray-menu row. Both share this one truth.
-///
-/// RV-34: `registered` is "the server recognized me" (`Pairing::handshake_acked`), never
-/// "this machine has a token" — the tray used to say "connected" on the strength of a credential
-/// file while the server had no idea who this socket was.
-///
-/// U6: strings come from the ui_i18n table in `locale` — the caller samples
-/// `ui_i18n::current()` at tick time, so a locale switch reaches the tray on the
-/// next tick (the switch also clears TRAY_SHOWING via `tray_showing_reset`, which
-/// is what defeats the change-only throttle). `locale` is a parameter rather than
-/// a second read of the global inside, so the tests can pin a language without
-/// racing other tests through process state.
-fn tray_state(
-    locale: crate::ui_i18n::UiLocale,
-    connected: bool,
-    registered: bool,
-    mobiles: usize,
-    recording: bool,
-) -> (&'static str, String, String) {
-    use crate::ui_i18n::{fill, text, Msg};
-    if !connected || !registered {
-        return (
-            "disconnected",
-            text(locale, Msg::TrayTooltipDisconnected).to_string(),
-            text(locale, Msg::TrayStatusDisconnected).to_string(),
-        );
-    }
-    if recording {
-        return (
-            "recording",
-            text(locale, Msg::TrayTooltipRecording).to_string(),
-            text(locale, Msg::TrayStatusRecording).to_string(),
-        );
-    }
-    let n = mobiles.to_string();
-    (
-        "connected-idle",
-        fill(text(locale, Msg::TrayTooltipConnected), &[("n", &n)]),
-        fill(text(locale, Msg::TrayStatusConnected), &[("n", &n)]),
     )
 }
 
@@ -384,35 +275,21 @@ pub(super) fn spawn(
     stop: Arc<AtomicBool>,
     fsm: Arc<Mutex<FocusStateMachine>>,
     lock_deadline: Arc<Mutex<Option<Instant>>>,
-    bridge: Option<BridgeSink>,
+    session_bridge: Arc<SessionBridge>,
     connected: Arc<AtomicBool>,
-    tracker: FocusTracker,
-    // GA-28: this session's channel + the SHARED capsule latch. The pump is the one
-    // thread that can see this socket's health on a tick, so it is the latch's
-    // REPORTER (`Admission::observe_link`). 🔴 F8① — it is deliberately NOT the
-    // latch's watchdog any more: this thread dies with the socket, and a watchdog
-    // that only ticks while the thing it guards is alive is not a watchdog. The
-    // decision runs on `Admission::ensure_watchdog`'s own thread; see admission.rs.
-    // `None` ⇒ single-socket caller, nothing to arbitrate.
+    recording_flag: Arc<AtomicBool>,
     channel: Channel,
     admission: Option<Arc<Admission>>,
-    // RV-26: the auth surface, so the tick's register watchdog can RE-EMIT the one
-    // frame that closes the registration latch. RV-34 adds one READ to that: this
-    // handle owns "did the server recognize me" (`handshake_acked`), which is what the watchdog,
-    // the CONNECTION frame, the tray and the focus:state gate all now ask.
     pairing: Arc<Pairing>,
-    // RV-08: the presence set, so a watchdog-re-emitted pc:register seeds the roster
-    // from its ack exactly like the `open` handler's does.
     reconciler: Arc<Reconciler>,
-    // F3: "is audio still flowing", fed by this channel's audio:start + stt:interim/final/level
-    // handlers. The STATE watchdog below runs on it; see speak_liveness.rs for why an
-    // absolute deadline armed at audio:start could not do this job.
     liveness: SpeakLiveness,
-    // F-1: "did this hold end with nothing to inject" (fanout.rs feeds it).
     empty_final: EmptyFinalLatch,
-    // WP2 Card 7: consecutive heartbeat-emit failures on a still-wanted session.
-    // `None` (tests / golden) skips reconstruction; the detector still clears.
     on_dead_transport: Option<crate::socket::hb_death::DeadTransportHook>,
+    on_ui_dirty: Option<Arc<dyn Fn() + Send + Sync>>,
+    tracker: FocusTracker,
+    relay_url: String,
+    relay_answer: RelayAnswer,
+    transport_lost: TransportLost,
 ) -> JoinHandle<()> {
     let tag = channel.tag();
     // F3: the SPEAKING-lock hard cap. Read from the SAME `client::lock_timeout()` the
@@ -421,7 +298,6 @@ pub(super) fn spawn(
     // not per tick, because it parses an env var.
     let lock_cap = crate::socket::client::lock_timeout();
     std::thread::spawn(move || {
-        use crate::socket::hb_death::{self, HbDeathAction, HeartbeatDeath};
         // v0.2.4 — THE PUMP MUST NOT BE ABLE TO DIE QUIETLY.
         //
         // owner 2026-07-29 (device page screenshot): both channel cards sat at "connecting…" and
@@ -464,19 +340,18 @@ pub(super) fn spawn(
         // empty (the pre-GA-25 `last_focus = None` reset did the same job).
         let mut last_focus: Option<(String, String)> = None;
         let mut server_focus_stale = true;
-        let mut last_hb = Instant::now() - Duration::from_secs(60);
         // Last forwarded connection tuple (connected, handshake_acked, has_token,
         // mobiles, room, primary) — forward a CONNECTION bridge event only on change.
         // RV-34: `has_token` is IN the tuple, not just in the frame, so a token that
         // is cleared or minted is a change the UI hears about even when the handshake
         // judgment happens not to move.
-        let mut last_conn: Option<ConnMemo> = None;
-        // (The tray's 「only on change」 memo is the process-wide TRAY_SHOWING above —
+        let mut last_conn: Option<(ConnMemo, u64, bool)> = None;
+        // (The tray's 「only on change」 memo is the process-wide TRAY_SHOWING in pump_tray.rs —
         // it used to be a local here, which is the F3 staleness bug.)
         // RV-26: this connection's register-retry ledger (reset on a new socket).
         let mut register_wd = RegisterWatchdog::default();
-        // WP2 Card 7: consecutive heartbeat-emit failures on this connection.
-        let mut hb_death = HeartbeatDeath::default();
+        // WP2 Card 7 + DN-1: this connection's liveness (socket/link_probe.rs).
+        let mut link = LinkLife::new(channel, &relay_url, relay_answer, transport_lost);
         // F3: when this pump FIRST saw the FSM in SpeakingLocked/Injecting. Cleared the
         // moment it leaves, so it always measures the CURRENT lock and never an old one.
         let mut speaking_since: Option<Instant> = None;
@@ -528,6 +403,7 @@ pub(super) fn spawn(
                 lock_cap,
                 tag,
             );
+            recording_flag.store(recording, Ordering::SeqCst);
 
             // GA-28 capsule ownership — this pump REPORTS, it does not decide.
             //
@@ -557,89 +433,80 @@ pub(super) fn spawn(
             // frame, the tray, the register watchdog, the heartbeat + focus:state
             // gate) so they cannot disagree within a tick. The token question is
             // sampled separately, where it is asked, under its own name.
+            //
+            // DN-1: the link verdict runs BEFORE this sample so its two writes
+            // (`connected`, the handshake) reach the CONNECTION frame below in this
+            // same tick; the rebuild that tears this pump down waits until after it.
+            // Heartbeat (gated on the handshake), emit-failure detector, answered
+            // probe, network watch: socket/link_probe.rs.
+            link.tick(&hb_client, &pairing, &connected, pairing.handshake_acked());
             let acked = pairing.handshake_acked();
 
             // Forward a CONNECTION transition to the frontend (reconnect re-flush +
             // history refresh trigger, 07 §9) only when it changed.
-            if bridge.is_some() {
+            if session_bridge.is_enabled() {
                 let conn = connected.load(Ordering::SeqCst);
                 let mob = mobile_count.load(Ordering::SeqCst);
                 let (has_token, room) = creds
                     .lock()
                     .map(|c| (c.is_registered(), c.room_uuid.clone()))
                     .unwrap_or((false, None));
-                // GA-28: the ROLE is part of the state. A promotion changes no
-                // socket fact, but it changes which channel the UI should be
-                // showing — so it must trigger a forward like any other change.
-                // `map_or(true, …)`, not `is_none_or` — that method needs Rust 1.82 and
-                // the declared MSRV is 1.78 (see the same note in fanout.rs).
                 let primary = admission.as_ref().is_none_or(|a| a.is_primary(channel));
-                // 🔴 THE TUPLE HAD NO NOTION OF 「WHICH PHONE, AND DID IT JUST
-                // ARRIVE」, and that was the whole defect. `mob` is a SET SIZE:
-                // the same phone re-entering the transcription page inserts an id
-                // that is already there, so every field here stayed equal and this
-                // branch never ran. Three consumers keyed off this frame — the
-                // capsule's re-surface, DevicesPage's paired-list read (and with
-                // it the QR modal's success face), and the phone-name directory —
-                // and all three went blind together, silently.
-                // Trace: docs/archive/strategy/2026-08-26-0333-device-findings-three-defects.md.
                 let epoch = reconciler.presence_epoch();
                 let joins = reconciler.join_epoch();
-                // `joins` is deliberately NOT in the memo: every join moves
-                // `epoch` too (both bump in `Reconciler::on_join`), so a change
-                // here is already a change there — and reconcile.rs pins that
-                // subset relationship in its own tests.
-                let cur = (conn, acked, has_token, mob, room, primary, epoch);
-                if last_conn.as_ref() != Some(&cur) {
-                    bridge::forward(
-                        &bridge,
-                        bridge::channel::CONNECTION,
-                        build_connection(
-                            &creds,
-                            &ConnFacts { connected: conn, registered: acked, mobiles: mob, primary, presence_epoch: epoch, join_epoch: joins },
+                let cur = ((conn, acked, has_token, mob, room, primary, epoch), joins, recording);
+                if let Some(ref dirty) = on_ui_dirty {
+                    // When the app shell owns the single UI/tray publisher, notify it
+                    // off SessionBridge lock whenever any fact on this channel changes.
+                    if last_conn.as_ref() != Some(&cur) {
+                        last_conn = Some(cur);
+                        dirty();
+                    }
+                } else {
+                    if last_conn.as_ref().map(|c| &c.0) != Some(&cur.0) {
+                        session_bridge.forward(
+                            bridge::channel::CONNECTION,
+                            build_connection(
+                                &creds,
+                                &ConnFacts {
+                                    connected: conn,
+                                    registered: acked,
+                                    mobiles: mob,
+                                    primary,
+                                    presence_epoch: epoch,
+                                    join_epoch: joins,
+                                },
+                                "pump",
+                                channel,
+                            ),
+                        );
+                        forensic::record(
                             "pump",
-                            channel,
-                        ),
-                    );
-                    // Recorded because this frame is the ONLY thing that moves the
-                    // UI's connection state, and it is fire-and-forget: nothing
-                    // acks it, so without this line "the UI says not connected" cannot be told
-                    // apart from "nobody ever sent this frame".
-                    // RV-34: BOTH judgments are logged, each under its own name. The
-                    // 0.2.19 line "connected=false registered=true" was unreadable
-                    // precisely because one word was carrying two meanings.
-                    forensic::record(
-                        "pump",
-                        &format!(
-                            "CONNECTION → ui (channel={tag} connected={conn} registered={acked} has_token={has_token} mobiles={mob} primary={primary})"
-                        ),
-                    );
+                            &format!(
+                                "CONNECTION → ui (channel={tag} connected={conn} registered={acked} has_token={has_token} mobiles={mob} primary={primary})"
+                            ),
+                        );
+                    }
                     last_conn = Some(cur);
-                }
 
-                // Dynamic tray tooltip (07 §7, deliverable D). `recording` is the
-                // watchdog's OWN sample from this tick (above) — deliberately not a
-                // second read of the FSM, so a lock the watchdog just released cannot
-                // still be reported as recording for another 500 ms.
-                // U6: the locale is sampled per tick — after `ui_locale_set`
-                // resets TRAY_SHOWING, this very line is what repaints the tray
-                // in the new language within one 500 ms tick.
-                let (tray_id, tooltip, status) =
-                    tray_state(crate::ui_i18n::current(), conn, acked, mob, recording);
-                // One tray, one truth: the presence channel's (usually empty) room
-                // must not overwrite what the primary channel is showing — and the
-                // "only on change" memo is process-wide, because the thing it
-                // describes is one process-wide icon (see TRAY_SHOWING).
-                if tray_take_forward(primary, &tooltip) {
-                    bridge::forward(
-                        &bridge,
-                        bridge::channel::TRAY_STATE,
-                        json!({
-                            "state": tray_id,
-                            "tooltip": tooltip,
-                            "status": status,
-                        }),
-                    );
+                    let (tray_id, tooltip, status) =
+                        tray_state(crate::ui_i18n::current(), conn, acked, mob, recording);
+                    session_bridge.forward_tray(|| {
+                        tray_take_forward(primary, &tooltip).then(|| {
+                            json!({
+                                "state": tray_id,
+                                "tooltip": tooltip,
+                                "status": status,
+                            })
+                        })
+                    });
+                }
+            }
+
+            // DN-1: the UI has been told; now empty the slot and redial.
+            if link.take_rebuild() {
+                if let Some(hook) = on_dead_transport.as_deref() {
+                    hook();
                 }
             }
 
@@ -709,50 +576,6 @@ pub(super) fn spawn(
                 }
             }
 
-            // RV-34: gated on the handshake, not the token. The server's heartbeat
-            // handler refuses a frame from a socket it has no `auth` for
-            // (heartbeat.handler.ts → AUTH_TOKEN_INVALID), so a heartbeat sent before
-            // the ack lands is not liveness — it is a rejected frame every 5 s.
-            //
-            // WP2 Card 7: the Result is no longer discarded. rust_socketio 0.6
-            // swallows engine.io Close, so FlowMic `"close"` never runs and this
-            // emit is the local probe that the engine is dead. One failure is a
-            // candidate; two consecutive failures are a verdict (same writes as
-            // `"close"`, then rebuild so `"open"` re-enters the room).
-            if acked && last_hb.elapsed() >= Duration::from_secs(5) {
-                let emit_ok = hb_client
-                    .emit(events::HEARTBEAT, wire::build_heartbeat(now_millis()))
-                    .is_ok();
-                last_hb = Instant::now();
-                match hb_death.on_emit(emit_ok, pairing.is_closing()) {
-                    HbDeathAction::Idle => {}
-                    HbDeathAction::Candidate => {
-                        forensic::record(
-                            "pump",
-                            &format!(
-                                "heartbeat emit FAILED (channel={tag}) — candidate, not a verdict; \
-                                 a second consecutive failure will treat the transport as dead"
-                            ),
-                        );
-                    }
-                    HbDeathAction::Verdict => {
-                        forensic::record(
-                            "pump",
-                            &format!(
-                                "heartbeat emit FAILED twice consecutively (channel={tag}) — \
-                                 transport dead; clearing handshake the same way `close` does, \
-                                 then rebuilding so `open` re-enters the room"
-                            ),
-                        );
-                        hb_death::apply_verdict(
-                            &connected,
-                            &pairing,
-                            on_dead_transport.as_deref(),
-                        );
-                    }
-                }
-            }
-
             // ── foreground: ONE sample → ONE change judgment → TWO sinks (GA-25) ──
             // Sampled unconditionally (not only while the handshake is acked) because the
             // frontend sink must keep the capsule's "injection target" live regardless of
@@ -777,8 +600,7 @@ pub(super) fn spawn(
                 // bridge::channel::FOCUS_CHANGED). An absent foreground travels as
                 // empty strings so the capsule shows "—" rather than a stale target.
                 let (title, app) = cur_focus.clone().unwrap_or_default();
-                bridge::forward(
-                    &bridge,
+                session_bridge.forward(
                     bridge::channel::FOCUS_CHANGED,
                     json!({ "window_title": title, "process_name": app }),
                 );

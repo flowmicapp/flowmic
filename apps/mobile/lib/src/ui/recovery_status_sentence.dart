@@ -20,6 +20,10 @@ String recoveryStatusSentence(
   // D-MKT-22 — `PendingRecoveryItem.routeHold`: the automatic route will not
   // run this recording, so the waiting / stopped sentence says why instead.
   RecordingRouteHold routeHold = RecordingRouteHold.none,
+  // PH-3 (b) — `PendingRecoveryItem.wordsElsewhere`.
+  bool wordsElsewhere = false,
+  // PH-5 — `PendingRecoveryItem.engineNoAnswer`.
+  bool engineNoAnswer = false,
 }) {
   if (otherAccount) return s.pendingRecoveryOtherAccount;
   switch (routeHold) {
@@ -27,6 +31,8 @@ String recoveryStatusSentence(
       return s.pendingRecoveryRouteChanged;
     case RecordingRouteHold.engineSetup:
       return s.pendingRecoveryEngineSetup;
+    case RecordingRouteHold.engineChanged:
+      return s.pendingRecoveryEngineChanged;
     case RecordingRouteHold.none:
       break;
   }
@@ -39,13 +45,17 @@ String recoveryStatusSentence(
     }
   }
   return switch (state) {
-    PendingRecoveryState.waitingAuto => s.pendingRecoveryStateWaiting,
+    PendingRecoveryState.waitingAuto => engineNoAnswer
+        ? s.pendingRecoveryEngineNoAnswer
+        : s.pendingRecoveryStateWaiting,
     PendingRecoveryState.needsManual => s.pendingRecoveryStateNeedsManual,
     PendingRecoveryState.shortfall => s.pendingRecoveryStateShortfall,
     PendingRecoveryState.settledUnverified => s.pendingRecoveryStateUnverified,
     PendingRecoveryState.settledServerKeepsAudio =>
       s.pendingRecoveryStateServerKeepsAudio,
-    PendingRecoveryState.emptyResult => s.pendingRecoveryStateEmptyResult,
+    PendingRecoveryState.emptyResult => wordsElsewhere
+        ? s.pendingRecoveryStateEmptyPart
+        : s.pendingRecoveryStateEmptyResult,
     PendingRecoveryState.emptyConfirmed => s.pendingRecoveryStateEmptyConfirmed,
     PendingRecoveryState.serverUnsupported =>
       s.pendingRecoveryStateServerUnsupported,

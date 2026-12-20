@@ -95,7 +95,8 @@ export class CustomOpenAiCompatibleEngine extends EventEmitter implements SttEng
     try {
       res = await this.fetchImpl(url, { method: 'POST', body: form, headers });
     } catch (err) {
-      this.emit('error', new SttEngineError('STT_ENGINE_TIMEOUT', (err as Error)?.message ?? 'custom-openai-compatible fetch failed', true));
+      // An SttEngineError is already coded by the fetch seam (engine-factory.ts sttDialFetch).
+      this.emit('error', err instanceof SttEngineError ? err : new SttEngineError('STT_ENGINE_TIMEOUT', (err as Error)?.message ?? 'custom-openai-compatible fetch failed', true));
       return;
     }
 

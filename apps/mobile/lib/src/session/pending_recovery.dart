@@ -171,6 +171,8 @@ class PendingRecoveryItem {
     this.pressUsesMinutes = false,
     this.retranscribeBlockedByServer = false,
     this.routeHold = RecordingRouteHold.none,
+    this.wordsElsewhere = false,
+    this.engineNoAnswer = false,
   });
 
   /// The journal `recordingId`, or the legacy store's session key.
@@ -289,6 +291,18 @@ class PendingRecoveryItem {
   /// and the leg runs it (`RecoveryJournalLeg.runOne` does not ask this).
   final RecordingRouteHold routeHold;
 
+  /// PH-3 (b) — on [PendingRecoveryState.emptyResult]: the recording already
+  /// has words the user can see, so 「nothing was recognised」 is true of the
+  /// empty stretch only, not of the recording. Set by `PendingRecoveryStore`
+  /// (`recordingHasWords`); false elsewhere.
+  final bool wordsElsewhere;
+
+  /// PH-5 — on [PendingRecoveryState.waitingAuto]: the last automatic attempt
+  /// opened a session and the relay named no engine and refused nothing in
+  /// time (`kEngineNoAnswerCode`, session/recording_route.dart). The next
+  /// attempt still comes, after its backoff. False elsewhere.
+  final bool engineNoAnswer;
+
   /// True when the automatic route will not run this recording although its
   /// state alone would say it is waiting for it. One read for every face that
   /// turns 「waitingAuto」 into 「the app is on it」 (`chat_article_completion`).
@@ -370,12 +384,12 @@ class PendingRecoveryItem {
   bool get awaitingTranscription => switch (state) {
         PendingRecoveryState.waitingAuto ||
         PendingRecoveryState.needsManual ||
-        PendingRecoveryState.shortfall ||
-        PendingRecoveryState.emptyResult =>
+        PendingRecoveryState.shortfall =>
           true,
-        // Nothing is scheduled and nothing can be pressed. Tier C is here too:
-        // not one `audio:start` may be sent to this server, so calling it
-        // 「waiting」 would promise something only a different server could do.
+        // Nothing is scheduled (including `emptyResult`, RECL 2026-12-18) or
+        // nothing can be pressed. Calling any of these 「waiting」 would
+        // promise work that is not queued.
+        PendingRecoveryState.emptyResult ||
         PendingRecoveryState.cancelled ||
         PendingRecoveryState.settledUnverified ||
         PendingRecoveryState.settledServerKeepsAudio ||
@@ -492,6 +506,17 @@ abstract class PendingRecoverySource {
   /// the server-tier half of it (A7-3 C) is a per-recording sentence there —
   /// not a page-wide condition.
   PendingRetryBlocker? get retryBlocker;
+
+  /// Card KL-4 — when the last [list] would next answer differently with
+  /// nothing written: the earliest wall-clock millisecond
+  /// (`DateTime.now().millisecondsSinceEpoch`) at which a recording it held
+  /// back for a live settle stops being held back. Null when it held none.
+  ///
+  /// A held-back recording leaves the list by clock alone (its stamp expires,
+  /// `RecordingScan.liveSettlePending`), and no write or progress publish
+  /// marks that moment, so a reader that re-reads only on those
+  /// (`PendingRecoveryEntry`) has to be told when to look again.
+  int? get nextListChangeAtMs;
 }
 
 /// Card WB-6 — the two page-wide reasons a retry cannot start right now.

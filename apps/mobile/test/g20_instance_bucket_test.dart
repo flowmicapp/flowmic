@@ -244,6 +244,7 @@ void main() {
         blobs: newTestOutboxBlobs(),
         host: host,
         retryLinkUp: () => false,
+        pcAway: (known: () => false, writeRows: (_) {}),
         capacity: 1,
         inflightTimeout: const Duration(seconds: 45),
       );

@@ -194,7 +194,66 @@ mixin ImageStrings on AppStringsLeaves {
           return _lfImageSendError__15(why);
         }
         return _lfImageSendError__16(why, secs);
+      case ImageSendFailure.tooManyPicked:
+        return _lfImageSendError__17(kImageMultiPickMax);
     }
+  }
+
+  /// Stage label prefix for a multi-picture batch in [ImageTransferBar].
+  String imageBatchProgressLabel(int index, int total, String stage) =>
+      _lfImageBatchProgressLabel(index, total, stage);
+
+  String get imageBatchFocusLostTitle => _lfImageBatchFocusLostTitle;
+
+  String imageBatchFocusLostBody(int remainingCount, int total) =>
+      remainingCount == 1
+          ? _lfImageBatchFocusLostBodyOne(total)
+          : _lfImageBatchFocusLostBody(remainingCount, total);
+
+  String get imageBatchFocusLostContinue => _lfImageBatchFocusLostContinue;
+
+  String get imageBatchFocusLostLeave => _lfImageBatchFocusLostLeave;
+
+  String imageBatchSummaryMessage(ImageBatchSummary summary) {
+    if (summary.total == 1 && summary.succeeded == 0 && summary.unstarted == 1) {
+      switch (summary.abortReason) {
+        case ImageBatchAbortReason.targetChanged:
+          return _lfImageBatchSummarySingleTargetChanged;
+        case ImageBatchAbortReason.accountChanged:
+          return _lfImageBatchSummarySingleAccountChanged;
+        case ImageBatchAbortReason.screenClosed:
+          return _lfImageBatchSummarySingleScreenClosed;
+        case ImageBatchAbortReason.focusLostLeft:
+        case ImageBatchAbortReason.none:
+          break;
+      }
+    }
+    final String lead = summary.localOnly
+        ? _lfImageBatchSummarySaved(summary.succeeded, summary.total)
+        : _lfImageBatchSummarySent(summary.succeeded, summary.total);
+    final List<String> parts = <String>[lead];
+    if (summary.failed > 0) {
+      parts.add(_lfImageBatchSummaryFailed(summary.failed));
+    }
+    if (summary.inFlight > 0) {
+      parts.add(_lfImageBatchSummaryInFlight(summary.inFlight));
+    }
+    if (summary.unstarted > 0) {
+      switch (summary.abortReason) {
+        case ImageBatchAbortReason.focusLostLeft:
+          parts.add(_lfImageBatchSummaryFocusLostLeft(summary.unstarted));
+        case ImageBatchAbortReason.targetChanged:
+          parts.add(_lfImageBatchSummaryTargetChanged(summary.unstarted));
+        case ImageBatchAbortReason.accountChanged:
+          parts.add(_lfImageBatchSummaryAccountChanged(summary.unstarted));
+        case ImageBatchAbortReason.screenClosed:
+          parts.add(_lfImageBatchSummaryScreenClosed(summary.unstarted));
+        case ImageBatchAbortReason.none:
+          break;
+      }
+    }
+    final String sep = lead.endsWith('。') ? '' : ' ';
+    return parts.join(sep);
   }
 
   /// The reason clause of a [ImageSendFailure.serverRefused] banner. The two

@@ -373,6 +373,7 @@ pub(crate) fn map_routed_paste_on(
     match result {
         Err(InjectError::SubmissionUncertain(detail)) => submission_uncertain(detail),
         Err(InjectError::TargetChanged(detail)) => target_changed(detail),
+        Err(InjectError::NotTaken(detail)) => not_taken(detail, reason),
         Ok(outcome) if text_never_left_us(&outcome, receipt_observed) => never_fetched(
             &outcome,
             &format!("sendinput=not-attempted({})", reason.forensic_phrase()),
@@ -499,6 +500,26 @@ fn submission_uncertain(detail: String) -> InjectOutcome {
         mode: InjectMode::Clipboard,
         error_code: Some(error_codes::INJECT_SUBMISSION_UNCERTAIN),
         error_message: Some(detail),
+        focus_evidence: None,
+    }
+}
+
+/// DW-1: the Linux paste's own negative evidence ([`InjectError::NotTaken`]),
+/// answered as [`never_fetched`] answers it on Windows: `failed`, not typed.
+fn not_taken(detail: String, reason: crate::inject::text_route::PasteReason) -> InjectOutcome {
+    crate::forensic::record(
+        "inject",
+        &format!(
+            "text paste NOT TAKEN — {detail} ({}) → reporting failed (INJECT_CLIPBOARD_FAIL); \
+             not typed again, the paste keys already reached the target",
+            reason.forensic_phrase()
+        ),
+    );
+    InjectOutcome {
+        ok: false,
+        mode: InjectMode::Clipboard,
+        error_code: Some(error_codes::INJECT_CLIPBOARD_FAIL),
+        error_message: Some(format!("paste keys were sent but nobody took the text: {detail}")),
         focus_evidence: None,
     }
 }

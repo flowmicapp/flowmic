@@ -71,6 +71,13 @@ pub enum InjectError {
     /// (Chose / INJECT_SUBMISSION_UNCERTAIN; first responsible person, owner may overturn).
     #[error("input submission uncertain: {0}")]
     SubmissionUncertain(String),
+    /// The paste keys went out, and the evidence says none of the text can be
+    /// in the target: nobody but ourselves or a clipboard manager asked for it,
+    /// and the selection was still ours when the hold ended (Linux, DW-1, the
+    /// same answer as Windows D-MKT-8). `failed` (INJECT_CLIPBOARD_FAIL), never
+    /// typed again: the keys already reached the target.
+    #[error("paste not taken: {0}")]
+    NotTaken(String),
 }
 
 /// Sender callback: take a slice of UTF-16 code units, push them to the OS,

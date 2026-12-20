@@ -18,6 +18,10 @@ use std::time::Duration;
 use flowmic_desktop_lib::socket::{self, SocketConfig};
 
 fn main() {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if let Some(code) = flowmic_desktop_lib::inject::field_check::console_probe_child_mode(&args) {
+        std::process::exit(code);
+    }
     let url = std::env::var("FLOWMIC_SERVER_URL")
         .unwrap_or_else(|_| "http://127.0.0.1:41879".to_string());
     let device_name =
@@ -67,6 +71,7 @@ fn main() {
         channel: socket::Channel::Lan,
         admission: None,
         on_dead_transport: None,
+        on_ui_dirty: None,
     }) {
         Ok(s) => s,
         Err(e) => {

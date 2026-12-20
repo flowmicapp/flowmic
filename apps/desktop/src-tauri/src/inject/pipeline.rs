@@ -253,7 +253,15 @@ pub fn inject_text(
     app_id: Option<&str>,
     focus_switcher: FocusSwitcher,
 ) -> InjectOutcome {
-    inject_text_checking(text, locked_hwnd, app_id, focus_switcher, synthetic_input_preflight)
+    inject_text_checking(text, locked_hwnd, app_id, focus_switcher, synthetic_input_preflight).0
+}
+
+/// Where a text-pipeline refusal came from when `inject_ops` decides whether a
+/// `Cached` refusal must be remembered briefly (`dedup_elevated.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RefusalOrigin {
+    FieldCheck,
+    Other,
 }
 
 /// Wire text has already read the platform verdict before deciding its payload.
@@ -265,7 +273,7 @@ pub(crate) fn inject_text_with_preflight(
     app_id: Option<&str>,
     focus_switcher: FocusSwitcher,
     preflight: Option<InjectOutcome>,
-) -> InjectOutcome {
+) -> (InjectOutcome, RefusalOrigin) {
     inject_text_checking(text, locked_hwnd, app_id, focus_switcher, || preflight)
 }
 
@@ -275,7 +283,7 @@ fn inject_text_checking(
     app_id: Option<&str>,
     focus_switcher: FocusSwitcher,
     preflight: impl FnOnce() -> Option<InjectOutcome>,
-) -> InjectOutcome {
+) -> (InjectOutcome, RefusalOrigin) {
     #[cfg(test)]
     if super::delivery_test_sink::active() {
         return inject_text_with_checks(
@@ -311,7 +319,7 @@ pub fn inject_text_with_probe(
     probe: TargetProbe,
     self_probe: SelfFocusProbe,
 ) -> InjectOutcome {
-    inject_text_with_checks(text, locked_hwnd, app_id, focus_switcher, probe, self_probe, synthetic_input_preflight)
+    inject_text_with_checks(text, locked_hwnd, app_id, focus_switcher, probe, self_probe, synthetic_input_preflight).0
 }
 
 fn inject_text_with_checks(
@@ -322,9 +330,9 @@ fn inject_text_with_checks(
     probe: TargetProbe,
     self_probe: SelfFocusProbe,
     preflight: impl FnOnce() -> Option<InjectOutcome>,
-) -> InjectOutcome {
+) -> (InjectOutcome, RefusalOrigin) {
     if text.is_empty() {
-        return InjectOutcome::ok(InjectMode::SendInput);
+        return (InjectOutcome::ok(InjectMode::SendInput), RefusalOrigin::Other);
     }
     // Everything past here touches the clipboard, the keyboard, or the focused
     // window. One at a time (see `inject_gate`).
@@ -333,17 +341,20 @@ fn inject_text_with_checks(
     // ── Guard: hard length cap — reject, never silently truncate ──────
     let char_len = text.chars().count();
     if char_len > INJECT_TEXT_MAX_CHARS {
-        return InjectOutcome {
-            ok: false,
-            // Non-`cached` mode → the server maps this ok=false to status=failed.
-            mode: InjectMode::SendInput,
-            error_code: Some(error_codes::INJECT_TARGET_INVALID),
-            error_message: Some(format!(
-                "inject text {char_len} chars exceeds cap {INJECT_TEXT_MAX_CHARS}; rejected"
-            )),
-            // Refused on the FRAME, before any window was looked at.
-            focus_evidence: None,
-        };
+        return (
+            InjectOutcome {
+                ok: false,
+                // Non-`cached` mode → the server maps this ok=false to status=failed.
+                mode: InjectMode::SendInput,
+                error_code: Some(error_codes::INJECT_TARGET_INVALID),
+                error_message: Some(format!(
+                    "inject text {char_len} chars exceeds cap {INJECT_TEXT_MAX_CHARS}; rejected"
+                )),
+                // Refused on the FRAME, before any window was looked at.
+                focus_evidence: None,
+            },
+            RefusalOrigin::Other,
+        );
     }
 
     // ── Stage 0a (MAC-05): will the OS deliver a synthetic keystroke at all? ──
@@ -360,13 +371,13 @@ fn inject_text_with_checks(
     // would be the false-reporting direction of no-silent-failures with a completely clean conscience.
     // Refusing here means nothing has been typed, written or activated yet.
     if let Some(refused) = preflight() {
-        return refused;
+        return (refused, RefusalOrigin::Other);
     }
 
     // ── Stage 0: is the window in front of the user OURS? (owner 2026-08-02) ──
     let self_target = match self_window_stage0(locked_hwnd, self_probe) {
         // Our window, no editable focus — the answer, already truthful and named.
-        Some(Err(cached)) => return cached,
+        Some(Err(cached)) => return (cached, RefusalOrigin::Other),
         // Our window, an editable focus. Type into it.
         Some(Ok(hwnd)) => Some(hwnd),
         // Not our window: this card changes nothing about the frame.
@@ -383,7 +394,7 @@ fn inject_text_with_checks(
     // `the_hook_refuses_a_higher_target_by_name_as_cached`.
     if let (None, Some(hwnd)) = (self_target, locked_hwnd.filter(|h| *h != 0)) {
         if let Some(refused) = uipi_preflight(hwnd) {
-            return refused;
+            return (refused, RefusalOrigin::Other);
         }
     }
 
@@ -400,7 +411,7 @@ fn inject_text_with_checks(
     } else {
         match stage1_focus(locked_hwnd, focus_switcher) {
             Ok(hwnd) => hwnd,
-            Err(cached) => return cached,
+            Err(cached) => return (cached, RefusalOrigin::Other),
         }
     };
 
@@ -427,24 +438,27 @@ fn inject_text_with_checks(
     // refused everything.
     let state = if self_window { None } else { Some(probe()) };
     if let Some(code) = state.and_then(refusal_for) {
-        return InjectOutcome {
-            ok: false,
-            // Non-`cached` → the relay maps ok=false to status=failed, which is the
-            // truth: we know it was **not injected** (card L7 — it WAS delivered,
-            // that is how we come to be judging it). The utterance is NOT lost — it
-            // is in the timeline and the phone names the reason, so the user knows
-            // to click into a field.
-            mode: InjectMode::SendInput,
-            error_code: Some(code),
-            error_message: Some(
-                "keyboard focus is not in an input state (nothing focused, or a menu / \
-                 move-resize is active) — synthetic characters there fire the app's \
-                 single-key accelerators, so nothing was typed"
-                    .to_string(),
-            ),
-            // The very reading this refusal was made from — reported, not re-derived.
-            focus_evidence: state,
-        };
+        return (
+            InjectOutcome {
+                ok: false,
+                // Non-`cached` → the relay maps ok=false to status=failed, which is the
+                // truth: we know it was **not injected** (card L7 — it WAS delivered,
+                // that is how we come to be judging it). The utterance is NOT lost — it
+                // is in the timeline and the phone names the reason, so the user knows
+                // to click into a field.
+                mode: InjectMode::SendInput,
+                error_code: Some(code),
+                error_message: Some(
+                    "keyboard focus is not in an input state (nothing focused, or a menu / \
+                     move-resize is active) — synthetic characters there fire the app's \
+                     single-key accelerators, so nothing was typed"
+                        .to_string(),
+                ),
+                // The very reading this refusal was made from — reported, not re-derived.
+                focus_evidence: state,
+            },
+            RefusalOrigin::Other,
+        );
     }
 
     // ── IJ-01: what this attempt is entitled to SAY about the focus ───
@@ -529,6 +543,8 @@ fn inject_text_with_checks(
     //    stronger instrument there changes no behaviour and only buys a second COM
     //    round-trip. ⇒ A DECISION, not an oversight — but one that has to be stated,
     //    because a user comparing two adjacent rows can see it.
+    // The MSAA reading is kept for Stage 1c's password check (DW-2).
+    let mut msaa_reading = None;
     let evidence = if self_window {
         Some(crate::inject::target_probe::FocusInputState::Input)
     } else {
@@ -536,16 +552,38 @@ fn inject_text_with_checks(
         // every other input, so paying for a COM round-trip would buy nothing. This
         // keeps the cost off the refusal path and off our own window entirely.
         if state == Some(crate::inject::target_probe::FocusInputState::Unknown) {
-            crate::inject::msaa_focus::upgrade(state, crate::inject::msaa_focus::msaa_verdict())
+            let (verdict, reading) = crate::inject::msaa_focus::msaa_verdict_and_reading();
+            msaa_reading = reading;
+            crate::inject::msaa_focus::upgrade(state, verdict)
         } else {
             state
         }
     };
+
+    // ── Stage 1c (DW-2): what kind of field holds the focus ───────────
+    // A password box or a console in Mark mode refuses here, before the
+    // clipboard or the keyboard is touched; an xterm.js terminal panel is a
+    // console for the line-break rule. Not asked for our own window (Stage 0
+    // knew it exactly). Every reading that did not answer changes nothing
+    // (`inject/field_check.rs`, pinned by `field_check_tests.rs`).
+    let sight = if self_window {
+        crate::inject::text_route::ConsoleSight::NotSeen
+    } else {
+        let field = crate::inject::field_check::field_facts(msaa_reading.as_ref());
+        if let Some(refused) = field.refusal(evidence) {
+            return (refused, RefusalOrigin::FieldCheck);
+        }
+        field.console_sight()
+    };
     #[cfg(test)]
     if let Some(outcome) = super::delivery_test_sink::capture(text) {
-        return outcome.with_evidence(evidence);
+        return (outcome.with_evidence(evidence), RefusalOrigin::Other);
     }
-    crate::inject::text_dispatch::type_or_paste(text, app_id, expected_target).with_evidence(evidence)
+    (
+        crate::inject::text_dispatch::type_or_paste(text, app_id, expected_target, sight)
+            .with_evidence(evidence),
+        RefusalOrigin::Other,
+    )
 }
 
 

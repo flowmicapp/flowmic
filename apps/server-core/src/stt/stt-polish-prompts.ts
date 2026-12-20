@@ -198,7 +198,12 @@ const POLISH_SCENARIO_USAGE_NOTE =
   'rules or licenses any edit they forbid.';
 
 export function polishSystemPromptWithScenario(strength: PolishStrength, scenarioBlock: string, lineBreaks = false): string {
-  const task = polishSystemPrompt(strength, lineBreaks);
+  return withScenarioBlock(polishSystemPrompt(strength, lineBreaks), scenarioBlock);
+}
+
+/** Card LLM-FALLBACK: the scenario wrapping above, for any task template, so a
+ *  per-model template (stt-polish-prompt-variants.ts) is wrapped the same way. */
+export function withScenarioBlock(task: string, scenarioBlock: string): string {
   if (scenarioBlock.length === 0) return task;
   return `${scenarioBlock}\n\n${task}\n${POLISH_SCENARIO_USAGE_NOTE}`;
 }

@@ -50,15 +50,46 @@ class DeletedRecordings {
   static const int _cap = 512;
 
   final Set<String> _ids = <String>{};
+  final Map<String, Object> _claims = <String, Object>{};
+
+  /// Atomically claim [recordingId] in memory before the first `await`.
+  /// Returns a claim token if newly claimed, or `null` when already marked.
+  Object? tryClaim(String recordingId) {
+    if (_ids.contains(recordingId)) return null;
+    final Object token = Object();
+    _ids.add(recordingId);
+    _claims[recordingId] = token;
+    _trimCap();
+    return token;
+  }
+
+  /// True iff [token] is non-null and still the active claim on [recordingId].
+  bool ownsClaim(String recordingId, Object? token) =>
+      token != null && identical(_claims[recordingId], token);
+
+  /// Releases [recordingId] ONLY when [token] is still its active claim so
+  /// a sweep rollback cannot undo a concurrent user Delete [mark].
+  void releaseClaim(String recordingId, Object? token) {
+    if (!ownsClaim(recordingId, token)) return;
+    _claims.remove(recordingId);
+    _ids.remove(recordingId);
+  }
+
+  void _trimCap() {
+    while (_ids.length > _cap) {
+      final String oldest = _ids.first;
+      _ids.remove(oldest);
+      _claims.remove(oldest);
+    }
+  }
 
   /// 🔴 SYNCHRONOUS ON PURPOSE. The caller marks BEFORE its first `await`, so
   /// there is no instant at which the delete has started and this still
   /// answers false.
   void mark(String recordingId) {
+    _claims[recordingId] = Object();
     _ids.add(recordingId);
-    while (_ids.length > _cap) {
-      _ids.remove(_ids.first);
-    }
+    _trimCap();
   }
 
   bool contains(String recordingId) => _ids.contains(recordingId);
@@ -69,5 +100,8 @@ class DeletedRecordings {
   /// previously deleted. Nothing in production does today; kept so the answer
   /// to 「can this ever wrongly suppress a future recording?」 is a verb rather
   /// than an argument.
-  void unmark(String recordingId) => _ids.remove(recordingId);
+  void unmark(String recordingId) {
+    _ids.remove(recordingId);
+    _claims.remove(recordingId);
+  }
 }

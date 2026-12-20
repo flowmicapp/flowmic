@@ -88,6 +88,7 @@ extension PttSessionCapturePump on PttSession {
     _stopHeartbeat();
     segments.clear();
     _safeEmit(FlowMicEvents.audioStop, const <String, Object?>{});
+    articles.attempts.releaseDiscardFence();
     articles.attempts.liveSettled(); // follow-up: a dead capture owes no final
     fsm.onCaptureDead();
   }
@@ -533,6 +534,7 @@ extension PttSessionCapturePump on PttSession {
         tsMs: chunk.tsMs,
         payload: chunk.payload,
       );
+      articles.attempts.noteLiveAudioSent();
     } on Object {
       // Wire dropped: the ring buffer replays it on the next reconnect edge.
       //

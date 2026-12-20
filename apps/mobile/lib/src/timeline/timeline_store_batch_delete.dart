@@ -125,6 +125,7 @@ void _deleteOne(TimelineStore store, String id) {
 /// said so. The members survive as ordinary light records, which is what
 /// they were before articles existed.
 void _healArticles(TimelineStore store, List<TimelineEntry> removed) {
+  if (store.isDisposed) return;
   final Set<String> touched = <String>{
     for (final TimelineEntry e in removed)
       if (e.articleId != null && !e.isArticle) e.articleId!,

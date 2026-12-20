@@ -62,7 +62,7 @@ const YEAR_SEC = 365 * 24 * 60 * 60;
 const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 40));
 
 function arm(socket: FakeSocket, expEpochSec: number): void {
-  armAuthExpiry(socket as unknown as Socket, expEpochSec);
+  armAuthExpiry(socket as unknown as Socket, expEpochSec, null);
 }
 
 describe('armAuthExpiry — a far-future exp must not be armed at all', () => {

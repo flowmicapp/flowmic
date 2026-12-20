@@ -60,6 +60,7 @@
 use std::sync::{Arc, Mutex};
 
 use rust_socketio::client::Client;
+use rust_socketio::Payload;
 
 use crate::forensic;
 use crate::socket::channel::Channel;
@@ -107,7 +108,9 @@ pub(super) fn remember_if_it_can_come_back(pairing: &Arc<Pairing>, client: &Clie
 /// caller's thread because this is called on the main thread at sign-out, and a
 /// stalled socket must not stall the window.
 pub fn withdraw_cloud_sessions() {
-    process_generations().supersede(Channel::Cloud);
+    let gens = process_generations();
+    gens.supersede(Channel::Cloud);
+    gens.withdraw(Channel::Cloud);
     let lingering = std::mem::take(&mut *LINGERING_CLOUD.lock().unwrap_or_else(|p| p.into_inner()));
     if lingering.is_empty() {
         return;
@@ -126,6 +129,7 @@ pub fn withdraw_cloud_sessions() {
 /// callback that runs on the polling thread (`error`, `open`), see the file header.
 pub(super) fn end_polling_thread_if_over(pairing: &Pairing, at: &str) {
     if pairing.reconnect_is_over() {
+        pairing.mark_polling_ended();
         forensic::record(
             "socket",
             &format!("closed session stopped dialing (channel={}, at {at})", pairing.channel.tag()),
@@ -134,4 +138,60 @@ pub(super) fn end_polling_thread_if_over(pairing: &Pairing, at: &str) {
     }
 }
 
+/// DN-3 ② — asked by the `open` handler before it registers: is this dial still
+/// wanted? Built by the dial funnel (`shell::channel_session`).
+pub type Admit = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// DN-3 ② — the `open` handler of a dial that is no longer wanted (it came back after
+/// its time limit, a newer dial, a sign-out or the offline switch; see
+/// `socket::dial_slot`) ends here, before it can register. `None` = no such check
+/// (headless callers of `socket::connect`). Polling thread only, as above.
+pub(super) fn end_polling_thread_unless_admitted(pairing: &Pairing, admit: Option<&Admit>) {
+    if admit.is_some_and(|wanted| !wanted()) {
+        pairing.begin_closing();
+        pairing.mark_polling_ended();
+        forensic::record(
+            "socket",
+            &format!("dial no longer wanted (channel={}): not registering, polling thread ended", pairing.channel.tag()),
+        );
+        std::panic::resume_unwind(Box::new("dial no longer wanted: polling thread ended"));
+    }
+}
+
+/// DN-2 — what `rust_socketio` 0.6 hands the `error` callback for the one error that
+/// would send its polling thread to `reconnect()`: `Error::IncompleteResponseFromEngineIo`
+/// (registry copy, `src/client/client.rs` `poll_callback`), displayed as this string
+/// (`src/error.rs`, `#[error("EngineIO Error")]`).
+const TRANSPORT_LOST: &str = "EngineIO Error";
+
+pub(super) fn is_transport_loss(payload: &Payload) -> bool {
+    matches!(payload, Payload::Text(v) if v.len() == 1 && v[0].as_str() == Some(TRANSPORT_LOST))
+}
+
+/// DN-2 — the transport under this session is gone. The library would redial it on
+/// its own back-off (which stops sleeping after 15 minutes); instead the polling
+/// thread ends here and the pump's `link_probe::transport_dropped` hands the PC to
+/// `socket::redial`, the one owner of reconnecting. Polling thread only, as above.
+pub(super) fn end_polling_thread_on_transport_loss(pairing: &Pairing) {
+    pairing.mark_polling_ended();
+    let next = if pairing.is_closing() { "the session was closing" } else { "the redial loop dials" };
+    forensic::record(
+        "socket",
+        &format!("transport lost (channel={}): polling thread ended, {next}", pairing.channel.tag()),
+    );
+    std::panic::resume_unwind(Box::new("transport lost: polling thread ended"));
+}
+
 // The behaviour is pinned against the real library in tests/session_stop.rs.
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_error_the_library_would_redial_on_is_a_transport_loss() {
+        assert!(is_transport_loss(&Payload::from("EngineIO Error".to_string())));
+        assert!(!is_transport_loss(&Payload::from("Received an ConnectError frame: x".to_string())));
+        assert!(!is_transport_loss(&Payload::from("Got an invalid packet which did not follow the protocol format".to_string())));
+    }
+}

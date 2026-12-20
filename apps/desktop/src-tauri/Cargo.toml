@@ -1,6 +1,6 @@
 [package]
 name = "flowmic-desktop"
-version = "0.3.122"
+version = "0.5.6"
 description = "FlowMic desktop — Tauri 2 shell + Rust injection layer (SendInput / focus tracking / clipboard fallback / window enum) and the socket.io client to server-core."
 edition = "2021"
 # 🔴 RAISED 1.78 → 1.89 (W3, 2026-08-07). This is a CORRECTION, not a new
@@ -89,6 +89,13 @@ path = "examples/instance_probe.rs"
 [[example]]
 name = "line_break_probe"
 path = "examples/line_break_probe.rs"
+
+# DW-2: what Stage 1c (`inject/field_check.rs`) reads about the focused field
+# in the real foreground window and how long it takes; its `inject` / `raw*`
+# modes type into a window the operator names (measurement rig only).
+[[example]]
+name = "field_probe"
+path = "examples/field_probe.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -275,6 +282,8 @@ windows = { version = "0.58", features = [
   "Win32_System_Memory",
   "Win32_System_Ole",
   "Win32_System_Threading",
+  # DW-2: the console-selection helper (AttachConsole / GetConsoleSelectionInfo).
+  "Win32_System_Console",
   # owner 2026-07-29「退出PC端时强制杀掉 sidecar」("force-kill the sidecar when quitting
   # the PC side"): Job Object with
   # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE — the OS terminates the spawned child
@@ -301,6 +310,11 @@ windows = { version = "0.58", features = [
   # plugin would have cost a crate tree, a lib.rs registration, a capabilities
   # permission and an npm package.
   "Win32_UI_Controls_Dialogs",
+  # DN-1 socket/net_watch.rs: interface addresses (GetAdaptersAddresses). Features
+  # of the crate above, not a new dependency.
+  "Win32_NetworkManagement_IpHelper",
+  "Win32_NetworkManagement_Ndis",
+  "Win32_Networking_WinSock",
 ] }
 
 # ── macOS: MAC-04 focus tracking / MAC-05 text injection / MAC-06 image ──────
@@ -330,6 +344,8 @@ windows = { version = "0.58", features = [
 # (AXIsProcessTrusted) and Carbon (IsSecureEventInputEnabled). Two `extern "C"`
 # declarations beat a dependency for two nullary functions.
 [target.'cfg(target_os = "macos")'.dependencies]
+# DN-1 socket/net_watch.rs: getifaddrs. Already in Cargo.lock (the Linux entry below).
+libc = "0.2"
 objc2 = "0.6"
 # 🔴 `default-features = false` ON ALL THREE FRAMEWORK CRATES, AND IT IS LOad-BEARING.
 # Their `default` feature is the WHOLE framework — every class objc2-app-kit binds,

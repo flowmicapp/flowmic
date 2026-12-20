@@ -45,6 +45,12 @@ abstract class NetworkWatch {
   /// socket's own drop detection will not already produce.
   Stream<void> get returned;
 
+  /// NR-271 — fires once per transition from 「有接口」 to 「一个接口都没有」
+  /// ("not one interface"). Unlike [returned] this one IS a fact about
+  /// reachability: with no interface at all, no address can be reached. Its
+  /// consumer is the instance list (`ConnectionsReachHost.followNetwork`).
+  Stream<void> get lost;
+
   Future<void> dispose();
 }
 
@@ -70,6 +76,7 @@ class ConnectivityNetworkWatch implements NetworkWatch {
 
   final Stream<List<ConnectivityResult>>? _source;
   final StreamController<void> _ctl = StreamController<void>.broadcast();
+  final StreamController<void> _lostCtl = StreamController<void>.broadcast();
   StreamSubscription<List<ConnectivityResult>>? _sub;
 
   /// 🔴 Seeded pessimistically on purpose. If the first platform event says
@@ -102,7 +109,14 @@ class ConnectivityNetworkWatch implements NetworkWatch {
     final bool has = results.any((ConnectivityResult r) => r != ConnectivityResult.none);
     final bool wasDown = !_had;
     _had = has;
-    if (!has || !wasDown) return;
+    if (!has) {
+      // NR-271 — only the edge into `none`; a repeated `none` is not news.
+      if (wasDown) return;
+      diag('net.watch.lost', const <String, Object?>{});
+      if (!_lostCtl.isClosed) _lostCtl.add(null);
+      return;
+    }
+    if (!wasDown) return;
     diag('net.watch.returned', const <String, Object?>{});
     if (!_ctl.isClosed) _ctl.add(null);
   }
@@ -111,9 +125,13 @@ class ConnectivityNetworkWatch implements NetworkWatch {
   Stream<void> get returned => _ctl.stream;
 
   @override
+  Stream<void> get lost => _lostCtl.stream;
+
+  @override
   Future<void> dispose() async {
     await _sub?.cancel();
     _sub = null;
     await _ctl.close();
+    await _lostCtl.close();
   }
 }

@@ -19,6 +19,30 @@
 
 part of 'ptt_session.dart';
 
+/// Returns [kAudioStartPolishWhenNeeded] (`'needed'`) for `audio:start.polish_when`
+/// when ALL hold, else `null` (so the key is omitted from the wire frame):
+/// - [mode] is [FlowMode.realtime] (translate and organize never send it);
+/// - [isLivePress] is true (live button press, never a backfill/recovery leg);
+/// - [isContinuous] is false (not a long recording where `continuous.isActive` is true).
+///
+/// Applies uniformly across both send policies (direct and manual), both
+/// buttons (in-app and floating), and both channels (LAN and cloud).
+///
+/// Why: speed — the server skips the language-model wait (median 0.7-0.9 s in
+/// production) for clean lines and returns `polish: 'skipped'`,
+/// `polish_reason: 'not_needed'`. Old servers strip the unknown field at
+/// `AudioStartSchema` and behave as today.
+String? polishWhenForAudioStart({
+  required FlowMode mode,
+  required bool isLivePress,
+  required bool isContinuous,
+}) {
+  if (mode != FlowMode.realtime || !isLivePress || isContinuous) {
+    return null;
+  }
+  return kAudioStartPolishWhenNeeded;
+}
+
 extension PttSessionEdges on PttSession {
   Future<bool> pttDown({
     FlowMode mode = FlowMode.realtime,
@@ -100,6 +124,10 @@ extension PttSessionEdges on PttSession {
       ),
       channel: serverChannel.value,
       pcMachineUid: pcMachineUid,
+      // KL-3 — the engine is NOT stamped here. PH-5: the engine this route
+      // answered with last time is a guess about this press; only this
+      // press's own engine-status writes it (ptt_inbound.dart), and a
+      // recording without one replays as before KL-3 (no engine wait).
     ));
     try {
       await audio.start(permissionPreflighted: micPermission.lastGateSawGranted);
@@ -164,6 +192,7 @@ extension PttSessionEdges on PttSession {
     if (live != null) {
       articles.attempts.noteLiveAttempt(live.attemptId, articles.liveArticleId);
     }
+    articles.attempts.noteLiveStartSent();
     transport.emit(
       FlowMicEvents.audioStart,
       <String, Object?>{
@@ -182,6 +211,11 @@ extension PttSessionEdges on PttSession {
           prefs: prefs,
           // Card RC-1 — a long recording says so; see the field's doc.
           continuous: continuous.isActive,
+          polishWhen: polishWhenForAudioStart(
+            mode: mode,
+            isLivePress: true,
+            isContinuous: continuous.isActive,
+          ),
         ).toJson(),
       },
     );
@@ -220,7 +254,12 @@ extension PttSessionEdges on PttSession {
     final CapturedChunk? residual = audio.takeResidualChunk();
     if (residual != null) _emitChunk(residual); // braces collapsed: line budget
     _stopHeartbeat();
-    if (_safeEmit(FlowMicEvents.audioStop, const <String, Object?>{})) timings.active?.mark(UtteranceMark.stopEmit);
+    if (_safeEmit(FlowMicEvents.audioStop, const <String, Object?>{})) {
+      articles.attempts.noteLiveAudioSent();
+      timings.active?.mark(UtteranceMark.stopEmit);
+    } else {
+      articles.attempts.releaseDiscardFence();
+    }
     fsm.onPttUp(netAtLeast: net);
     await audio.stop();
   }
@@ -236,6 +275,7 @@ extension PttSessionEdges on PttSession {
     endContinuous();
     // Follow-up — a discarded press owes no final; the wire is free again. Before
     // the FSM edge, which is what the recovery sweep's resume listens to.
+    articles.attempts.releaseDiscardFence();
     articles.attempts.liveSettled();
     // FIRST, before anything can come back: this latches
     // `fsm.utteranceCancelled`, and ptt_inbound.dart drops every transcript

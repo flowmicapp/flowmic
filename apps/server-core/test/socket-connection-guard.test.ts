@@ -246,3 +246,78 @@ describe('standalone is unaffected', () => {
     expect(await middlewareCount(true)).toBe(2);
   });
 });
+
+// NR-207 — the refusal line has to say what the client was, without saying who.
+// The real-server case is the one that proves `onAny` is live inside a socket.io
+// middleware; the double below cannot prove that, it only owns `onAny` itself.
+describe('NR-207 — the refusal line names the client, never the credential', () => {
+  it('a real socket cut at T: client facts and the events it sent, no token, no address', async () => {
+    const { log } = await import('../src/log');
+    const { createServer } = await import('node:http');
+    const { createSocketServer } = await import('../src/socket/server');
+    const { io: ioClient } = await import('socket.io-client');
+    const warn = vi.spyOn(log, 'warn').mockImplementation(() => {});
+    const httpServer = createServer();
+    const handle = createSocketServer({
+      httpServer,
+      authMiddleware: (s, next) => { ((s as { data: Record<string, unknown> }).data.auth = null); next(); },
+      connectionGuard: makeGuard({ unauthTtlMs: 400, nodeId: 'jp' }).middleware,
+    });
+    await new Promise<void>((r) => httpServer.listen(0, '127.0.0.1', () => r()));
+    const port = (httpServer.address() as { port: number }).port;
+    const client = ioClient(`http://127.0.0.1:${port}`, {
+      transports: ['websocket'], reconnection: false,
+      auth: { schema_ver: 7, jwt: 'eyJsecret-jwt-value' },
+    });
+    try {
+      await new Promise<void>((r) => client.on('connect', () => r()));
+      client.emit('mobile:pair', { short_code: '1234' });
+      client.emit('mobile:pair', { short_code: '5678' });
+      client.emit('Not An Event Name!', {});
+      await new Promise<void>((r) => client.on('disconnect', () => r()));
+      const line = warn.mock.calls.find((c) => c[0] === 'socket-guard: refused a connection');
+      expect(line).toBeDefined();
+      const fields = line![1] as Record<string, unknown>;
+      expect(fields).toMatchObject({
+        reason: 'unauth_ttl', node: 'jp',
+        declared_client: null, schema_ver: 7, credential: 'jwt', ua_class: 'none',
+        events_before_cut: 3, event_names: ['mobile:pair', '(other)'],
+      });
+      const text = JSON.stringify(fields);
+      expect(text).not.toContain('secret-jwt');
+      expect(text).not.toContain('127.0.0.1');
+      expect(text).not.toContain('1234');
+    } finally {
+      client.close();
+      warn.mockRestore();
+      await handle.close();
+      httpServer.close();
+    }
+  });
+
+  it('the ceiling refusal carries the client facts too (declared web, browser UA)', async () => {
+    const { log } = await import('../src/log');
+    const warn = vi.spyOn(log, 'warn').mockImplementation(() => {});
+    try {
+      const guard = makeGuard({ maxPerIp: 1 });
+      admit(guard, socketFrom('203.0.113.7'));
+      const s = socketFrom('203.0.113.7');
+      s.handshake = {
+        address: '203.0.113.7',
+        auth: { client: 'web', schema_ver: 7, token: 'tok-secret' },
+        headers: { 'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) Chrome/140' },
+      };
+      expect(admit(guard, s)?.message).toBe(IP_CEILING_REFUSAL_CODE);
+      const fields = warn.mock.calls.at(-1)![1] as Record<string, unknown>;
+      expect(fields).toMatchObject({
+        reason: 'ip_ceiling', declared_client: 'web', credential: 'token', ua_class: 'browser',
+      });
+      expect(fields).not.toHaveProperty('events_before_cut');
+      const text = JSON.stringify(fields);
+      expect(text).not.toContain('tok-secret');
+      expect(text).not.toContain('Chrome');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});

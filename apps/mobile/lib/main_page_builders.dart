@@ -71,19 +71,16 @@ extension _PageBuilders on _FlowMicAppState {
       // the chat page's own back path (its PopScope runs the same
       // disposition as header ←). Inside a PC session there is no Notes action
       // to offer from here, so the button is not built.
-      onOpenSettings: () async {
-        final NavigatorState nav = Navigator.of(_navKey.currentContext!);
-        final Object? picked = await nav.push<Object?>(
-          MaterialPageRoute<Object?>(
-            builder: (_) => _buildSettings(
-              _connections.activePairingIsCloudInstance
-                  ? SettingsNotesAction.leave
-                  : SettingsNotesAction.none,
-            ),
-          ),
-        );
-        if (picked == SettingsNotesAction.leave) await nav.maybePop();
-      },
+      // NR-272 ① — and when Settings pops with `devices` (the 「manage on the
+      // devices page」 link), the same way.
+      onOpenSettings: () => openSettingsFromSession(
+        Navigator.of(_navKey.currentContext!),
+        (_) => _buildSettings(
+          _connections.activePairingIsCloudInstance
+              ? SettingsNotesAction.leave
+              : SettingsNotesAction.none,
+        ),
+      ),
       // REQ-12-02 (owner 2026-08-12) — the transcription page's one-tap clear.
       //
       // 🔴 SAME sheet, SAME inventory instance, SAME store as Settings → Data →
@@ -128,6 +125,7 @@ extension _PageBuilders on _FlowMicAppState {
           currentStrings: () => AppStrings.of(widget.appSettings.locale),
         );
       },
+      floatSurface: _floatSurface,
     ),
   );
 

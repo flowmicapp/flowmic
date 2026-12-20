@@ -39,19 +39,23 @@ class ImageTransferBar extends StatelessWidget {
   final AppStrings strings;
 
   String _label(ImageSendProgress p) {
-    switch (p.stage) {
-      case ImageSendStage.preparing:
-        return strings.imageStagePreparing;
-      case ImageSendStage.uploading:
+    final String stageText = switch (p.stage) {
+      ImageSendStage.preparing => strings.imageStagePreparing,
+      ImageSendStage.uploading => () {
         final double? f = p.fraction;
         if (f == null) return strings.imageStageUploading;
         return '${strings.imageStageUploading} · ${(f * 100).round()}%';
+      }(),
       // RV-30: the two waits are different facts — never one shared sentence.
-      case ImageSendStage.waitingHttpVerdict:
-        return strings.imageStageWaitingHttpVerdict;
-      case ImageSendStage.waitingSocketAck:
-        return strings.imageStageWaitingSocketAck;
+      ImageSendStage.waitingHttpVerdict => strings.imageStageWaitingHttpVerdict,
+      ImageSendStage.waitingSocketAck => strings.imageStageWaitingSocketAck,
+    };
+    final int? idx = p.index;
+    final int? tot = p.total;
+    if (idx != null && tot != null && tot > 1) {
+      return strings.imageBatchProgressLabel(idx, tot, stageText);
     }
+    return stageText;
   }
 
   @override

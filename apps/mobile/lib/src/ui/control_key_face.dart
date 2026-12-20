@@ -93,7 +93,9 @@ class ControlKeyRefusal {
 /// 🔴 `INJECT_TARGET_ELEVATED` IS ANSWERED BEFORE THE GENERIC CODE LOOKUP
 /// (NR-267-B). [AppStrings.injectVerdictNote] is the TEXT-path sentence for a
 /// code and ends with 「the text is on the computer's timeline」; a key press
-/// leaves no row there, so for a key that clause is false. The key gets its own
+/// has no text there (its row on the computer carries a key, not text:
+/// desktop `socket/control_row.rs` `mint_control_row`), so for a key that
+/// clause is false. The key gets its own
 /// sentence naming the key. Pinned by `control_key_refusal_notice_test.dart`.
 String controlKeyRefusalText(AppStrings strings, ControlKeyRefusal refusal) {
   if (refusal.errorCode == 'INJECT_TARGET_ELEVATED') {

@@ -168,7 +168,9 @@ section('§3 cross-machine detection — from the name on disk, no receipt file'
   assertTrue(classifyEntry('FlowMic-9.9.9-macos-arm64.zip', v)?.atRisk === true, 'the raw Mac-mini name (no -portable- segment) ⇒ also at risk');
   assertTrue(classifyEntry('FlowMic-9.9.9-portable-linux-x64.zip', v)?.atRisk === true, 'a linux portable zip ⇒ at risk (the rule is not macOS-specific)');
   assertTrue(classifyEntry(`FlowMic-9.9.9-portable-${ROUND_PLATFORM}.zip`, v) === null, `this round's own ${ROUND_PLATFORM} zip ⇒ NOT cross-machine (this run rebuilds it)`);
-  assertTrue(classifyEntry('FlowMic_9.9.9_x64_zh-CN.msi', v) === null, 'an MSI ⇒ not in the adoptable set');
+  assertTrue(classifyEntry('FlowMic_9.9.9_x64_zh-CN.msi', v) === null, 'a direct MSI on a windows-x64 round ⇒ NOT cross-machine (this run rebuilds it)');
+  assertTrue(classifyEntry('FlowMic_9.9.9_x64_zh-CN.msi', { version: '9.9.9', roundPlatform: 'linux-x64' })?.atRisk === true, 'a direct MSI on a non-Windows round ⇒ at risk (cross-machine artifact)');
+  assertTrue(classifyEntry('FlowMic_9.9.9_x64_en-US_store.msi', { version: '9.9.9', roundPlatform: 'linux-x64' }) === null, 'a store-variant MSI ⇒ never adoptable');
   assertTrue(classifyEntry('FlowMic-9.9.9-release.apk', v) === null, 'an APK ⇒ not in the adoptable set');
   assertTrue(classifyEntry(`${MAC_ZIP}.sha256`, v) === null, 'a sidecar is not classified on its own (it rides with its artifact)');
   const stale = classifyEntry('FlowMic-0.0.1-portable-macos-arm64.zip', v);

@@ -37,3 +37,23 @@ fn a_second_overlapping_start_must_be_told_no() {
         "two concurrent bring-ups must never both believe they are the only one"
     );
 }
+
+#[test]
+fn overlapping_bring_up_preserves_in_flight_phase_and_restart_streak() {
+    let state = SidecarState::new();
+    assert!(state.claim_bring_up());
+    state.set_phase(Phase::Spawning);
+    let streak = state.note_restart_attempt();
+    assert_eq!(streak, 1);
+
+    assert!(!state.begin_bring_up(), "second bring-up while one is active must be rejected");
+    assert!(
+        matches!(state.phase_snapshot(), Phase::Spawning),
+        "rejected bring-up must not reset in-flight phase back to Resolving"
+    );
+    assert_eq!(
+        state.restart_attempts.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "rejected bring-up must not wipe the supervisor's crash-loop streak"
+    );
+}

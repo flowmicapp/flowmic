@@ -71,6 +71,13 @@ class AuthExpiredHandler {
   String? presentedJwt;
 
   bool _draining = false;
+  bool _wasDrained = false;
+
+  bool get wasDrained => _wasDrained;
+
+  void resetDrained() {
+    _wasDrained = false;
+  }
 
   /// Drain both subsystems. Order matters:
   ///   1. SESSION first — fence audio + reset the FSM so no further chunk is
@@ -104,6 +111,7 @@ class AuthExpiredHandler {
       await transport.disconnect();
       final String? refused = presentedJwt;
       presentedJwt = null;
+      _wasDrained = true;
       onDrained?.call(refused);
     } finally {
       _draining = false;

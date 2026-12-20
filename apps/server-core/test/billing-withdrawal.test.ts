@@ -72,7 +72,7 @@ const mailer: SubscriptionMailer = {
   },
 };
 
-function boot(opts: { nowMs: number; writeEnabled?: boolean; seedSub?: boolean; distinctIds?: boolean }): void {
+function boot(opts: { nowMs: number; writeEnabled?: boolean; seedSub?: boolean; distinctIds?: boolean; creemWriter?: boolean }): void {
   paddle = createMockPaddleClient({
     writeEnabled: opts.writeEnabled ?? true,
     now: () => opts.nowMs,
@@ -97,7 +97,10 @@ function boot(opts: { nowMs: number; writeEnabled?: boolean; seedSub?: boolean; 
       unlockAll: false,
       now: () => opts.nowMs,
     }),
-    writerFor: (p: string) => (p === 'paddle' ? asPaddleSubscriptionWriter(paddle) : null),
+    // `creemWriter` lets a subscription row say `creem` while the mock still does
+    // the writing: what is under test there is which provider the MAIL names, not
+    // the Creem client (drilled in billing/creem tests).
+    writerFor: (p: string) => (p === 'paddle' || (opts.creemWriter === true && p === 'creem') ? asPaddleSubscriptionWriter(paddle) : null),
     mailer,
     refunds: db.billing,
     now: () => opts.nowMs,
@@ -284,6 +287,7 @@ describe('the acknowledgement (CRD art. 11a: durable medium, without undue delay
       to: 'x@flowmic.test',
       receivedAt: '2026-08-04T00:00:00.000Z',
       subscriptionId: 'sub_test',
+      provider: 'paddle',
       refundState: 'submitted',
       amountMinor: 600,
       currency: 'USD',
@@ -295,6 +299,71 @@ describe('the acknowledgement (CRD art. 11a: durable medium, without undue delay
     expect(mail.text).toContain('We have requested a refund of USD 6.00');
     expect(mail.text).not.toMatch(/we have refunded|has been refunded|your money has been returned/i);
     expect(mail.text).toContain('2026-08-04');
+  });
+
+  it('NR-223: dates the receipt to the minute in UTC and restates what was submitted', () => {
+    const mail = buildWithdrawalEmail({
+      to: 'x@flowmic.test',
+      receivedAt: '2026-08-04T13:22:51.123Z',
+      subscriptionId: 'sub_test',
+      provider: 'creem',
+      refundState: 'submitted',
+      amountMinor: 600,
+      currency: 'USD',
+    });
+    expect(mail.text).toContain('on 2026-08-04 13:22 UTC.');
+    // The seconds are not printed: the minute is what a person can compare with
+    // their own clock, and the stored value keeps the rest.
+    expect(mail.text).not.toContain('13:22:51');
+    // One line that restates the act, and it names the subscription the press
+    // was made on.
+    const restated = mail.text.split('\n').filter((l) => l.includes('You submitted this withdrawal for subscription sub_test'));
+    expect(restated).toHaveLength(1);
+    expect(mail.text).not.toContain('TODO-COPY');
+  });
+
+  it('a receipt time that does not parse is printed as stored, not hidden or thrown', () => {
+    const mail = buildWithdrawalEmail({
+      to: 'x@flowmic.test', receivedAt: 'not-a-time', subscriptionId: 'sub_test', provider: 'creem',
+      refundState: 'none_due', amountMinor: null, currency: null,
+    });
+    expect(mail.text).toContain('on not-a-time.');
+  });
+
+  it('🔴 NR-223 provider: the mail names the provider that took the payment, from the subscription record', () => {
+    const base = {
+      to: 'x@flowmic.test', receivedAt: '2026-08-04T00:00:00.000Z', subscriptionId: 'sub_test',
+      refundState: 'submitted' as const, amountMinor: 600, currency: 'USD',
+    };
+    const creem = buildWithdrawalEmail({ ...base, provider: 'creem' }).text;
+    expect(creem).toContain('Refunds are issued by Creem, who processed the payment');
+    expect(creem).not.toMatch(/paddle/i);
+    const paddleMail = buildWithdrawalEmail({ ...base, provider: 'paddle' }).text;
+    expect(paddleMail).toContain('Refunds are issued by Paddle, who processed the payment');
+    expect(paddleMail).not.toMatch(/creem/i);
+    // A provider this file has no name for must not be dressed up as another one.
+    const other = buildWithdrawalEmail({ ...base, provider: 'someone_else' }).text;
+    expect(other).toContain('Refunds are issued by our payment provider, who processed the payment');
+    expect(other).not.toMatch(/paddle|creem/i);
+  });
+
+  it('🔴 the route hands the mail the provider stored on the subscription row, not a constant', async () => {
+    boot({ nowMs: CONCLUDED_MS + 3 * DAY_MS, creemWriter: true });
+    const user = await auth.register({ email: 'k@flowmic.test', password: 'longenough1', display_name: 'T' });
+    subscribe(user.id, { provider: 'creem' });
+    const out = await withdraw({ authorization: `Bearer ${auth.issueToken(user).token}` });
+    expect(out.status).toBe(200);
+    expect(acknowledged).toHaveLength(1);
+    expect(acknowledged[0]!.provider).toBe('creem');
+    expect(buildWithdrawalEmail(acknowledged[0]!).text).not.toMatch(/paddle/i);
+  });
+
+  it('a row written before the provider column existed is the Paddle it always was', async () => {
+    boot({ nowMs: CONCLUDED_MS + 3 * DAY_MS });
+    const user = await auth.register({ email: 'm@flowmic.test', password: 'longenough1', display_name: 'T' });
+    subscribe(user.id, { provider: null });
+    await withdraw({ authorization: `Bearer ${auth.issueToken(user).token}` });
+    expect(acknowledged[0]!.provider).toBe('paddle');
   });
 
   it('a mail outage does NOT undo the withdrawal (the subscription is already gone)', async () => {

@@ -12,6 +12,8 @@ mixin _ChatControllerState on ChangeNotifier {
   // Per-utterance snapshot: delivery + mode are FIXED at audio:start and must
   // NOT follow a later destination/mode toggle (§4.0 B).
   String? _activeClientId;
+  bool _floatBubbleActive = false;
+  bool _disposed = false;
   Delivery _activeDelivery = Delivery.inject;
   FlowMode _activeMode = FlowMode.realtime;
   int _utteranceSeq = 0;

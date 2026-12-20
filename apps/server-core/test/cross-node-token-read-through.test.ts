@@ -991,7 +991,7 @@ class FakeSocket {
  *  established. `restriction` is a real row read, not a stub's opinion. */
 function wireMobileOnReplica(seam?: TokenReadThrough): FakeSocket {
   const socket = new FakeSocket('sock-1');
-  registerMobileHandlers(socket as unknown as Socket, {
+  registerMobileHandlers(socket as unknown as Socket, { sessions: { closeRotated: () => ({ evicted: 0, pairings: [], pcs: [] }) },
     io: {} as Server,
     registry: replica.registry,
     store: new RoomStore() as RoomStore<Socket>,

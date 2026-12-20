@@ -3,6 +3,9 @@
          pipeline. Without this Android 6+ silently denies the runtime request
          and audio:start fires but zero chunks reach the server (F-2063). -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <!-- Android 13+ runtime notification permission, declared for the foreground
          keepalive service specified as F-2335 in docs/rebuild/08-MOBILE-SPEC.md
          §8 ("前台保活服务 … socket 连接期启动 … LOW 通知渠道").
@@ -23,7 +26,8 @@
          same reasoning that removed READ_MEDIA_IMAGES below on the same day.
          It is kept for now because F-2335 is specified, not speculative, and
          removing-then-restoring a line is churn; it is written down here so the
-         choice is made deliberately rather than found at submission time. -->
+         choice is made deliberately rather than found at submission time.
+         2026-12-19: FloatBubbleService's foreground notification now uses this permission; F-2335 itself is still not implemented. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Install-time normal permission — release builds do NOT inherit it from
          the Flutter debug manifest, and without it every socket/HTTP call dies
@@ -301,6 +305,10 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/flowmic_update_paths" />
         </provider>
+        <service
+            android:name=".FloatBubbleService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

@@ -55,6 +55,13 @@ Future<OutboxItem?> outboxEnqueueText(
   required DateTime createdAt,
   String? sourceText,
   String? deviceLabel, int? durationMs,
+  /// 🔴 NR-249 (doc 15 §2.6 transition table, the `_admit` row) — the caller's
+  /// own first frame, sent BESIDE the queue (`chat_utterance.dart`
+  /// `_deliverDirect`). Called once, right after the item is persisted and
+  /// before the capacity scan and the derived refresh; returns whether the
+  /// frame left the device. Not called when the item is refused at the door.
+  bool Function()? sendFirstFrame,
+  bool Function(String? targetPcId)? sendFirstFrameWithTarget,
 }) async {
   final OutboxItem item = OutboxItem(
     requestId: requestId,
@@ -80,7 +87,12 @@ Future<OutboxItem?> outboxEnqueueText(
     destinationPairingIdentity: box._host.liveConnection.pairingIdentity,
     enqueuedPcId: box._host.liveConnection.pcId,
   );
-  return _admit(box, item);
+  return _admit(
+    box,
+    item,
+    sendFirstFrame: sendFirstFrame,
+    sendFirstFrameWithTarget: sendFirstFrameWithTarget,
+  );
 }
 
 /// 🔴 A queued delivery MUST be born with a destination it can be redeemed at.
@@ -101,10 +113,7 @@ Future<OutboxItem?> outboxEnqueueText(
 /// would sit in the queue being counted as 「not delivered」 for the life of the
 /// install. Refusing loudly at the door is the honest disposition.
 bool _hasRedeemableDestination(OutboxItem item) =>
-    (item.destinationMachineUid != null &&
-        item.destinationMachineUid!.isNotEmpty) ||
-    (item.destinationPairingIdentity != null &&
-        item.destinationPairingIdentity!.isNotEmpty);
+    isRedeemableOutboxDestination(item.destination);
 
 /// Put ONE picture delivery on disk — BYTES FIRST. See
 /// [DeliveryOutbox.enqueueImage] (the delegate every caller still uses).
@@ -125,7 +134,21 @@ Future<OutboxItem?> outboxEnqueueImage(
   required DateTime createdAt,
   String? thumbB64,
   String? deviceLabel,
+  // NR-292 — the caller sends the first frame and reports it through
+  // `DeliveryOutbox.firstFrameOutcome`.
+  bool firstFrameByCaller = false,
+  OutboxDestination? destination,
+  bool Function()? cancelIf,
 }) async {
+  // Freeze destination before awaiting blob disk work (preferring any
+  // caller-captured start destination so an async downscale cannot drift).
+  final OutboxDestination dest =
+      destination ??
+      OutboxDestination(
+        machineUid: box._host.liveConnection.machineUid,
+        pairingIdentity: box._host.liveConnection.pairingIdentity,
+        enqueuedPcId: box._host.liveConnection.pcId,
+      );
   final String? path = await box._blobs.put(
     requestId: requestId,
     bytes: bytes,
@@ -139,6 +162,7 @@ Future<OutboxItem?> outboxEnqueueImage(
     });
     return null;
   }
+  if (cancelIf?.call() == true) return null;
   final OutboxItem item = OutboxItem(
     requestId: requestId,
     entryId: entryId,
@@ -161,19 +185,35 @@ Future<OutboxItem?> outboxEnqueueImage(
     imagePath: path,
     imageMime: imageMime,
     deviceLabel: deviceLabel,
-    destinationMachineUid: box._host.liveConnection.machineUid,
-    destinationPairingIdentity: box._host.liveConnection.pairingIdentity,
-    enqueuedPcId: box._host.liveConnection.pcId,
+    destinationMachineUid: dest.machineUid,
+    destinationPairingIdentity: dest.pairingIdentity,
+    enqueuedPcId: dest.enqueuedPcId,
   );
   // `label` rides the local row, not the frame — kept out of the item so there
   // is exactly one producer of that string (owner RV-68 ruling).
   assert(label.isNotEmpty, 'an image row always has a descriptor');
-  return _admit(box, item);
+  return _admit(
+    box,
+    item,
+    firstFrameByCaller: firstFrameByCaller,
+    cancelIf: cancelIf,
+  );
 }
 
 /// Persist a new item, enforce the cap, refresh the count. Null ⇒ refused at
 /// the door (see [_hasRedeemableDestination]).
-Future<OutboxItem?> _admit(DeliveryOutbox box, OutboxItem item) async {
+///
+/// NR-249 — [sendFirstFrame] runs between the persist and the cap: only the
+/// persist has to precede the frame (RV-60), while the cap and the refresh each
+/// read the whole pending table and used to hold the spoken frame back.
+Future<OutboxItem?> _admit(
+  DeliveryOutbox box,
+  OutboxItem item, {
+  bool Function()? sendFirstFrame,
+  bool Function(String? targetPcId)? sendFirstFrameWithTarget,
+  bool firstFrameByCaller = false,
+  bool Function()? cancelIf,
+}) async {
   if (!_hasRedeemableDestination(item)) {
     diag('outbox.enqueue_refused', <String, Object?>{
       'request_id': item.requestId,
@@ -181,38 +221,137 @@ Future<OutboxItem?> _admit(DeliveryOutbox box, OutboxItem item) async {
     });
     return null;
   }
-  // D9 ②: a failed write parks the item in [_unpersisted] and the enqueue
-  // KEEPS GOING — the four call sites' contract is 「degrade durability, never
-  // delivery」, and before this card a throw here aborted the whole send.
-  await box._persistItem(item, op: 'enqueue');
-  if (!box._unpersisted.containsKey(item.requestId)) box.onPersisted?.call(item.requestId);
-  // ⚠️ SELF-EXPOSING LINE — 「which parts of this item's addressing are
-  // empty」. Ids and booleans
-  // only: never the text, never the picture. A queued delivery whose
-  // destination fields are all null is deliverable ONLY on its own pairing,
-  // and this is the one place that fact is visible before it becomes a
-  // mystery three days later.
-  diag('outbox.enqueued', <String, Object?>{
-    'request_id': item.requestId,
-    'entry_id': item.entryId,
-    'kind': item.kind.name,
-    'source': item.source,
-    'has_machine_uid': item.destinationMachineUid != null,
-    'has_pairing_identity': item.destinationPairingIdentity != null,
-    'has_enqueued_pc_id': item.enqueuedPcId != null,
-    // D9 ②: false ⇒ this delivery will not survive a process death — the one
-    // honest bit that separates 「queued」 from 「persisted to disk」.
-    'persisted': !box._unpersisted.containsKey(item.requestId),
-    'created_at_age_ms':
-        DateTime.now().toUtc().difference(item.createdAt).inMilliseconds,
+  final bool callerFirstFrame =
+      sendFirstFrame != null || sendFirstFrameWithTarget != null;
+  final bool admitted = await box._withItemSection(item.requestId, () async {
+    if (cancelIf?.call() == true) return false;
+    final OutboxItem? existing = await box._findItemByRequestId(item.requestId);
+    if (existing != null && existing.isTerminal) return false;
+    if (cancelIf?.call() == true) return false;
+    // NR-292 — marked before the item can be read off disk, so no drain pass
+    // loads it unmarked between the persist and the emit.
+    if (callerFirstFrame || firstFrameByCaller) {
+      outboxClaimFirstFrame(box, item.requestId);
+    }
+    // NR-286 (doc 15 §2.6-a rule 1) — the first frame of most items leaves
+    // BESIDE the queue with no item watchdog; this is its 45 s budget. Armed
+    // inside the section so any concurrent settle waits until admit exits.
+    if (!callerFirstFrame && !firstFrameByCaller) {
+      outboxArmFirstAttemptGuard(box, item.requestId);
+    }
+    // D9 ②: a failed write parks the item in [_unpersisted] and the enqueue
+    // KEEPS GOING — durability degrades, never delivery.
+    await box._persistItem(item, op: 'enqueue');
+    if (cancelIf?.call() == true) {
+      await _retireAbortedInSection(box, item.requestId);
+      return false;
+    }
+    if (!box._unpersisted.containsKey(item.requestId)) {
+      box.onPersisted?.call(item.requestId);
+    }
+    diag('outbox.enqueued', <String, Object?>{
+      'request_id': item.requestId,
+      'entry_id': item.entryId,
+      'kind': item.kind.name,
+      'source': item.source,
+      'has_machine_uid': item.destinationMachineUid != null,
+      'has_pairing_identity': item.destinationPairingIdentity != null,
+      'has_enqueued_pc_id': item.enqueuedPcId != null,
+      // D9 ②: false ⇒ this delivery will not survive a process death — the one
+      // honest bit that separates 「queued」 from 「persisted to disk」.
+      'persisted': !box._unpersisted.containsKey(item.requestId),
+      'created_at_age_ms':
+          DateTime.now().toUtc().difference(item.createdAt).inMilliseconds,
+    });
+    // NR-292 — a frame that never left (socket known down) is not 「out」: the
+    // next link-up drain must send it.
+    if (callerFirstFrame) {
+      // A throwing emit counts as "not sent" so _admit finishes capacity/derived
+      // refresh and callers treat it like any failed emit while releasing the claim.
+      bool out = false;
+      try {
+        final FirstFrameTarget target =
+            box.resolveFirstFrameTarget(item.destination);
+        if (target.send) {
+          out = sendFirstFrameWithTarget != null
+              ? sendFirstFrameWithTarget(target.targetPcId)
+              : sendFirstFrame!();
+        } else {
+          diag('outbox.first_frame_held', <String, Object?>{
+            'request_id': item.requestId,
+            'reason': target.holdReason!.name,
+          });
+        }
+      } on Object catch (e) {
+        diag('outbox.first_frame_threw', <String, Object?>{
+          'request_id': item.requestId,
+          'error': e.toString(),
+        });
+        out = false;
+      } finally {
+        outboxFirstFrameOutcomeInSection(box, item.requestId, out: out);
+      }
+    }
+    return true;
   });
-  await _enforceCapacity(box);
-  // NR-286 (doc 15 §2.6-a rule 1) — the first frame of most items leaves
-  // BESIDE the queue with no item watchdog; this is its 45 s budget.
-  outboxArmFirstAttemptGuard(box, item.requestId);
+  if (!admitted) {
+    await box._refreshDerived();
+    if (!box._disposed) {
+      box._host.onOutboxChanged();
+    }
+    return null;
+  }
+  await _enforceCapacity(box, cancelIf: cancelIf);
   await box._refreshDerived();
-  box._host.onOutboxChanged();
+  if (cancelIf?.call() == true) {
+    await outboxCancelBeforeSend(box, item.requestId);
+    return null;
+  }
+  if (!box._disposed) {
+    box._host.onOutboxChanged();
+  }
   return item;
+}
+
+const String _kOutboxAbortedBeforeSend = 'OUTBOX_ABORTED_BEFORE_SEND';
+
+Future<void> _retireAbortedInSection(
+  DeliveryOutbox box,
+  String requestId,
+) async {
+  final OutboxItem? current = await box._findItemByRequestId(requestId);
+  if (current == null) {
+    outboxDropFirstFrame(box, requestId);
+    outboxCancelWatchdog(box, requestId);
+    outboxClearNoAnswerRetry(box, requestId);
+    return;
+  }
+  if (current.state != OutboxDeliveryState.queued) return;
+  outboxDropFirstFrame(box, requestId);
+  outboxCancelWatchdog(box, requestId);
+  outboxClearNoAnswerRetry(box, requestId);
+  final OutboxItem cancelled = current.copyWith(
+    state: OutboxDeliveryState.refused,
+    refusedCode: _kOutboxAbortedBeforeSend,
+  );
+  await box._persistItem(cancelled, op: 'cancel_before_send');
+}
+
+/// Retires a still-queued delivery before any wire frame leaves the phone, so
+/// an abort during persist / capacity scan / link check leaves zero sendable
+/// outbox items while avoiding any terminal banner.
+Future<void> outboxCancelBeforeSend(
+  DeliveryOutbox box,
+  String requestId,
+) async {
+  await box._withItemSection(
+    requestId,
+    () => _retireAbortedInSection(box, requestId),
+  );
+  await box._refreshDerived();
+  if (!box._disposed) {
+    box._host.onOutboxChanged();
+  }
 }
 
 /// 🔴 Overflow MUST speak, and must not degrade into 「there was never
@@ -224,24 +363,34 @@ Future<OutboxItem?> _admit(DeliveryOutbox box, OutboxItem item) async {
 /// that is precisely the degradation the PC timeline's trimming rule already
 /// banned. Oldest-first because the newest is what the user just said and is
 /// watching for.
-Future<void> _enforceCapacity(DeliveryOutbox box) async {
+Future<void> _enforceCapacity(
+  DeliveryOutbox box, {
+  bool Function()? cancelIf,
+}) async {
   final List<OutboxItem> pending = await box._loadPendingMerged();
-  while (pending.length > box._capacity) {
-    final OutboxItem victim = pending.removeAt(0); // oldest
-    final OutboxItem dropped = victim.copyWith(
-      state: OutboxDeliveryState.refused,
-      refusedCode: kOutboxOverflow,
-    );
-    await box._persistItem(dropped, op: 'overflow');
-    // 🔴 RV-93 — the picture is NOT deleted here. Overflow drops the DELIVERY,
-    // and the row it belongs to is still on the user's timeline showing that
-    // picture; deleting the bytes would empty the tap-to-enlarge view for a row nobody removed.
-    box._overflowed++;
-    box._noteTerminal(kOutboxOverflow);
-    diag('outbox.overflow', <String, Object?>{
-      'dropped_request_id': victim.requestId,
-      'cap': box._capacity,
-      'overflowed_total': box._overflowed,
+  if (cancelIf?.call() == true) return;
+  int remaining = pending.length;
+  for (final OutboxItem victim in pending) {
+    if (remaining <= box._capacity || cancelIf?.call() == true) break;
+    remaining--;
+    await box._withItemSection(victim.requestId, () async {
+      final OutboxItem? current = await box._findItemByRequestId(victim.requestId);
+      if (current == null || !current.isPending) return;
+      final OutboxItem dropped = current.copyWith(
+        state: OutboxDeliveryState.refused,
+        refusedCode: kOutboxOverflow,
+      );
+      await box._persistItem(dropped, op: 'overflow');
+      // 🔴 RV-93 — the picture is NOT deleted here. Overflow drops the DELIVERY,
+      // and the row it belongs to is still on the user's timeline showing that
+      // picture; deleting the bytes would empty the tap-to-enlarge view for a row nobody removed.
+      box._overflowed++;
+      box._noteTerminal(kOutboxOverflow);
+      diag('outbox.overflow', <String, Object?>{
+        'dropped_request_id': current.requestId,
+        'cap': box._capacity,
+        'overflowed_total': box._overflowed,
+      });
     });
   }
 }

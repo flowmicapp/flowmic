@@ -16,10 +16,16 @@
 // the others (an operator who faces a stale version AND a missing feature AND
 // stale disclosure copy should hear all three in one run).
 
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
+import {
+  APK_CONTROL_MARKER,
+  MOBILE_BUILD_COMMAND,
+  verifyArtifactBuildSha,
+} from './build-stamp/artifact-sha-gate.mjs';
 import {
   APK_BUILD_COMMAND,
   APK_SELF_UPDATE_MARKER,
@@ -66,16 +72,30 @@ function cmpVersionDirs(a, b) {
 // asks the SAME locator rather than growing a second one. Two finders would
 // eventually disagree about which build-tools version is in use, and the answer
 // would differ between the gate that publishes and the gate that refuses.
-export function findAaptForGates() {
-  return findAapt();
+export function findAaptForGates(opts) {
+  return findAapt(opts);
 }
 
-function findAapt() {
+function checkedAaptLocations(env = process.env, platform = process.platform) {
+  if (platform === 'win32') {
+    return '$ANDROID_HOME, $ANDROID_SDK_ROOT, %LOCALAPPDATA%\\Android\\Sdk\\build-tools\\*';
+  }
+  return env.LOCALAPPDATA
+    ? '$ANDROID_HOME/build-tools/*, $ANDROID_SDK_ROOT/build-tools/*, $LOCALAPPDATA/Android/Sdk/build-tools/*'
+    : '$ANDROID_HOME/build-tools/*, $ANDROID_SDK_ROOT/build-tools/*';
+}
+
+export function findAapt({ env = process.env, platform = process.platform } = {}) {
   const sdkRoots = [];
   for (const envVar of ['ANDROID_HOME', 'ANDROID_SDK_ROOT']) {
-    if (process.env[envVar]) sdkRoots.push(process.env[envVar]);
+    if (env[envVar]) sdkRoots.push(env[envVar]);
   }
-  if (process.env.LOCALAPPDATA) sdkRoots.push(join(process.env.LOCALAPPDATA, 'Android', 'Sdk'));
+  if (env.LOCALAPPDATA) sdkRoots.push(join(env.LOCALAPPDATA, 'Android', 'Sdk'));
+  // Try native executable names first on each OS while accepting both shapes
+  // across platforms so cross-platform SDK fixtures stay testable anywhere.
+  const bins = platform === 'win32'
+    ? ['aapt.exe', 'aapt2.exe', 'aapt', 'aapt2']
+    : ['aapt', 'aapt2', 'aapt.exe', 'aapt2.exe'];
   for (const sdkRoot of sdkRoots) {
     const buildTools = join(sdkRoot, 'build-tools');
     if (!existsSync(buildTools)) continue;
@@ -87,7 +107,7 @@ function findAapt() {
     }
     versions.sort(cmpVersionDirs).reverse();
     for (const v of versions) {
-      for (const bin of ['aapt.exe', 'aapt2.exe']) {
+      for (const bin of bins) {
         const p = join(buildTools, v, bin);
         if (existsSync(p)) return p;
       }
@@ -112,7 +132,7 @@ export function verifyApkVersion(apkPath, expected, fail, ok) {
     // artifact. Refuse rather than guess.
     fail(
       `cannot verify ${label}'s real version — no aapt/aapt2 found ` +
-        `(checked $ANDROID_HOME, $ANDROID_SDK_ROOT, %LOCALAPPDATA%\\Android\\Sdk\\build-tools\\*). ` +
+        `(checked ${checkedAaptLocations()}). ` +
         `Refusing to stage an APK whose version was read from its filename instead of the ` +
         `artifact itself — install Android SDK build-tools or point ANDROID_HOME at one, then re-run.`
     );
@@ -146,7 +166,7 @@ export function verifyApkVersion(apkPath, expected, fail, ok) {
         `\`${APK_BUILD_COMMAND}\` after the version bump.`
     );
   } else {
-    ok(`${label} self-reports versionName='${m[1]}' via ${aapt.includes('aapt2') ? 'aapt2' : 'aapt'} dump badging (matches ${expected})`);
+    ok(`${label} self-reports versionName='${m[1]}' via ${/[\\/]aapt2(?:\.exe)?$/i.test(aapt) ? 'aapt2' : 'aapt'} dump badging (matches ${expected})`);
     versionOk = true;
   }
   // 🔴 THIS FUNCTION ANSWERS ONE QUESTION: IS THIS THE RIGHT BUILD?
@@ -612,8 +632,8 @@ export function targetSdkRefusalMessage(label, v) {
       );
     case 'blind-no-tool':
       return (
-        `cannot read ${label}'s target API level — no aapt/aapt2 found (checked $ANDROID_HOME, ` +
-        `$ANDROID_SDK_ROOT, %LOCALAPPDATA%\\Android\\Sdk\\build-tools\\*). This says NOTHING ` +
+        `cannot read ${label}'s target API level — no aapt/aapt2 found (checked ${checkedAaptLocations()}). ` +
+        `This says NOTHING ` +
         `about what the APK targets. Install Android SDK build-tools or point ANDROID_HOME at ` +
         `one, then re-run — do not rebuild the APK, nothing is known to be wrong with it.`
       );
@@ -679,4 +699,100 @@ export function verifyApkTargetSdk(apkPath, fail, ok, opts = {}) {
       `${GRADLE_PIN_REL} (minSdk control read from the same dump: sdkVersion:'${v.minSdk}')`,
   );
   return true;
+}
+
+const sha256 = (p) => createHash('sha256').update(readFileSync(p)).digest('hex');
+const mb = (p) => (statSync(p).size / 1024 / 1024).toFixed(1);
+
+/** Copy one verified artifact into `destDir` with its `.sha256` sidecar and report via `ok`. */
+export function stage(src, destDir, destName = null, ok = null) {
+  if (typeof ok !== 'function') throw new TypeError('stage requires ok(msg)');
+  mkdirSync(destDir, { recursive: true });
+  const name = destName ?? src.split(/[\\/]/).pop();
+  const dest = join(destDir, name);
+  copyFileSync(src, dest);
+  const hash = sha256(dest);
+  writeFileSync(`${dest}.sha256`, `${hash}  ${name}\n`);
+  ok(`${name}  (${mb(dest)} MB)  ${hash.slice(0, 8)}…`);
+  return { name, hash, dest };
+}
+
+/** Check and stage the built release APK (if present) using the five mobile gates. */
+export function stageAndroidApk({ root, outDir, version, gated, fail, ok }) {
+  if (!root || !outDir || !version) throw new TypeError('stageAndroidApk requires root, outDir, and version');
+  if (!gated || typeof gated !== 'object' || !('sha' in gated) || gated.sha === undefined) {
+    throw new TypeError('stageAndroidApk requires gated ({ sha })');
+  }
+  if (typeof fail !== 'function' || typeof ok !== 'function') {
+    throw new TypeError('stageAndroidApk requires fail and ok reporters');
+  }
+  console.log('\n── android ──');
+  // ST-1 (2026-08-19): the phone now builds two channels, and only ONE of them is
+  // ours to publish. `app-direct-release.apk` is the flavour that carries the
+  // self-updater; the store flavour deliberately does not, so a user who got it
+  // from our site would be stranded on that version forever with no way to hear
+  // about the next one.
+  //
+  // 🔴 The pre-flavour name is kept as a candidate and is NOT a fallback for
+  // convenience: an `app-release.apk` on disk today is a leftover from a build
+  // made before the split, and the gates below (version + self-update marker)
+  // are what decide whether it may ship — the same three questions asked of any
+  // candidate. What must never happen is the STORE artifact being staged as the
+  // public download, and that cannot happen by path: its bundle is an `.aab`
+  // under build/app/outputs/bundle/, which no candidate here names.
+  const apkCandidates = [
+    join(root, 'apps', 'mobile', 'build', 'app', 'outputs', 'flutter-apk', 'app-direct-release.apk'),
+    join(root, 'apps', 'mobile', 'build', 'app', 'outputs', 'flutter-apk', 'app-release.apk'),
+    join(root, '.local', 'dist', `FlowMic-${version}-release.apk`),
+  ];
+  const apk = apkCandidates.find(existsSync);
+  // The name carries the version, read from the SAME root package.json the
+  // version-sync lint treats as the reference. It used to be the hard-coded string
+  // 'FlowMic-0.1.0-release.apk', which meant that the moment the patch digit
+  // started moving (owner 2026-07-27) the filename actively LIED about which build
+  // it was — the exact confusion the per-round bump exists to end.
+  //
+  // That fixed the STRING but not the underlying trust problem: the first
+  // candidate (flutter's raw output) never had a version in its name to begin
+  // with, so nothing stopped a stale build from being renamed straight into a
+  // filename that now claims to be current. verifyApkVersion() reads the
+  // version the APK actually declares (via aapt) before it is staged — see card
+  // PUB — instead of trusting the candidate path or the string we are about to
+  // write.
+  //
+  // Card UP-7 adds a SECOND question about the same file; card W8-6 a THIRD
+  // (current LAN-TLS disclosure copy vs the pre-rewrite text). All checks are
+  // RUN before any verdict is combined — that is why each call is made on its
+  // own line into a local, rather than folded into one `&&` expression, which
+  // would skip later checks whenever an earlier one already failed. When an APK
+  // fails more than one of these, an operator should be told all of them in one
+  // run rather than rebuild, re-run, and discover the next one four minutes
+  // later. (Each call reports its own line via fail()/ok() as a side effect, so
+  // "was it called" and "what does the operator see" are the same question here.)
+  if (apk) {
+    const versionOk = Boolean(verifyApkVersion(apk, version, fail, ok));
+    const featureOk = verifyApkCarriesSelfUpdate(apk, fail, ok);
+    const disclosureOk = verifyApkDisclosureCopy(apk, fail, ok);
+    // Its own gate, not a clause in the version check: "right build?" and "did
+    // the pin reach the bytes?" are two questions. (File is AT the 800 cap.)
+    const targetOk = verifyApkTargetSdk(apk, fail, ok);
+    // GATE 0f's mobile half (SC-5): the same provenance question the exe answered
+    // above. Asked here because this is where the APK bytes are in hand, and on
+    // the same terms — its own gate, its own verdict, no clause folded into
+    // another check.
+    const shaOk = verifyArtifactBuildSha({
+      label: `APK ${apk.split(/[\\/]/).pop()}`,
+      buf: readFileSync(apk),
+      controlMarker: APK_CONTROL_MARKER,
+      expectedSha: gated.sha,
+      buildCommand: MOBILE_BUILD_COMMAND,
+      fail,
+      ok,
+    });
+    if (versionOk && featureOk && disclosureOk && targetOk && shaOk) stage(apk, outDir, `FlowMic-${version}-release.apk`, ok);
+    return versionOk && featureOk && disclosureOk && targetOk && shaOk;
+  } else {
+    console.log('· no APK found — skipped (mobile unchanged this round)');
+    return true;
+  }
 }

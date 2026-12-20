@@ -36,68 +36,24 @@ import type { RecordingCoverageRef } from '../db/repos/recording-coverage.repo';
 import type { UsageEventKind } from '../db/repos/usage-events.repo';
 import type { ReplicaOutbox } from '../db/replica-outbox';
 import type { ForwardedWrite } from './forwarded-write';
-import type { UsageEffectKind } from '../db/repos/usage-effects.repo';
 
-/**
- * Card PR-2 — the outbox record id for a metering call that belongs to a
- * recovery operation.
+/*
+ * NR-208 — EVERY CALL IS A FRESH RECORD ID; THE WRITER'S CLAIM DOES THE DEDUPE.
  *
- * 🔴 THE POINT IS THAT IT IS NOT RANDOM. `forward-ledger.once` on the writer
- * dedupes by exactly this id, so while every record carried a fresh
- * `randomUUID()` (audit E50) the same operation forwarded twice produced two
- * ids, two claims and two charges — the ledger was working perfectly on a key
- * that could not repeat. Deriving the id from the facts that DO repeat is what
- * makes the writer's existing transaction do this card's job on the replica leg,
- * with no second dedupe mechanism and no schema on the replica at all.
+ * The id used to be derived from (user, operation, kind, byok[, attempt]) (card
+ * PR-2, audit E50; NR-151 added the attempt). The writer's `forward-ledger.once`
+ * answers 「duplicate」 for a repeated id for 7 days, so any two calls that spelled
+ * the same id never reached `applyForwardedWrite`: a replay carrying a reused
+ * attempt_id, or none at all, was free through the replica at any length and any
+ * number of times, while the direct leg bills it under the NR-138 bound.
  *
- * ⚠️ `kind` IS IN THE ID for the same reason it is in `usage_effects`'s primary
- * key: one operation meters STT minutes and LLM tokens separately, and an id
- * without it would let the writer discard the second as a duplicate of the first.
- *
- * 🔴 `is_byok` IS IN THE ID FOR EXACTLY THE SAME REASON, and leaving it out cost
- * a real charge. `usage-tracker.ts` (audit F2) declines the `usage_effects`
- * claim for an own-key call because that call moves no counter — so an own-key
- * metering of op-Q followed by a platform-key re-send of op-Q is billed once, on
- * the second. On the forwarded leg the two calls spelled the SAME record id, the
- * writer's `forward-ledger.once` answered 「duplicate」 for the second,
- * `applyForwardedWrite` never ran, and the recording was billed to nobody.
- *
- * ⚠️ THE BILLING PREDICATE STAYS ON THE WRITER — this is not the replica
- * re-authoring it. Compare the two things being keyed: `usage_effects` is a
- * CLAIM on a counter and must only be spent by a counter that moved, which is
- * why the writer passes `undefined` there for BYOK; this id is TRANSPORT dedupe
- * for one replica's queue, and its only job is to be injective over the calls
- * that must each reach `applyForwardedWrite`. Two calls that differ in
- * `is_byok` are two such calls. Declining an id here instead would put a
- * BYOK branch on the replica — the thing this file's `recordSttUsage` comment
- * refuses to do — and would also drop retry dedupe for own-key forwards.
- *
- * Components are percent-encoded so a `|` or a `:` inside an id cannot make two
- * different tuples spell the same string — the whole value of a deterministic
- * key is that it is injective.
- *
- * 🔴 NR-151 — `attempt_id` IS IN THE ID WHEN THE FRAME CARRIED ONE. Without it,
- * every automatic retry of one recording (the phone derives ONE operation for
- * all of them and mints a fresh `a-…` attempt each time —
- * apps/mobile/lib/src/session/recovery_leg_attempt.dart `RecoveryIdentity.forAttempt`)
- * spelled the same id, so the writer's `forward-ledger.once` answered
- * 「duplicate」 for every replay inside its 7-day retention and the replay never
- * reached `usage_effects` — the NR-138 bound (≤ billed + max(1 s, 2%), at most
- * five free) was skipped on this leg: free at any length, any number of times.
- * With the attempt in the id each replay reaches the writer's claim and is
- * charged exactly as a direct one. Transport dedupe is unchanged for what it is
- * for: a lost-ack retry re-sends the record the outbox stored, under the id it
- * was stored with. No attempt ⇒ the old spelling, byte for byte (an older phone,
- * and every record already sitting in an outbox from before this change).
+ * Now the id is transport identity only. A lost-ack retry re-sends the record
+ * the outbox stored, under the id it was stored with (db/replica-outbox.ts
+ * `drainBatch` keeps `rec.id`), so the ledger still drops that duplicate. Two
+ * CALLS are two records, and the operation in the body (audit F1) is what the
+ * writer's `usage_effects` claim dedupes on, exactly as for a direct call.
  * Pinned by test/replica-replay-bound.test.ts.
  */
-export function operationRecordId(
-  user_id: string, operation_id: string, kind: UsageEffectKind, is_byok: boolean, attempt_id?: string,
-): string {
-  return `op|${encodeURIComponent(user_id)}|${encodeURIComponent(operation_id)}|${kind}`
-    + `|${is_byok ? 'byok' : 'platform'}`
-    + (attempt_id === undefined || attempt_id === '' ? '' : `|a=${encodeURIComponent(attempt_id)}`);
-}
 
 export interface ForwardingTrackerDeps {
   outbox: ReplicaOutbox;
@@ -114,9 +70,9 @@ export interface ForwardingTrackerDeps {
 }
 
 export function makeForwardingUsageTracker(deps: ForwardingTrackerDeps): UsageTracker {
-  const owe = (write: ForwardedWrite, id?: string): void => {
+  const owe = (write: ForwardedWrite): void => {
     try {
-      deps.outbox.enqueue({ id: id ?? deps.newId(), kind: 'usage', node: deps.nodeId, body: write });
+      deps.outbox.enqueue({ id: deps.newId(), kind: 'usage', node: deps.nodeId, body: write });
     } catch (err) {
       deps.onEnqueueFailed?.(err, write);
     }
@@ -135,10 +91,6 @@ export function makeForwardingUsageTracker(deps: ForwardingTrackerDeps): UsageTr
       // NR-138 item 5 (book 22 §4.10) — not charged ⇒ nothing is owed to the writer: no debit, no claim, no row.
       // This obeys the bridge's verdict; it does not re-derive any billing predicate (the rule above still holds).
       if (failure !== undefined) { logNotCharged(user_id, duration_ms, failure, 'replica'); return; }
-      // PR-2 — a deterministic id ONLY when there is an operation to derive it
-      // from. No operation ⇒ `newId()`, i.e. today's behaviour byte for byte:
-      // an ordinary press has nothing that repeats, and inventing a stable key
-      // for it would make two genuinely separate recordings look like one.
       owe(
         {
           kind: 'usage.stt', user_id, engine, duration_ms, chars,
@@ -161,9 +113,9 @@ export function makeForwardingUsageTracker(deps: ForwardingTrackerDeps): UsageTr
           ...(operation_id === undefined || binding === undefined ? {} : { operation_binding: binding }),
           // NR-224 — measured HERE, on the node that received the audio; the writer settles it against the recording.
           ...(coverage === undefined ? {} : { coverage }),
+          // NR-150 — log only: the writer copies it onto the usage_events row. Never part of the charge or the id.
+          ...(attempt_id === undefined ? {} : { attempt_id }),
         },
-        operation_id === undefined ? undefined
-          : operationRecordId(user_id, operation_id, 'stt', engine.is_byok, attempt_id),
       );
     },
     recordLlmUsage(
@@ -180,9 +132,8 @@ export function makeForwardingUsageTracker(deps: ForwardingTrackerDeps): UsageTr
             && principal.cap_user_id === undefined && principal.integrator_key_id === undefined ? {} : { principal }),
           ...(operation_id === undefined ? {} : { operation_id }),
           ...(operation_id === undefined || binding === undefined ? {} : { operation_binding: binding }),
+          ...(attempt_id === undefined ? {} : { attempt_id }), // NR-150 — log only, as on the STT leg
         },
-        operation_id === undefined ? undefined
-          : operationRecordId(user_id, operation_id, 'llm', engine.is_byok, attempt_id),
       );
     },
     recordQuotaRefusal(

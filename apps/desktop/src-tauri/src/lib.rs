@@ -111,6 +111,9 @@ pub fn socket_config_from_env() -> socket::SocketConfig {
         channel: socket::Channel::Lan,
         admission: None,
         on_dead_transport: None,
+        on_ui_dirty: None,
+        #[cfg(test)]
+        generations: None,
     }
 }
 

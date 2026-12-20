@@ -248,6 +248,7 @@ fn req(origin: inject::InjectOrigin, marker: &str) -> wire::InjectRequest {
         image_mime: None,
         origin,
         origin_stated: true,
+        user_resend: false,
     }
 }
 
@@ -311,6 +312,7 @@ fn dedup_runs_before_the_deferred_gate_so_a_typed_utterance_never_goes_backwards
         image_mime: None,
         origin: inject::InjectOrigin::Deferred,
         origin_stated: true,
+        user_resend: false,
     };
     let out = run_inject(&retry, &allow, &fsm, &dl, &dedup, TargetIntent::LiveForeground).expect("a replay answers");
     assert_eq!(
@@ -742,4 +744,41 @@ fn a_punctuation_key_refused_by_uipi_carries_the_named_code_not_a_plain_failure(
     assert_eq!(runs[1].receipt, KeyReceipt::Ok);
     assert_eq!(payloads, ["。"], "only the positive control typed anything");
     assert_eq!(take_seen().len(), 2);
+}
+
+#[test]
+fn a_punctuation_key_refused_by_password_check_keeps_its_named_code() {
+    use crate::socket::control_row::build_key_receipt;
+    use inject::delivery_test_sink::recording;
+    use inject::field_check::{with_test_facts as with_field_facts, FieldFacts, UiaFocusReading};
+
+    let (allow, fsm, _, _) = locked_env();
+    let pw = FieldFacts {
+        fg_hwnd: 0x1001,
+        fg_pid: 4242,
+        uia: Some(UiaFocusReading {
+            answered: true,
+            is_password: true,
+            pid: 4242,
+            fg_before: 0x1001,
+            fg_after: 0x1001,
+            ..Default::default()
+        }),
+        ..FieldFacts::none()
+    };
+    let mut runs = Vec::new();
+    let payloads = recording(|| {
+        {
+            let _pw = with_field_facts(pw);
+            runs.push(run_control_key("punct_period", &allow, &fsm));
+        }
+        runs.push(run_control_key("punct_period", &allow, &fsm));
+    });
+    assert_eq!(runs[0].receipt, KeyReceipt::NamedRefusal(error_codes::INJECT_SECURE_INPUT_ACTIVE));
+    assert!(runs[0].row.is_none(), "punctuation still mints no row");
+    let frame = build_key_receipt("punct_period", Some("r1"), runs[0].receipt);
+    assert_eq!(frame["ok"], false);
+    assert_eq!(frame["error_code"], error_codes::INJECT_SECURE_INPUT_ACTIVE);
+    assert_eq!(runs[1].receipt, KeyReceipt::Ok);
+    assert_eq!(payloads, ["。"], "only the positive control typed anything");
 }

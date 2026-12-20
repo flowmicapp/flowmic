@@ -129,7 +129,7 @@ describe('🔴 pc:reconnect wiring — writerOnly() truthiness gates the backfil
   it('on a replica, the ack never carries a pcid and the row stays null', async () => {
     preExistingPcRow();
     const socket = fakeSocket('s1');
-    registerPcHandlers(socket as unknown as Socket, {
+    registerPcHandlers(socket as unknown as Socket, { sessions: { closeRotated: () => ({ evicted: 0, pairings: [], pcs: [] }) }, pcAbsence: { note: () => {}, clear: () => {} },
       io, registry, store: new RoomStore() as RoomStore<Socket>,
       resolveActingUser: () => ({ userId: 'default' }),
       writerOnly: makeWriterOnlyGuard(WRITER_URL),
@@ -144,7 +144,7 @@ describe('🔴 pc:reconnect wiring — writerOnly() truthiness gates the backfil
   it('REVERSE CONTROL — the identical reconnect on a writable node DOES backfill', async () => {
     preExistingPcRow();
     const socket = fakeSocket('s2');
-    registerPcHandlers(socket as unknown as Socket, {
+    registerPcHandlers(socket as unknown as Socket, { sessions: { closeRotated: () => ({ evicted: 0, pairings: [], pcs: [] }) }, pcAbsence: { note: () => {}, clear: () => {} },
       io, registry, store: new RoomStore() as RoomStore<Socket>,
       resolveActingUser: () => ({ userId: 'default' }),
       writerOnly: NODE_CAN_WRITE,

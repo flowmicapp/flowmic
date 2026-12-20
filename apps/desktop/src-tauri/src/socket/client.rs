@@ -34,7 +34,7 @@ use serde_json::Value;
 
 use crate::error_codes;
 use crate::events;
-use crate::focus::{self, FocusStateMachine, FocusTracker, WinEventSource, WindowsWinEventSource};
+use crate::focus::{self, FocusStateMachine};
 use crate::forensic;
 use crate::socket::admission::Admission;
 use crate::socket::bridge::{self, BridgeSink};
@@ -46,11 +46,12 @@ use crate::socket::lifecycle;
 use crate::socket::local_inject::InjectHandles;
 use crate::socket::pairing::{self, Pairing, SharedCode, SharedCreds};
 use crate::socket::refusal::AuthFailureHook;
-use crate::socket::pump;
 use crate::socket::reconcile::Reconciler;
 use crate::socket::session_stop;
 use crate::socket::speak_liveness::SpeakLiveness;
 use crate::socket::inject_ops::{run_inject, TargetIntent};
+use crate::socket::session_stop::Admit;
+use crate::socket::dialed::{Dialed, DialedParts};
 use crate::socket::{control_key, presence, row_transit, wire};
 
 pub(in crate::socket) type SharedFsm = Arc<Mutex<FocusStateMachine>>;
@@ -128,6 +129,13 @@ pub struct SocketConfig {
     /// `ensure_dialed` on a spawned thread (Drop joins the pump). `None` skips
     /// reconstruction; the detector still clears `connected` + the handshake.
     pub on_dead_transport: Option<crate::socket::hb_death::DeadTransportHook>,
+    /// Pump-thread notification when link/presence/recording/primary facts changed
+    /// so the single shell publisher can emit UI/tray state from live facts.
+    pub on_ui_dirty: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Isolated per-test generation counter so unit tests can exercise withdrawal
+    /// without mutating global `process_generations()`.
+    #[cfg(test)]
+    pub generations: Option<Arc<crate::socket::session_gen::SessionGenerations>>,
 }
 
 /// A live desktop socket session. Holding it keeps the connection (and the
@@ -146,7 +154,7 @@ pub struct DesktopSocket {
     /// Number of DISTINCT mobiles currently in the room. GA-26: this is the
     /// Reconciler's presence-SET size, mirrored into an atomic so the pump and
     /// the capsule read it lock-free — nothing but the Reconciler writes it.
-    mobile_count: Arc<AtomicUsize>,
+    pub(in crate::socket) mobile_count: Arc<AtomicUsize>,
     /// v0.2.4 — the SAME socket-level flag the pump reads, kept here so the
     /// current state can be PULLED as well as pushed.
     ///
@@ -162,7 +170,7 @@ pub struct DesktopSocket {
     ///
     /// A push-only state with no way to ask is unrecoverable by construction.
     /// This field is what makes `connection_snapshot` possible.
-    connected: Arc<AtomicBool>,
+    pub(in crate::socket) connected: Arc<AtomicBool>,
     /// RV-34 — the auth surface, kept so 「服务器认了我吗」("did the server recognize me") can be PULLED as well as
     /// pushed. `is_registered()` below reads its handshake judgment, not the token.
     /// `pub(in crate::socket)` since 0.2.66 so `outbound.rs` can reach the PCID cell
@@ -176,8 +184,14 @@ pub struct DesktopSocket {
     // the TYPE is `pub(crate)` (see local_inject.rs) so callers outside the
     // socket module can hold a cloned bundle, not the field itself.
     pub(in crate::socket) inject: InjectHandles,
-    stop: Arc<AtomicBool>,
-    pump: Option<JoinHandle<()>>,
+    pub(in crate::socket) stop: Arc<AtomicBool>,
+    pub(in crate::socket) recording: Arc<AtomicBool>,
+    pub(in crate::socket) reconciler: Arc<Reconciler>,
+    pub(in crate::socket) session_bridge: Arc<bridge::SessionBridge>,
+    pub(in crate::socket) transport_lost: crate::socket::link_probe::TransportLost,
+    pub(in crate::socket) pump: Option<JoinHandle<()>>,
+    #[cfg(test)]
+    pub(in crate::socket) on_disconnect: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl DesktopSocket {
@@ -250,8 +264,20 @@ impl DesktopSocket {
         self.pairing.mark_transient_close();
     }
 
+    /// Mark this session closing and stop its pump BEFORE dropping it off-thread
+    /// so no handshake, rebuild, or UI/tray emit can race a replacement session.
+    pub fn begin_closing(&self) {
+        self.pairing.begin_closing();
+        self.stop.store(true, Ordering::SeqCst);
+        self.session_bridge.close();
+    }
+
     /// Stop the pump and disconnect.
     pub fn disconnect(&mut self) {
+        #[cfg(test)]
+        if let Some(ref hook) = self.on_disconnect {
+            hook();
+        }
         // F-3 Fix#1 — FIRST, and before the library is told anything: from here on
         // this session may not hand the server another `pc:register`/`pc:reconnect`.
         // `rust_socketio` 0.6's polling thread is a CLONE of the client, so the call
@@ -261,8 +287,7 @@ impl DesktopSocket {
         // disconnect itself provokes races the flag. Full account, including why
         // this is correct under both branches of the still-open F-3 room-ownership
         // question, is at `socket::pairing::Pairing::begin_closing`.
-        self.pairing.begin_closing();
-        self.stop.store(true, Ordering::SeqCst);
+        self.begin_closing();
         // D-MKT-21: that polling thread now ends itself when this close is final
         // (the `error` handler, socket::session_stop). This keeps a handle on the one
         // kind of close that may still come back, so a sign-out can reach it.
@@ -291,7 +316,23 @@ pub(super) fn now_millis() -> i64 {
 ///
 /// Err is boxed: `rust_socketio::Error` is ≥136 bytes; keeping it unboxed
 /// trips `clippy::result_large_err`. Call sites only Display the error.
+///
+/// Runs both halves on the calling thread, which must then be the thread the focus
+/// hook may live on (see `Dialed::finish`). The app does not call this: its funnel
+/// (`shell::channel_session`) runs `dial` on a worker and only `finish` on the main
+/// thread.
 pub fn connect(config: SocketConfig) -> Result<DesktopSocket, Box<rust_socketio::Error>> {
+    Ok(dial(config, None)?.finish())
+}
+
+/// DN-3 — the slow half of [`connect`]: build the session and wait for the transport.
+/// Safe on any thread; nothing here touches the focus hook. The result is a
+/// [`Dialed`] that becomes a live session only through `Dialed::finish`; dropping it
+/// closes the transport instead.
+///
+/// `admit` is asked by the `open` handler before it registers; `false` ends that
+/// session there (socket::dial_slot, socket::session_stop).
+pub fn dial(config: SocketConfig, admit: Option<Admit>) -> Result<Dialed, Box<rust_socketio::Error>> {
     // Forensics is on from the first line (07 §10: "新版必须第一天就带" — "a new
     // version must carry it from day one"). Idempotent;
     // observation only — a failed init eprintln's once and never blocks the connect.
@@ -336,14 +377,14 @@ pub fn connect(config: SocketConfig) -> Result<DesktopSocket, Box<rust_socketio:
     // sys:ping and report joins — that is the entire point of keeping it resident).
     let admission = config.admission.clone();
     let my_channel = config.channel;
-    let gate = PrimaryGate { admission: admission.clone(), channel: my_channel };
     // Presence reconciler (07 §6): shares `mobile_count` with the pump/focus
     // gating, owns the JOINED_SUPPRESS window + ReconcileGate.
     let reconciler: SharedReconciler = Arc::new(Reconciler::new(mobile_count.clone()));
     let allowlist = Arc::new(config.inject_foreground_allowlist);
-    // WP-R2-2 frontend bridge — cloned (Arc) into each forwarding handler; `None`
-    // in headless test/example builds so the socket core is unchanged there.
-    let bridge = config.bridge;
+    // WP-R2-2 frontend bridge — gated per-session so `begin_closing()` drains and
+    // silences every callback and pump emit; `None` in headless test/example builds.
+    let session_bridge = bridge::SessionBridge::new(config.bridge);
+    let bridge = session_bridge.sink();
     // Socket-level connected flag: set by open, cleared by close/error, read by
     // the pump so it forwards a CONNECTION transition to the frontend.
     let connected = Arc::new(AtomicBool::new(false));
@@ -358,14 +399,8 @@ pub fn connect(config: SocketConfig) -> Result<DesktopSocket, Box<rust_socketio:
     // F-1: "did this hold end with nothing to inject" — the OTHER exit from the
     // SPEAKING lock, observed by audio:stop + stt:final and acted on by the pump.
     let empty_final = crate::socket::empty_final::EmptyFinalLatch::new();
-    if let Some(seed) = WindowsWinEventSource.seed_current() {
-        let n = now_millis().max(0) as u64;
-        let _ = fsm.lock().unwrap().handle(seed, n);
-    }
-    // Installs the OS hook on THIS thread (in the app: the Tauri main thread,
-    // whose event loop dispatches the OUTOFCONTEXT callback that fills the
-    // channel). The tracker is moved into the pump, which drains + unhooks it.
-    let tracker = FocusTracker::start(WindowsWinEventSource);
+    // DN-3: the seed and the OS hook moved to `Dialed::finish` (socket/dialed.rs),
+    // which runs on the main thread once the connect below has come back.
 
     // The auth surface (register/reconnect + the refusal report) in one owner.
     // RV-新C: it also carries THIS session's channel + the shared capsule latch, so a
@@ -373,6 +408,13 @@ pub fn connect(config: SocketConfig) -> Result<DesktopSocket, Box<rust_socketio:
     // it. Before this, that roster reached the presence Reconciler only, and a phone
     // already in the room at startup left `primary` on the construction default for
     // the whole session — see Admission::observe_roster.
+    #[cfg(test)]
+    let generations = config
+        .generations
+        .clone()
+        .unwrap_or_else(crate::socket::session_gen::process_generations);
+    #[cfg(not(test))]
+    let generations = crate::socket::session_gen::process_generations();
     let pairing = Pairing::new(
         creds.clone(),
         path.clone(),
@@ -380,17 +422,18 @@ pub fn connect(config: SocketConfig) -> Result<DesktopSocket, Box<rust_socketio:
         config.auth_failure.clone(),
         my_channel,
         admission.clone(),
-        // W8-2: the process-wide construction counter — what lets an EARLIER
-        // closing session on this channel see that this one replaced it (and a
-        // closing session with no replacement see that nobody did).
-        crate::socket::session_gen::process_generations(),
+        generations,
     );
+    let gate = PrimaryGate::for_session(admission.clone(), my_channel, pairing.clone());
 
+    let relay_url = config.url.clone();
     let mut builder = ClientBuilder::new(config.url)
         .transport_type(TransportType::Websocket)
-        .reconnect(true)
-        .reconnect_on_disconnect(true)
-        .reconnect_delay(1_000, 30_000);
+        // DN-2: one owner of reconnecting. The library's own ladder never resets its
+        // back-off and stops sleeping after 15 minutes; a lost transport now ends this
+        // session (lifecycle::wire_error) and socket::redial dials the next one.
+        .reconnect(false)
+        .reconnect_on_disconnect(false);
 
     // ── R6 T-2: the Cloud Key rides the handshake as `auth:{jwt}` (04 §2). The LAN
     //    channel passes `None` and NO auth object is attached at all, so its
@@ -401,10 +444,13 @@ pub fn connect(config: SocketConfig) -> Result<DesktopSocket, Box<rust_socketio:
 
     // ── open/close: the transport's own lifecycle events, split into
     //    lifecycle.rs at this file's 800-line cap (see that file's header). ──
-    builder = lifecycle::wire_open(builder, pairing.clone(), reconciler.clone(), connected.clone());
-    builder = lifecycle::wire_close(builder, pairing.clone(), connected.clone());
-    builder = lifecycle::wire_error(builder, pairing.clone());
-    builder = lifecycle::wire_any(builder, pairing.clone());
+    builder = lifecycle::wire_open(builder, pairing.clone(), reconciler.clone(), connected.clone(), admit);
+    let transport_lost = crate::socket::link_probe::TransportLost::default();
+    builder = lifecycle::wire_close(builder, pairing.clone(), connected.clone(), transport_lost.clone());
+    builder = lifecycle::wire_error(builder, pairing.clone(), connected.clone(), transport_lost.clone());
+    // DN-1: every event from the relay also stamps "the relay answered" for the probe.
+    let relay_answer = crate::socket::link_probe::RelayAnswer::default();
+    builder = lifecycle::wire_any(builder, pairing.clone(), relay_answer.clone());
 
     // ── capsule fan-out (stt:*) + timeline fan-out (history:*) + settings peer
     //    broadcast — each forwarded verbatim to the Vue windows (07 §4/§9). ──
@@ -695,51 +741,17 @@ pub fn connect(config: SocketConfig) -> Result<DesktopSocket, Box<rust_socketio:
     // `mobile_id`, a SET and not a counter) and for why a REFUSED second phone is
     // told to go away on the wire instead of being left recording into a capsule
     // it will never own.
-    builder = presence::on_mobile_presence(builder, reconciler.clone(), admission.clone(), my_channel);
+    builder = presence::on_mobile_presence(
+        builder,
+        reconciler.clone(),
+        admission.clone(),
+        my_channel,
+        pairing.clone(),
+    );
 
     let client = builder.connect().map_err(Box::new)?;
 
-    // W8-2: only NOW does this session count as a successor — after the dial
-    // succeeded. Marking at `Pairing::new` would let a FAILED dial silence every
-    // earlier closing session forever on the strength of a session that was never
-    // born (the exact state the counter exists to end).
-    pairing.mark_constructed();
-
-    // ── pump (socket::pump): drain focus events → FSM, 32s SPEAKING-lock watchdog,
-    //    heartbeat, change-only mobile-gated focus:state mirror, CONNECTION forward.
-    //    The tracker is moved into the pump (dropping it unhooks the WinEvent). ──
-    let stop = Arc::new(AtomicBool::new(false));
-    let pump = pump::spawn(
-        client.clone(),
-        creds.clone(),
-        mobile_count.clone(),
-        stop.clone(),
-        fsm.clone(),
-        lock_deadline.clone(),
-        bridge.clone(),
-        connected.clone(),
-        tracker,
-        my_channel,
-        admission.clone(),
-        // RV-26: the pump's register watchdog re-emits pc:register when this
-        // socket's ack is lost while the connection stays up — the `open` handler
-        // above is otherwise the ONLY sender, and it only runs on a connection edge.
-        // RV-34: the pump ALSO reads this handle's handshake judgment for the
-        // CONNECTION frame, the tray and the focus:state gate.
-        pairing.clone(),
-        // RV-08: the watchdog's re-emitted pc:register carries a roster in its ack
-        // like every other register does, so it needs the same presence set.
-        reconciler.clone(),
-        // F3: the audio-liveness clock the handlers above feed, for the STATE watchdog.
-        liveness,
-        // F-1: the empty-utterance latch the audio:stop + stt:final handlers above feed.
-        empty_final,
-        // WP2 Card 7: consecutive heartbeat-emit failures rebuild the session
-        // through ensure_dialed so this `open` handler re-enters the room.
-        config.on_dead_transport,
-    );
-
-    Ok(DesktopSocket {
+    Ok(Dialed::new(DialedParts {
         client,
         creds,
         short_code,
@@ -754,9 +766,20 @@ pub fn connect(config: SocketConfig) -> Result<DesktopSocket, Box<rust_socketio:
             lock_deadline: lock_deadline.clone(),
             deduper: deduper.clone(),
         },
-        stop,
-        pump: Some(pump),
-    })
+        fsm,
+        lock_deadline,
+        session_bridge,
+        channel: my_channel,
+        admission,
+        reconciler,
+        liveness,
+        empty_final,
+        on_dead_transport: config.on_dead_transport,
+        on_ui_dirty: config.on_ui_dirty,
+        relay_url,
+        relay_answer,
+        transport_lost,
+    }))
 }
 
 #[cfg(test)]

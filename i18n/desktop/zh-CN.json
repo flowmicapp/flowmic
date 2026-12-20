@@ -728,6 +728,20 @@
     "injectFailReason.INJECT_WAYLAND_UNSUPPORTED": "'Wayland 环境下无法向其他窗口输入'",
     "injectFailReason.INJECT_DISPLAY_UNAVAILABLE": "'当前显示环境下无法输入'",
     "injectFailReason.INJECT_SUBMISSION_UNCERTAIN": "'部分文本可能已输入。'",
-    "openSourceLicenses": "'开源许可'"
+    "openSourceLicenses": "'开源许可'",
+    "injectFailReasonFull.INJECT_FOCUS_LOST": "'未找到可输入的窗口，没有输入任何内容。文本已留在本条记录中，点击目标输入框后按「重新注入」即可。'",
+    "injectFailReasonFull.INJECT_TARGET_INVALID": "'这段文本超出单次输入长度上限，未输入任何内容。完整文本已留在本条记录中。'",
+    "injectFailReasonFull.INJECT_CLIPBOARD_FAIL": "'粘贴未能完成，内容未进入当前窗口。文本已留在本条记录中，若输入法候选框仍打开或有未上屏的词，请先确认或关闭，再按「重新注入」。'",
+    "injectFailReasonFull.INJECT_SENDINPUT_FAIL": "'向窗口输入失败，未输入任何内容。文本已留在本条记录中，可按「重新注入」再试一次。'",
+    "injectFailReasonFull.INJECT_DEFERRED_NOT_AUTOINJECTED": "'这条消息稍晚送达，当前窗口可能已切换，FlowMic 特意未自动输入。文本已留在本条记录中，将光标放好后按「重新注入」即可。'",
+    "injectFailReasonFull.INJECT_SELF_WINDOW_NO_INPUT": "'当时处于前台的是 FlowMic 自身窗口且光标不在输入框内，未输入任何内容。点击目标输入框后按「重新注入」即可。'",
+    "injectFailReasonFull.INJECT_NO_TEXT_TARGET": "'当前窗口当时没有可输入的位置（如正打开菜单或无键盘焦点），为免误触快捷键未做输入。文本已留在本条记录中，将光标放入输入框后按「重新注入」即可。'",
+    "injectFailReasonFull.INJECT_IMAGE_UNSUPPORTED": "'此图片格式不受支持或体积过大，未能粘贴到窗口中。图片已留在本条记录中。'",
+    "injectFailReasonFull.INJECT_SECURE_INPUT_ACTIVE": "'系统正处于安全输入状态（如密码框），会拦截应用发出的按键，未输入任何内容。文本已留在本条记录中，移出该输入框后按「重新注入」即可。'",
+    "injectFailReasonFull.INJECT_NO_ACCESSIBILITY": "'FlowMic 无「辅助功能」权限，按键被系统丢弃，未输入任何内容。文本已留在本条记录，在「系统设置 ▸ 隐私与安全性 ▸ 辅助功能」开启 FlowMic 后按「重新注入」。'",
+    "injectFailReasonFull.INJECT_TARGET_ELEVATED": "'当前窗口正以管理员身份运行，Windows 不允许 FlowMic 向其输入，未键入任何内容。文本已留在本条记录中，切换到其他窗口后按「重新注入」即可。'",
+    "injectFailReasonFull.INJECT_WAYLAND_UNSUPPORTED": "'当前 Wayland 会话下 FlowMic 无法向其他应用输入，未输入任何内容。文本已留在本条记录中，可点「复制」后手动粘贴。'",
+    "injectFailReasonFull.INJECT_DISPLAY_UNAVAILABLE": "'未检测到受支持的显示环境，未输入任何内容。文本已留在本条记录中，可点「复制」后手动粘贴。'",
+    "injectFailReasonFull.INJECT_SUBMISSION_UNCERTAIN": "'已向当前窗口发出文本，但未能确认全部送达，窗口中可能已有一部分或全部内容。为免重复输入，FlowMic 未再自动重试；请先查看窗口，若有缺失再按「重新注入」。'"
   }
 }

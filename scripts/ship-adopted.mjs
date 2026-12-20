@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { findCrossMachineArtifacts, KEEP_FLAG } from './publish-adopted-artifact-gate.mjs';
+import { findCrossMachineArtifacts, hostRoundPlatform, KEEP_FLAG } from './publish-adopted-artifact-gate.mjs';
 
 /**
  * Whether PUBLISH must be told to carry a cross-machine artifact through its
@@ -35,8 +35,8 @@ import { findCrossMachineArtifacts, KEEP_FLAG } from './publish-adopted-artifact
  * @throws  when something is at risk but unverifiable — the message names the
  *          file and what disagreed.
  */
-export function adoptedKeepDecision({ outDir, version, readBytes = (f) => readFileSync(f) }) {
-  const { atRisk } = findCrossMachineArtifacts({ outDir, version });
+export function adoptedKeepDecision({ outDir, version, roundPlatform = hostRoundPlatform(), readBytes = (f) => readFileSync(f) }) {
+  const { atRisk } = findCrossMachineArtifacts({ outDir, version, roundPlatform });
   if (atRisk.length === 0) {
     return { keepAdopted: false, kept: [], why: `no cross-machine artifact for ${version} in publish/` };
   }

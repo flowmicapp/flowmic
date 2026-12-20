@@ -11,6 +11,7 @@ import {
   polishFinalText,
   polishWireSignal,
 } from '../src/stt/stt-polish';
+import { LlmCircuitBreaker, type LlmRoute } from '../src/compose/llm-fallback';
 import { log } from '../src/log';
 
 const cfg: LlmConfig = { protocol: 'openai-compatible', endpoint: 'http://synthetic.invalid', model: 'synthetic', api_key: 'unused' };
@@ -147,5 +148,94 @@ describe('the existing stt.polish.timing line records the fallback', () => {
     await new Promise((r) => setImmediate(r));
     const lines = vi.mocked(log.info).mock.calls.filter((c) => c[0] === 'stt.polish.guard').map((c) => c[1] as Record<string, unknown>);
     expect(lines.map((l) => l.self_correction)).toEqual([true]);
+  });
+});
+
+describe('polishFinalText setup throw, retry throw, and logging throw resilience', () => {
+  it('preserves first-attempt usage when strict retry throws on llmRoute getter', async () => {
+    let routeReads = 0;
+    const r = await polishFinalText(RAW, cfg, {
+      strength: 'smooth',
+      get llmRoute() {
+        routeReads += 1;
+        if (routeReads > 1) throw new Error('llmRoute getter boom on strict retry');
+        return undefined;
+      },
+      streamerFor: () => async function* () {
+        yield { kind: 'done', full: SMOOTH_OUT, finish_reason: 'stop', usage: { tokens_in: 120, tokens_out: 30 } };
+      },
+    });
+    expect(r.text).toBe(RAW);
+    expect(r.skipReason).toBe('guard_reject');
+    expect(r.usage).toEqual({ tokensIn: 120, tokensOut: 30 });
+  });
+
+  it('preserves first-attempt usage when strict retry throws on scenarioBlock getter', async () => {
+    let reads = 0;
+    const r = await polishFinalText(RAW, cfg, {
+      strength: 'smooth',
+      get scenarioBlock() {
+        reads += 1;
+        if (reads >= 3) throw new Error('scenarioBlock getter boom on strict retry');
+        return '';
+      },
+      streamerFor: () => async function* () {
+        yield { kind: 'done', full: SMOOTH_OUT, finish_reason: 'stop', usage: { tokens_in: 99, tokens_out: 11 } };
+      },
+    });
+    expect(r.text).toBe(RAW);
+    expect(r.skipReason).toBe('guard_reject');
+    expect(r.usage).toEqual({ tokensIn: 99, tokensOut: 11 });
+  });
+
+  it('returns exception skip instead of rejecting when polish deps getter throws on setup', async () => {
+    const r = await polishFinalText(RAW, cfg, {
+      get strength(): never { throw new Error('strength getter boom'); },
+    });
+    expect(r.text).toBe(RAW);
+    expect(r.applied).toBe(false);
+    expect(r.reason).toBe('exception');
+    expect(r.skipReason).toBe('llm_error');
+  });
+
+  it('preserves timeout reason and usage when log.warn throws', async () => {
+    vi.mocked(log.warn).mockImplementation(() => { throw new Error('warn logger boom'); });
+    const r = await polishFinalText(RAW, cfg, {
+      streamerFor: () => async function* () {
+        yield { kind: 'error', code: 'LLM_TIMEOUT', message: 'slow', usage: { tokens_in: 14, tokens_out: 0 } };
+      },
+    });
+    expect(r.text).toBe(RAW);
+    expect(r.skipReason).toBe('timeout');
+    expect(r.usage).toEqual({ tokensIn: 14, tokensOut: 0 });
+  });
+
+  it('preserves cache-hit guard_reject when log.warn throws', async () => {
+    const ok = await polishFinalText('打开飞麦克', cfg, {
+      streamerFor: () => async function* () { yield { kind: 'done', full: '打开FlowMic' }; },
+    });
+    expect(ok.applied).toBe(true);
+    vi.mocked(log.warn).mockImplementation(() => { throw new Error('warn logger boom'); });
+    const rejected = await polishFinalText('打开飞麦克', cfg, { protectedTerms: ['飞麦克'] });
+    expect(rejected.text).toBe('打开飞麦克');
+    expect(rejected.skipReason).toBe('guard_reject');
+  });
+
+  it('releases half-open probe slot when polishAttempt setup throws before streaming', async () => {
+    let now = 1_000_000;
+    const breaker = new LlmCircuitBreaker({ now: () => now, threshold: 1, openMs: 1_000 });
+    breaker.record('main', 'fail'); // opens breaker
+    now += 1_000; // transitions to half-open on next acquire()
+    const llmRoute: LlmRoute = {
+      fallback: { cfg, streamEnv: {} },
+      breaker,
+      minMs: 600,
+    };
+    const r = await polishFinalText(RAW, cfg, {
+      llmRoute,
+      get scenarioBlock(): string { throw new Error('prompt getter boom'); },
+    });
+    expect(r.skipReason).toBe('llm_error');
+    expect(breaker.snapshot().probeInFlight).toBe(false);
   });
 });

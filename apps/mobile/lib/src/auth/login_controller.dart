@@ -392,14 +392,20 @@ class LoginController extends ChangeNotifier {
   /// self-closing); a jti denylist is W4-4, no longer merely deferred but a hard
   /// prerequisite for the paid-launch / public-release gates. The copy says
   /// exactly that and nothing more.
-  Future<void> logout() async {
+  /// Runs the pre-account-change hook synchronously under the outgoing account
+  /// (e.g. before tearing down the cloud room in `ConnectionsController.signOutCloud`).
+  Future<void>? prepareAccountChange() => _beforeAccountChange();
+
+  Future<void> logout({bool beforeHookAlreadyRan = false}) async {
     // ── 0. a recording in progress ends under THIS account (RC-S follow-up) ─
     // Card RC6 — and a recovery attempt's discard stop is acknowledged while
     // the account and its socket still exist. The ONE await allowed ahead of
     // step 1, bounded by [kAccountChangeAckWait] and unable to fail; a
     // sign-out without anything to acknowledge stays synchronous.
-    final Future<void>? ack = _beforeAccountChange();
-    if (ack != null) await ack;
+    if (!beforeHookAlreadyRan) {
+      final Future<void>? ack = _beforeAccountChange();
+      if (ack != null) await ack;
+    }
     // ── 1. local, unconditional, and BEFORE any other await ────────────────
     // In-memory first so nothing — not a wedged secure store, not a dead
     // socket — can leave the session alive behind a pending future. `jwt` (the

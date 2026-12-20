@@ -34,7 +34,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { portableZipName } from './pack-portable.mjs';
-import { readValidReceipt, MAX_AGE_MS } from './gate-receipt.mjs';
+import { readValidReceipt } from './gate-receipt.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(HERE, '..');
@@ -161,7 +161,7 @@ export async function rows() {
     label: 'verify:delivery proved for this exact tree',
     state: proof.ok ? DONE : TODO,
     detail: proof.ok
-      ? `proved ${Math.round(proof.ageMs / 60000)} min ago for ${proof.receipt.sha.slice(0, 12)} (valid for ${Math.round(MAX_AGE_MS / 60000)} min)`
+      ? `proved ${Math.round(proof.ageMs / 60000)} min ago for ${proof.receipt.sha.slice(0, 12)} (valid while this tree, HEAD and toolchain stay as they are)`
       : proof.reason,
     next: 'pnpm verify:delivery',
   });

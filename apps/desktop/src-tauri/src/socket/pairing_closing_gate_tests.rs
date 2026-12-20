@@ -308,6 +308,7 @@ fn a_transient_cloud_close_releases_like_lan_once_stale() {
 fn only_a_close_that_can_never_speak_again_is_final() {
     use crate::socket::session_gen::closing_is_final;
     // Arguments: channel, my generation, latest generation, transient.
+    assert!(closing_is_final(Channel::Lan, 0, 0, false), "unconstructed dial is final");
     assert!(closing_is_final(Channel::Lan, 1, 2, false), "a successor exists");
     assert!(closing_is_final(Channel::Lan, 1, 2, true), "a successor beats transient");
     assert!(closing_is_final(Channel::Cloud, 1, 2, true), "a sign-out supersedes W8-2 too");

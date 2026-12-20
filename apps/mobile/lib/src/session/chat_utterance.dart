@@ -398,6 +398,17 @@ Future<void> _deliverDirect(
   // send a sentence because we could not also persist it would turn a weaker
   // retry story into a failed delivery the user can see.
   final UtteranceTiming? timing = c.session.timings.forRequest(entry.clientId);
+  // 🔴 NR-249 — the queue sends this frame for us, right after the item is on
+  // disk and BEFORE its capacity scan and derived refresh (both read the whole
+  // pending table). Null ⇒ not sent yet (refused at the door, below).
+  bool? sent;
+  bool send(String? targetPcId) {
+    sent = false;
+    final bool ok = _emitDirect(c, entry, source, targetPcId: targetPcId);
+    if (ok) timing?.mark(UtteranceMark.injectEmit);
+    return sent = ok;
+  }
+
   timing?.mark(UtteranceMark.enqueueStart);
   final OutboxItem? queued = await c.outbox.enqueueText(
     requestId: entry.clientId,
@@ -416,14 +427,31 @@ Future<void> _deliverDirect(
     // 「说了多久」("how long did they speak"). Null on rows that never had one —
     // absence, not 0.
     durationMs: entry.durationMs,
+    sendFirstFrameWithTarget: (String? targetPcId) => send(targetPcId),
   );
   timing?.mark(UtteranceMark.enqueueDone);
   diag('utterance.direct_enqueued', <String, Object?>{
     'request_id': entry.clientId,
     'durable': queued != null,
   });
+  // Refused at the door (queued == null): this emit is still the delivery's one
+  // chance. If queued != null and sent == null, the outbox held the first
+  // frame because the live connection did not match the frozen destination.
+  final bool ok = sent ?? (queued == null ? send(c.targetPcId) : false);
+  if (ok) return;
+  _onDirectEmitFailed(c, entry, queued);
+}
 
-  final bool ok = c.composeGate.emitInject(
+/// The direct-send frame itself (08 §5). Split out of [_deliverDirect] so the
+/// queue can send it the moment the item is durable (NR-249); every field and
+/// every note below is unchanged.
+bool _emitDirect(
+  ChatController c,
+  TimelineEntry entry,
+  InjectSource source, {
+  required String? targetPcId,
+}) =>
+  c.composeGate.emitInject(
     InjectRequestPayload(
       text: entry.displayText,
       source: source,
@@ -503,11 +531,15 @@ Future<void> _deliverDirect(
       deviceLabel: cachedDeviceLabel(),
       // 🔴 no-crosstalk red line. Null (⇒ omitted) is honest, not a guess —
       // see PttSession.pcId's doc for when that is still possible.
-      targetPcId: c.targetPcId,
+      targetPcId: targetPcId,
     ),
   );
-  if (ok) timing?.mark(UtteranceMark.injectEmit);
-  if (ok) return;
+
+void _onDirectEmitFailed(
+  ChatController c,
+  TimelineEntry entry,
+  OutboxItem? queued,
+) {
   // ── 🔴 card B2-H (P1-3) — A DIRECT-SEND WIRE FAILURE MUST NOT OUTRUN THE
   // QUEUE'S OWN VERDICT ──────────────────────────────────────────────────────
   //

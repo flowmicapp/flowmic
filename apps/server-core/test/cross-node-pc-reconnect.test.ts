@@ -192,7 +192,7 @@ const MACHINE_UID = 'ma-0123456789abcdef';
 // file.
 function wirePcOnReplica(seam?: TokenReadThrough): FakeSocket {
   const socket = new FakeSocket('sock-pc-1');
-  registerPcHandlers(socket as unknown as Socket, {
+  registerPcHandlers(socket as unknown as Socket, { sessions: { closeRotated: () => ({ evicted: 0, pairings: [], pcs: [] }) }, pcAbsence: { note: () => {}, clear: () => {} },
     io: {} as Server,
     registry: replica.registry,
     store: new RoomStore() as RoomStore<Socket>,

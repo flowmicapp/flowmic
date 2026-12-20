@@ -5,6 +5,8 @@
 //     node scripts/adopt-artifact.mjs <path> --sha256 <hash> --platform macos-arm64
 //     node scripts/adopt-artifact.mjs <path> --sha256 <hash> --dry-run
 //     node scripts/adopt-artifact.mjs FlowMic_<v>_amd64.deb --sha256 <hash>   (NR-107)
+//     node scripts/adopt-artifact.mjs FlowMic_<v>_x64_en-US.msi --sha256 <hash> --windows-attestation windows-attestation.json
+//     node scripts/adopt-artifact.mjs FlowMic-<v>-portable-windows-x64.zip --sha256 <hash> --windows-attestation windows-attestation.json
 //
 // ── the problem this exists for ─────────────────────────────────────────────
 //
@@ -51,6 +53,15 @@
 // · When the source filename carries no version, it CANNOT cross-check the
 //   version it is about to write into the name, and says so on every run
 //   rather than letting the filename quietly speak for bytes nobody asked.
+// · When --windows-attestation <path> is used off Windows (for a direct MSI
+//   or windows-x64 zip staged by scripts/windows-stage.mjs), this script
+//   verifies the attestation schema, host.platform === 'win32', pinned
+//   signer.thumbprint (empty-env signingConfig), expected signtool verifier
+//   controls ({ ok: true, positive: 'ok', negative: 'unsigned' }), round
+//   version, commit === git rev-parse HEAD, the file's name/kind/bytes/sha256,
+//   and --sha256 agreement. It TRUSTS the Windows build box's verdict and does
+//   NOT re-verify an Authenticode signature on this non-Windows host. A
+//   store-variant MSI (*_store.msi) is never adoptable into publish/.
 //
 // ── NR-107: the Linux .deb and the no-DEV: rule ──────────────────────────────
 //
@@ -63,14 +74,31 @@
 // opened to refuse any `DEV:` placeholder in its launcher or README-LINUX.txt
 // (scripts/linux-dev-copy-gate.mjs); the .deb carries neither file.
 
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { assertLinuxZipHasNoDevCopy } from './linux-dev-copy-gate.mjs';
-import { PORTABLE_PLATFORMS, linuxDebName, portableZipName, resolveArchiver, sidecarLine } from './pack-portable.mjs';
-import { verifyWindowsPortableZipSigned } from './windows-signature-gate.mjs';
+import { verifyLinuxShippedBytes } from './linux-shipped-bytes-gate.mjs';
+import {
+  PORTABLE_PLATFORMS,
+  WINDOWS_ATTESTATION_SCHEMA,
+  directMsiName,
+  isStoreMsiName,
+  linuxDebName,
+  parseDirectMsiName,
+  portableZipName,
+  sidecarLine,
+} from './pack-portable.mjs';
+import { BUNDLED_NODE } from './vendor/bundled-node.mjs';
+import {
+  EXPECTED_VERIFIER_CONTROLS,
+  verifyWindowsArtifactsSigned,
+  verifyWindowsPortableZipSigned,
+} from './windows-signature-gate.mjs';
+import { signingConfig } from './windows-signing.mjs';
 
 /** Debian binary package: an ar(1) archive whose first member is `debian-binary`. */
 export function looksLikeDeb(bytes) {
@@ -153,9 +181,166 @@ export function checkVersionAgreement(sourceName, version) {
   return { verified: true, note: `✓ source filename agrees with the reference version (${version})` };
 }
 
+function readRepoHead(repoRoot) {
+  const r = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot, encoding: 'utf8', windowsHide: true });
+  if (r.error || r.status !== 0) {
+    throw new AdoptError(
+      `cannot read git rev-parse HEAD in ${repoRoot}: ${(r.stderr || r.error?.message || `exit ${r.status}`).trim()}`,
+    );
+  }
+  const sha = r.stdout.trim();
+  if (!/^[0-9a-f]{40}$/.test(sha)) {
+    throw new AdoptError(`git rev-parse HEAD in ${repoRoot} returned invalid sha ${JSON.stringify(sha)}`);
+  }
+  return sha;
+}
+
+/** Read 40-char HEAD commit SHA from `repoRoot`, or null if unavailable. */
+export function readRepoHeadSha(repoRoot = ROOT) {
+  try {
+    return readRepoHead(repoRoot);
+  } catch {
+    return null;
+  }
+}
+
+/** Validate a windows-attestation.json written by scripts/windows-stage.mjs. */
+export function verifyWindowsAttestation({
+  attestationPath,
+  sourceName,
+  expectedKind,
+  actualBytes,
+  actualSha256,
+  version,
+  repoRoot = ROOT,
+  expectedCommit = undefined,
+}) {
+  if (typeof attestationPath !== 'string' || attestationPath.trim() === '') {
+    throw new AdoptError('missing --windows-attestation <path> value.');
+  }
+  if (!existsSync(attestationPath) || !statSync(attestationPath).isFile()) {
+    throw new AdoptError(`--windows-attestation file not found: ${attestationPath}`);
+  }
+  let att;
+  try {
+    att = JSON.parse(readFileSync(attestationPath, 'utf8'));
+  } catch (e) {
+    throw new AdoptError(`--windows-attestation is not valid JSON (${attestationPath}): ${e.message}`);
+  }
+  if (!att || typeof att !== 'object' || Array.isArray(att)) {
+    throw new AdoptError(`--windows-attestation must be a JSON object (${attestationPath}).`);
+  }
+  if (att.schema !== WINDOWS_ATTESTATION_SCHEMA) {
+    throw new AdoptError(
+      `attestation field "schema" mismatch: expected ${JSON.stringify(WINDOWS_ATTESTATION_SCHEMA)}, got ${JSON.stringify(att.schema)}.`,
+    );
+  }
+  if (att.host?.platform !== 'win32') {
+    throw new AdoptError(
+      `attestation field "host.platform" mismatch: expected "win32", got ${JSON.stringify(att.host?.platform)}.`,
+    );
+  }
+  // `{}` not `process.env`: an env override must not redefine our signing cert.
+  const expectedThumbprint = signingConfig({}).thumbprint;
+  const signerThumbprint = att.signer?.thumbprint;
+  if (typeof signerThumbprint !== 'string' || signerThumbprint.trim() === '') {
+    throw new AdoptError('attestation field "signer.thumbprint" is missing or empty.');
+  }
+  if (signerThumbprint !== expectedThumbprint) {
+    throw new AdoptError(
+      `attestation field "signer.thumbprint" mismatch: expected ${JSON.stringify(expectedThumbprint)}, got ${JSON.stringify(signerThumbprint)}.`,
+    );
+  }
+  if (!att.controls || typeof att.controls !== 'object' || Array.isArray(att.controls)) {
+    throw new AdoptError('attestation field "controls" must be an object.');
+  }
+  if (att.controls.positive !== EXPECTED_VERIFIER_CONTROLS.positive) {
+    throw new AdoptError(
+      `attestation field "controls.positive" must be ${JSON.stringify(EXPECTED_VERIFIER_CONTROLS.positive)}, got ${JSON.stringify(att.controls.positive)} (verifier control failed or was blind).`,
+    );
+  }
+  if (att.controls.negative !== EXPECTED_VERIFIER_CONTROLS.negative) {
+    throw new AdoptError(
+      `attestation field "controls.negative" must be ${JSON.stringify(EXPECTED_VERIFIER_CONTROLS.negative)}, got ${JSON.stringify(att.controls.negative)} (` +
+      `${att.controls.negative === 'ok' ? 'verifier is BLIND — it accepted an unsigned negative control' : 'verifier control failed or was blind'}).`,
+    );
+  }
+  if (att.controls.ok !== EXPECTED_VERIFIER_CONTROLS.ok) {
+    throw new AdoptError(
+      `attestation field "controls.ok" must be ${JSON.stringify(EXPECTED_VERIFIER_CONTROLS.ok)}, got ${JSON.stringify(att.controls.ok)} (verifier control failed or was blind).`,
+    );
+  }
+  if (att.version !== version) {
+    throw new AdoptError(
+      `attestation field "version" mismatch: expected ${JSON.stringify(version)}, got ${JSON.stringify(att.version)}.`,
+    );
+  }
+  if (typeof att.commit !== 'string' || !/^[0-9a-f]{40}$/.test(att.commit)) {
+    throw new AdoptError(
+      `attestation field "commit" must be a 40-char lower-case hex git SHA, got ${JSON.stringify(att.commit)}.`,
+    );
+  }
+  const head = expectedCommit !== undefined ? expectedCommit : readRepoHeadSha(repoRoot);
+  if (typeof head !== 'string' || !/^[0-9a-f]{40}$/.test(head)) {
+    throw new AdoptError(
+      `cannot verify attestation field "commit": \`git rev-parse HEAD\` did not return a 40-char git SHA in ${repoRoot}.`,
+    );
+  }
+  if (att.commit !== head) {
+    throw new AdoptError(
+      `attestation field "commit" mismatch: attestation is for ${att.commit}, but repo HEAD is ${head}.`,
+    );
+  }
+  if (!Array.isArray(att.files)) {
+    throw new AdoptError('attestation field "files" must be an array.');
+  }
+  const matches = att.files.filter((f) => f && typeof f === 'object' && f.name === sourceName);
+  if (matches.length === 0) {
+    throw new AdoptError(`attestation field "files" does not list file name ${JSON.stringify(sourceName)}.`);
+  }
+  if (matches.length > 1) {
+    throw new AdoptError(`attestation field "files" has duplicate entries for name ${JSON.stringify(sourceName)}.`);
+  }
+  const entry = matches[0];
+  if (entry.kind !== expectedKind) {
+    throw new AdoptError(
+      `attestation file "${sourceName}" field "kind" mismatch: expected ${JSON.stringify(expectedKind)}, got ${JSON.stringify(entry.kind)}.`,
+    );
+  }
+  if (entry.bytes !== actualBytes) {
+    throw new AdoptError(
+      `attestation file "${sourceName}" field "bytes" mismatch: attestation says ${JSON.stringify(entry.bytes)}, source file is ${actualBytes}.`,
+    );
+  }
+  if (typeof entry.sha256 !== 'string' || entry.sha256 !== actualSha256) {
+    throw new AdoptError(
+      `attestation file "${sourceName}" field "sha256" mismatch: attestation says ${JSON.stringify(entry.sha256)}, source file hashes to ${actualSha256}.`,
+    );
+  }
+  return att;
+}
+
 /** The whole adoption, as a parameterised function so tests drive fixtures
  *  instead of the real ./publish (and so importing this module adopts nothing). */
-export function adoptArtifact({ sourcePath, attestedSha256, version, outDir, platform, dryRun = false, log = () => {}, verifyWindowsZip = verifyWindowsPortableZipSigned }) {
+export function adoptArtifact({
+  sourcePath,
+  attestedSha256,
+  version,
+  outDir,
+  platform,
+  windowsAttestation,
+  dryRun = false,
+  log = () => {},
+  verifyWindowsZip = verifyWindowsPortableZipSigned,
+  verifyWindowsMsi = null,
+  verifyLinuxBytes = verifyLinuxShippedBytes,
+  hostPlatform = process.platform,
+  repoRoot = ROOT,
+  expectedCommit = undefined,
+  expectedBuildSha = undefined,
+  linuxPin = BUNDLED_NODE['linux-x64'],
+  probeLinuxNodeVersion,
+}) {
   if (typeof attestedSha256 !== 'string' || attestedSha256 === '') {
     throw new AdoptError(
       'missing --sha256 <hash>. It is REQUIRED: the sidecar this script writes is the evidence the uploader trusts,\n' +
@@ -181,20 +366,41 @@ export function adoptArtifact({ sourcePath, attestedSha256, version, outDir, pla
   }
 
   const sourceName = basename(sourcePath);
+  if (isStoreMsiName(sourceName)) {
+    throw new AdoptError(
+      `${sourceName} is a Store-variant MSI (*_store.msi) and is NEVER adoptable into publish/.\n` +
+      '  The download center, GitHub Release, and in-app update feed serve direct MSIs only.',
+    );
+  }
   const isDeb = sourceName.endsWith('.deb');
+  const isMsi = sourceName.toLowerCase().endsWith('.msi');
+  const msiInfo = isMsi ? parseDirectMsiName(sourceName) : null;
+  if (isMsi && !msiInfo) {
+    throw new AdoptError(
+      `${sourceName} is not a canonical direct Windows MSI (expected FlowMic_<version>_x64_<locale>.msi).`,
+    );
+  }
   if (isDeb && platform !== undefined && platform !== 'linux-x64') {
     throw new AdoptError(`${sourceName} is a Debian package; its platform can only be linux-x64, not --platform ${platform}.`);
   }
+  if (msiInfo && platform !== undefined && platform !== 'windows-x64') {
+    throw new AdoptError(`${sourceName} is a direct Windows MSI; its platform can only be windows-x64, not --platform ${platform}.`);
+  }
   const { platform: plat, how } = isDeb
     ? { platform: 'linux-x64', how: 'a .deb is the linux-x64 package' }
-    : choosePlatform(sourceName, platform);
+    : msiInfo
+      ? { platform: 'windows-x64', how: 'a direct MSI is the windows-x64 installer' }
+      : choosePlatform(sourceName, platform);
+  if (windowsAttestation !== undefined && plat !== 'windows-x64') {
+    throw new AdoptError(`--windows-attestation is only valid for Windows artifacts, not ${plat}.`);
+  }
   const versionCheck = checkVersionAgreement(sourceName, version);
 
   const bytes = readFileSync(sourcePath);
   const actual = createHash('sha256').update(bytes).digest('hex');
   if (actual !== attestedSha256) {
     throw new AdoptError(
-      `these bytes are NOT the ones the producing machine attested.\n` +
+      `these bytes are NOT the ones the producing machine attested (--sha256 mismatch).\n` +
       `      attested : ${attestedSha256}\n` +
       `      actual   : ${actual}\n` +
       `      file     : ${sourcePath} (${bytes.length} bytes)\n` +
@@ -210,15 +416,18 @@ export function adoptArtifact({ sourcePath, attestedSha256, version, outDir, pla
       '  Filing it under a .deb name would make the name lie.',
     );
   }
-  if (!isDeb && (bytes.length < 4 || bytes.readUInt32LE(0) !== 0x04034b50)) {
+  if (!isDeb && !msiInfo && (bytes.length < 4 || bytes.readUInt32LE(0) !== 0x04034b50)) {
     throw new AdoptError(
       `${sourceName} does not begin with the zip magic (got ${bytes.subarray(0, 4).toString('hex')}, expected 504b0304).\n` +
       '  The canonical portable artifact name ends in .zip, so filing a non-zip under it would make the name lie.',
     );
   }
+  if (msiInfo && bytes.length === 0) {
+    throw new AdoptError(`${sourceName} is empty (0 bytes) — not a valid MSI.`);
+  }
 
   // NR-107: no `DEV:` placeholder ships in a Linux portable bundle.
-  if (!isDeb && plat === 'linux-x64') {
+  if (!isDeb && !msiInfo && plat === 'linux-x64') {
     try {
       assertLinuxZipHasNoDevCopy(bytes, sourceName);
     } catch (error) {
@@ -226,20 +435,80 @@ export function adoptArtifact({ sourcePath, attestedSha256, version, outDir, pla
     }
   }
 
-  // IT-19: this script is the second door into ./publish for a Windows zip, so
-  // it asks the same signature question publish.mjs asks (every PE signed,
-  // chained, timestamped; FlowMic.exe ours). Refuses on a non-Windows host.
-  if (!isDeb && plat === 'windows-x64') {
-    const problems = [];
-    const signed = verifyWindowsZip({
-      zipPath: sourcePath, archiver: resolveArchiver().path,
-      scratchRoot: join(dirname(resolve(outDir)), '.local', 'windows-signature-gate'),
-      fail: (m) => problems.push(m), ok: log,
-    });
-    if (!signed) throw new AdoptError(`${sourceName} is not a fully signed Windows bundle:\n  ${problems.join('\n  ')}`);
+  // Verify the actual delivered Linux .deb / portable .zip contents (stamp,
+  // Node pin, runtime deps, Ubuntu 22.04 symbol ceilings, archive structure).
+  if (plat === 'linux-x64') {
+    const expectedSha = expectedBuildSha ?? readRepoHead(repoRoot);
+    let gateResult;
+    try {
+      gateResult = verifyLinuxBytes({
+        debPath: isDeb ? sourcePath : null,
+        zipPath: isDeb ? null : sourcePath,
+        version,
+        expectedBuildSha: expectedSha,
+        repoRoot,
+        pin: linuxPin,
+        probeVersion: probeLinuxNodeVersion,
+        log,
+      });
+    } catch (error) {
+      throw new AdoptError(error.message);
+    }
+    const verifiedSha = isDeb ? gateResult?.debSha256 : gateResult?.zipSha256;
+    if (verifiedSha !== attestedSha256) {
+      throw new AdoptError(
+        `Linux shipped-bytes gate verified sha256 (${verifiedSha ?? 'missing'}) does not match --sha256 (${attestedSha256}) for ${sourceName}.`,
+      );
+    }
   }
 
-  const destName = isDeb ? linuxDebName(version) : portableZipName(version, plat);
+  // IT-19: on Windows, run the real signtool gate directly. Off Windows,
+  // signtool cannot run, so a direct MSI or windows-x64 zip requires a valid
+  // --windows-attestation produced by scripts/windows-stage.mjs on win32.
+  if (!isDeb && plat === 'windows-x64') {
+    const scratchRoot = join(dirname(resolve(outDir)), '.local', 'windows-signature-gate');
+    if (hostPlatform === 'win32') {
+      const problems = [];
+      if (msiInfo) {
+        const checkMsi = verifyWindowsMsi ?? (({ msiPath, scratchRoot: sr, fail, ok }) =>
+          verifyWindowsArtifactsSigned({ msis: [msiPath], msiVariant: 'direct', scratchRoot: sr, fail, ok }));
+        const signed = checkMsi({ msiPath: sourcePath, scratchRoot, fail: (m) => problems.push(m), ok: log });
+        if (!signed) throw new AdoptError(`${sourceName} is not a fully signed Windows direct MSI:\n  ${problems.join('\n  ')}`);
+      } else {
+        const signed = verifyWindowsZip({
+          zipPath: sourcePath,
+          scratchRoot,
+          fail: (m) => problems.push(m),
+          ok: log,
+          platform: hostPlatform,
+        });
+        if (!signed) throw new AdoptError(`${sourceName} is not a fully signed Windows bundle:\n  ${problems.join('\n  ')}`);
+      }
+    } else if (windowsAttestation !== undefined) {
+      verifyWindowsAttestation({
+        attestationPath: windowsAttestation,
+        sourceName,
+        expectedKind: msiInfo ? 'msi-direct' : 'portable-zip',
+        actualBytes: bytes.length,
+        actualSha256: actual,
+        version,
+        repoRoot,
+        expectedCommit,
+      });
+      log(`· windows-attestation verified (${windowsAttestation})`);
+    } else {
+      throw new AdoptError(
+        `${sourceName} cannot be signature-checked off Windows: Windows artifacts can only be signature-checked on Windows (signtool). Refusing rather than guessing.\n` +
+        '  Off Windows, stage on a Windows build host with `node scripts/windows-stage.mjs` and pass --windows-attestation <path>.',
+      );
+    }
+  }
+
+  const destName = msiInfo
+    ? directMsiName(version, msiInfo.locale)
+    : isDeb
+      ? linuxDebName(version)
+      : portableZipName(version, plat);
   const destPath = join(outDir, destName);
   const sidecarPath = `${destPath}.sha256`;
 
@@ -268,6 +537,7 @@ export function adoptArtifact({ sourcePath, attestedSha256, version, outDir, pla
     return { dryRun: true, destName, destPath, sidecarPath, platform: plat, sha256: attestedSha256, size: bytes.length, versionVerified: versionCheck.verified };
   }
 
+  mkdirSync(outDir, { recursive: true });
   copyFileSync(sourcePath, destPath);
   // Re-hash what actually landed rather than trusting the copy: a truncated
   // copy is exactly the failure a sidecar is supposed to make visible, and
@@ -283,63 +553,84 @@ export function adoptArtifact({ sourcePath, attestedSha256, version, outDir, pla
 }
 
 // ── CLI ─────────────────────────────────────────────────────────────────────
-function main(argv) {
+export function runAdoptCli(argv, {
+  hostPlatform = process.platform,
+  cwd = process.cwd(),
+  log = (m) => console.log(m),
+  error = (m) => console.error(m),
+} = {}) {
   // Presence-only booleans reject the valued spelling by name (IT-07). Valued
   // flags reject the bare spelling for the mirror-image reason: `--sha256`
   // with no value must not silently become "no attestation".
   for (const name of ['dry-run']) {
     const bad = argv.find((a) => a.startsWith(`--${name}=`));
     if (bad) {
-      console.error(`✗ --${name}=… is not accepted. Use bare --${name} (no =value). Got: ${bad}`);
-      process.exit(1);
+      error(`✗ --${name}=… is not accepted. Use bare --${name} (no =value). Got: ${bad}`);
+      return 1;
     }
   }
   const valued = (name) => {
     const i = argv.findIndex((a) => a === `--${name}` || a.startsWith(`--${name}=`));
-    if (i < 0) return undefined;
+    if (i < 0) return { found: false, value: undefined };
     const a = argv[i];
-    if (a.includes('=')) return a.slice(a.indexOf('=') + 1);
+    if (a.includes('=')) return { found: true, value: a.slice(a.indexOf('=') + 1) };
     const next = argv[i + 1];
     if (next === undefined || next.startsWith('--')) {
-      console.error(`✗ --${name} needs a value (got nothing). Spelling: --${name} <value> or --${name}=<value>.`);
-      process.exit(1);
+      error(`✗ --${name} needs a value (got nothing). Spelling: --${name} <value> or --${name}=<value>.`);
+      return { found: true, error: true, value: undefined };
     }
-    return next;
+    return { found: true, value: next };
   };
 
   const dryRun = argv.includes('--dry-run');
-  const sha = valued('sha256');
-  const platform = valued('platform');
-  const positional = argv.filter((a, i) => !a.startsWith('--') && !(i > 0 && ['--sha256', '--platform'].includes(argv[i - 1])));
+  const shaArg = valued('sha256');
+  if (shaArg.error) return 1;
+  const platformArg = valued('platform');
+  if (platformArg.error) return 1;
+  const attArg = valued('windows-attestation');
+  if (attArg.error) return 1;
+
+  const sha = shaArg.value;
+  const platform = platformArg.value;
+  const windowsAttestation = attArg.value;
+  const positional = argv.filter((a, i) => !a.startsWith('--') && !(i > 0 && ['--sha256', '--platform', '--windows-attestation'].includes(argv[i - 1])));
 
   if (positional.length !== 1) {
-    console.error('✗ expected exactly one <path> to adopt.');
-    console.error('  usage: node scripts/adopt-artifact.mjs <path> --sha256 <hash-from-the-producing-machine> [--platform <token>] [--dry-run]');
-    process.exit(1);
+    error('✗ expected exactly one <path> to adopt.');
+    error('  usage: node scripts/adopt-artifact.mjs <path> --sha256 <hash-from-the-producing-machine> [--platform <token>] [--windows-attestation <path>] [--dry-run]');
+    return 1;
   }
 
   const version = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version;
   try {
     const r = adoptArtifact({
-      sourcePath: resolve(positional[0]),
+      sourcePath: resolve(cwd, positional[0]),
       attestedSha256: sha,
       version,
       outDir: join(ROOT, 'publish'),
+      repoRoot: ROOT,
       platform,
+      windowsAttestation: windowsAttestation === undefined ? undefined : (windowsAttestation === '' ? '' : resolve(cwd, windowsAttestation)),
       dryRun,
-      log: (m) => console.log(m),
+      log,
+      hostPlatform,
     });
     if (r.dryRun) {
-      console.log('✓ --dry-run: every check passed, nothing written');
+      log('✓ --dry-run: every check passed, nothing written');
     } else {
-      console.log(`✓ ${r.destName}`);
-      console.log(`✓ ${r.destName}.sha256`);
-      if (!r.versionVerified) console.log('⚠ (the version in that name was NOT verified against the artifact — see above)');
+      log(`✓ ${r.destName}`);
+      log(`✓ ${r.destName}.sha256`);
+      if (!r.versionVerified) log('⚠ (the version in that name was NOT verified against the artifact — see above)');
     }
+    return 0;
   } catch (e) {
-    if (e instanceof AdoptError) { console.error(`✗ ${e.message}`); process.exit(1); }
+    if (e instanceof AdoptError) { error(`✗ ${e.message}`); return 1; }
     throw e;
   }
+}
+
+function main(argv) {
+  process.exit(runAdoptCli(argv));
 }
 
 const thisFile = fileURLToPath(import.meta.url);

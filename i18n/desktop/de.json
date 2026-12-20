@@ -737,6 +737,20 @@
     "injectFailReason.INJECT_WAYLAND_UNSUPPORTED": "'Texteingabe unter Wayland nicht verfügbar.'",
     "injectFailReason.INJECT_DISPLAY_UNAVAILABLE": "'Texteingabe in dieser Umgebung nicht möglich'",
     "injectFailReason.INJECT_SUBMISSION_UNCERTAIN": "'Eventuell nur teilweise eingegeben.'",
-    "openSourceLicenses": "'Open-Source-Lizenzen'"
+    "openSourceLicenses": "'Open-Source-Lizenzen'",
+    "injectFailReasonFull.INJECT_FOCUS_LOST": "'Kein Fenster mit aktivem Textfeld gefunden, nichts getippt. Der Text bleibt hier gespeichert. Ins Zielfeld klicken und „Erneut einfügen“ wählen.'",
+    "injectFailReasonFull.INJECT_TARGET_INVALID": "'Der Text ist zu lang zum Eintippen, daher wurde nichts getippt. Der vollständige Text bleibt in diesem Eintrag gespeichert.'",
+    "injectFailReasonFull.INJECT_CLIPBOARD_FAIL": "'Einfügen abgebrochen: Nichts davon gelangte ins Fenster, der Text bleibt hier erhalten. Unfertiges Wort oder Vorschlagsfenster beenden, dann „Erneut einfügen“.'",
+    "injectFailReasonFull.INJECT_SENDINPUT_FAIL": "'Die Texteingabe hat nicht funktioniert, es wurde nichts getippt. Der Text bleibt in diesem Eintrag gespeichert und lässt sich über „Erneut einfügen“ nachholen.'",
+    "injectFailReasonFull.INJECT_DEFERRED_NOT_AUTOINJECTED": "'Verspätet eingetroffen und nicht von selbst getippt, da ein anderes Fenster vorn sein könnte. Hier gespeichert: Cursor setzen und „Erneut einfügen“.'",
+    "injectFailReasonFull.INJECT_SELF_WINDOW_NO_INPUT": "'Das FlowMic-Fenster war ohne aktives Textfeld im Vordergrund, nichts getippt. Ins gewünschte Zielfeld klicken und hier „Erneut einfügen“ wählen.'",
+    "injectFailReasonFull.INJECT_NO_TEXT_TARGET": "'Kein Textfeld aktiv (z. B. offenes Menü); zum Schutz vor Kurzbefehlen nichts getippt. Hier gespeichert. Ins Textfeld klicken, dann „Erneut einfügen“ wählen.'",
+    "injectFailReasonFull.INJECT_IMAGE_UNSUPPORTED": "'Dieses Bild konnte nicht verarbeitet werden (Format nicht unterstützt oder zu groß) und wurde nicht eingefügt. Es bleibt in diesem Eintrag erhalten.'",
+    "injectFailReasonFull.INJECT_SECURE_INPUT_ACTIVE": "'Sicherer Eingabemodus aktiv (z. B. Passwortfeld), Eingaben werden blockiert; nichts getippt. Hier gespeichert. Feld verlassen, dann „Erneut einfügen“ wählen.'",
+    "injectFailReasonFull.INJECT_NO_ACCESSIBILITY": "'Ohne Bedienungshilfen verwirft das System Eingaben; Text bleibt hier. Systemeinstellungen ▸ Datenschutz & Sicherheit ▸ Bedienungshilfen: FlowMic an, „Erneut einfügen“.'",
+    "injectFailReasonFull.INJECT_TARGET_ELEVATED": "'Das vordere Fenster läuft als Administrator, Windows blockiert die Eingabe; nichts getippt. Hier gespeichert. Anderes Fenster wählen, dann „Erneut einfügen“.'",
+    "injectFailReasonFull.INJECT_WAYLAND_UNSUPPORTED": "'Unter Wayland kann FlowMic nicht in andere Fenster tippen, daher wurde nichts getippt. Der Text bleibt hier gespeichert; mit „Kopieren“ von Hand einfügen.'",
+    "injectFailReasonFull.INJECT_DISPLAY_UNAVAILABLE": "'Keine unterstützte Anzeigeumgebung gefunden, daher wurde nichts getippt. Der Text bleibt hier gespeichert und lässt sich über „Kopieren“ von Hand einfügen.'",
+    "injectFailReasonFull.INJECT_SUBMISSION_UNCERTAIN": "'Ob alles ankam, blieb offen; der Text steht womöglich schon im Fenster und wurde nicht doppelt getippt. Erst das Fenster prüfen, bei Bedarf „Erneut einfügen“.'"
   }
 }

@@ -198,3 +198,20 @@ mixin ConnectionsPresenceHost on ChangeNotifier {
     notifyListeners();
   }
 }
+
+Future<void> _signOutCloudRouted(ConnectionsController c) async {
+  final bool isSaas = c.activePairing?.channel == 'saas';
+  final bool prepareBeforeLeave = isSaas &&
+      (c.session.articles.attempts.wireAttemptInFlight ||
+          c.session.fsm.session != SessionState.recording);
+  if (prepareBeforeLeave) {
+    final Future<void>? ack = c.login.prepareAccountChange();
+    if (ack != null) await ack;
+  }
+  if (isSaas) await c.leaveRoom();
+  await c.login.logout(beforeHookAlreadyRan: prepareBeforeLeave);
+  for (final MobileSession p in await c.session.tokenStorage.readPairings()) {
+    if (p.channel == 'saas') await c.session.tokenStorage.removePairing(p);
+  }
+  await c.load();
+}

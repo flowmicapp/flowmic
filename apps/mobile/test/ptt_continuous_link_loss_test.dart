@@ -46,6 +46,19 @@ import 'support/temp_teardown.dart';
 const Duration _grace = Duration(milliseconds: 80);
 const Duration _pastGrace = Duration(milliseconds: 250);
 
+/// Waits for [done] in real time, up to [limit]. The grace timer fires on time
+/// even on a loaded machine; what it then starts (the capture stop and the
+/// retention write) is real I/O, and a fixed sleep after the grace measured
+/// how busy the machine was rather than what the session did (r0137 baseline:
+/// red under load, green alone).
+Future<void> _waitFor(bool Function() done,
+    {Duration limit = const Duration(seconds: 10)}) async {
+  final DateTime deadline = DateTime.now().add(limit);
+  while (!done() && DateTime.now().isBefore(deadline)) {
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+  }
+}
+
 void main() {
   late Directory tmp;
   late RetainedAudioStore store;
@@ -226,6 +239,7 @@ void main() {
     await recordSomeAudio();
 
     await killTheLink();
+    await _waitFor(() => stopReasons.isNotEmpty);
 
     expect(capture.currentState, RecorderState.stopped);
     expect(stopReasons, hasLength(1));

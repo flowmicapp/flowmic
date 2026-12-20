@@ -34,11 +34,19 @@ extension ChatControllerWiring on ChatController {
     required OutboxBlobStore outboxBlobs,
     ImagePickerPort? imagePicker,
     DateTime Function()? clock,
+    Duration? deliveryResultTimeout,
+    ImageUploadPoster? imageUploadPoster,
+    ThumbnailEncoder? imageThumbnailEncoder,
+    ImageDownscaler? imageDownscaler,
   }) {
     recording = RecordingTelemetry(clock: clock ?? DateTime.now, onTick: notifyListeners);
     aiCompose = AiComposeController(host: this, gate: composeGate);
     utteranceCompose = UtteranceComposeController(host: this, gate: composeGate);
-    delivery = ManualDelivery(host: this, gate: composeGate);
+    delivery = ManualDelivery(
+      host: this,
+      gate: composeGate,
+      resultTimeout: deliveryResultTimeout,
+    );
     // Built here for the same reason `delivery` is: it needs `host: this`.
     outbox = DeliveryOutbox(
       store: outboxStore,
@@ -52,6 +60,23 @@ extension ChatControllerWiring on ChatController {
       retryLinkUp: () =>
           _conn == ConnectionState.connected &&
           session.pcPresence.value != PcPresence.offline,
+      // NR-298 (doc 15 §2.6-a rule 3, 2026-12-16 addition) — the computer-away
+      // half of that predicate, and the row write that goes with it: the same
+      // local write the HTTP image leg makes on `pcOffline`
+      // (image_send_http.dart), so the row shows the INJECT_PC_OFFLINE
+      // sentence. No `wireMode`: nothing on the wire answered.
+      pcAway: (
+        known: () => session.pcPresence.value == PcPresence.offline,
+        writeRows: (OutboxItem item) {
+          for (final String id in item.coveredEntryIds) {
+            store.applyInjectResult(
+              correlationId: id,
+              ok: false,
+              failureReason: 'INJECT_PC_OFFLINE',
+            );
+          }
+        },
+      ),
     );
     rowImages = outboxBlobs;
     imageSend = ImageSendController(
@@ -59,7 +84,12 @@ extension ChatControllerWiring on ChatController {
       gate: composeGate,
       delivery: delivery,
       picker: imagePicker ?? const PlatformImagePicker(),
+      thumbnailEncoder: imageThumbnailEncoder,
+      downscaler: imageDownscaler,
+      uploadPoster: imageUploadPoster,
       liveChannel: () => session.serverChannel.value, // owner 2026-08-01 cloud policy
+      liveConnection: () => liveConnection,
+      accountIdentity: _accountIdentity,
       // REQ-12-09 09-I/09-J. THE SAME OBJECT as `rowImages` above and as the
       // outbox's `blobs` — one picture store, three users (the row, the queue,
       // and now the 「+」 panel's send). Passed rather than reached for, so this
@@ -159,7 +189,12 @@ extension ChatControllerWiring on ChatController {
     // Follow-up (MAIN 2026-09-24) — a recovery pass held for a live final.
     session.articles.attempts.onSweepHeld = () => _onSweepHeldForLive(this);
     session.engineReconnect.engineDownListenable.addListener(notifyUi);
+    session.scope.addListener(imageSend.checkActiveBatchEnvironment);
+    session.serverChannel.addListener(imageSend.checkActiveBatchEnvironment);
+    destination.addListener(imageSend.checkActiveBatchEnvironment);
     // AW-1b — see chat_asr_health_wire.dart for every call site this wires.
     wireAsrHealth(this);
+    // Card RECL — run once per start after TimelineStore persistence is open.
+    backfill.scheduleStartupJunkSweep();
   }
 }

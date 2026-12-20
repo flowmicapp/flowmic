@@ -6,6 +6,7 @@ import 'package:flowmic/src/settings/app_settings.dart';
 import 'package:flowmic/src/settings/app_strings.dart';
 import 'package:flowmic/src/signaling/wire_payloads.dart';
 import 'package:flowmic/src/ui/chat_message_tile.dart';
+import 'package:flowmic/src/ui/status_badge.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'support/article_rig.dart';
@@ -253,4 +254,103 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.runAsync(rig.dispose);
   });
+
+  testWidgets(
+    'LAT-3 real chat: not_needed row renders no polish mark while skipped + other reason renders one',
+    (tester) async {
+      late ArticleRig rig;
+      final strings = AppStrings.of(AppLocale.zh);
+      const String cleanText = 'Clean line needing no polish';
+      const String timedOutText = 'Line where polish timed out';
+      await tester.runAsync(() async {
+        rig = ArticleRig();
+        rig.session.timings.frameHook = UtteranceTiming.scheduleFrame;
+        await pumpEventQueue();
+
+        expect(await rig.controller.pttDown(), isTrue);
+        await rig.controller.pttUp();
+        rig.transport.pushIncoming(FlowMicEvents.sttFinal, <String, Object?>{
+          'text': cleanText,
+          'confidence': .95,
+          'language': 'en',
+          'segment_idx': 0,
+          'is_segment': false,
+          'duration_ms': 400,
+          'polish': 'skipped',
+          'polish_reason': 'not_needed',
+        });
+        await pumpEventQueue();
+
+        expect(await rig.controller.pttDown(), isTrue);
+        await rig.controller.pttUp();
+        rig.transport.pushIncoming(FlowMicEvents.sttFinal, <String, Object?>{
+          'text': timedOutText,
+          'confidence': .95,
+          'language': 'en',
+          'segment_idx': 0,
+          'is_segment': false,
+          'duration_ms': 500,
+          'polish': 'skipped',
+          'polish_reason': 'timeout',
+        });
+        await pumpEventQueue();
+      });
+
+      await mountLightRecordScreen(tester, rig);
+      expect(find.byType(ChatMessageTile), findsNWidgets(2));
+      final Finder cleanTile = find.ancestor(
+        of: find.text(cleanText),
+        matching: find.byType(ChatMessageTile),
+      );
+      final Finder timedOutTile = find.ancestor(
+        of: find.text(timedOutText),
+        matching: find.byType(ChatMessageTile),
+      );
+      expect(cleanTile, findsOneWidget);
+      expect(timedOutTile, findsOneWidget);
+
+      // Assert on rendered widgets, not on tile constructor fields.
+      expect(
+        find.descendant(of: cleanTile, matching: find.byType(PolishSkippedMark)),
+        findsNothing,
+      );
+      for (final String label in <String>[
+        strings.polishSkipped,
+        strings.polishSkippedShort,
+        strings.polishNotApplied,
+        strings.polishNotAppliedShort,
+        strings.polishTimedOut,
+        strings.polishTimedOutShort,
+        strings.polishUnavailable,
+        strings.polishUnavailableShort,
+        strings.polishNoModel,
+        strings.polishNoModelShort,
+        strings.polishModelRejected,
+        strings.polishModelRejectedShort,
+      ]) {
+        expect(
+          find.descendant(of: cleanTile, matching: find.text(label)),
+          findsNothing,
+        );
+      }
+
+      expect(
+        find.descendant(
+          of: timedOutTile,
+          matching: find.byType(PolishSkippedMark),
+        ).hitTestable(),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: timedOutTile,
+          matching: find.text(strings.polishTimedOut),
+        ),
+        findsOneWidget,
+      );
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.runAsync(rig.dispose);
+    },
+  );
 }

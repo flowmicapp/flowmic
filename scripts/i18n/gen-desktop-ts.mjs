@@ -79,6 +79,16 @@ const NAMESPACES = [
     type: 'Record<PcInjectionCode, string>',
     varTag: 'REASON',
   },
+  // NR-80 (DW-1): the main window's full reason, one per code; the capsule
+  // keeps the short `injectFailReason` sentence (15-UI-STATE-COPY.md §2.5c).
+  {
+    ns: 'injectFailReasonFull',
+    out: 'INJECT_FAIL_REASON_FULL_BY_LOCALE',
+    kind: 'string',
+    file: 'catalogue',
+    type: 'Record<PcInjectionCode, string>',
+    varTag: 'REASON_FULL',
+  },
   { ns: 'capsuleMsg', out: 'CAPSULE_MSG_BY_LOCALE', kind: 'fn', file: 'msg', type: 'CapsuleMsg', varTag: 'CAPSULE_MSG' },
   { ns: 'settingsMsg', out: 'SETTINGS_MSG_BY_LOCALE', kind: 'fn', file: 'msg', type: 'SettingsMsg', varTag: 'SETTINGS_MSG' },
   { ns: 'tlBatchMsg', out: 'TL_BATCH_MSG_BY_LOCALE', kind: 'fn', file: 'msg', type: 'TlBatchMsg', varTag: 'TL_BATCH_MSG' },

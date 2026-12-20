@@ -93,7 +93,7 @@ let registry: Registry;
 let store: RoomStore<Socket>;
 
 function wirePc(socket: FakeSocket): FakeSocket {
-  registerPcHandlers(socket as unknown as Socket, { writerOnly: NODE_CAN_WRITE,
+  registerPcHandlers(socket as unknown as Socket, { sessions: { closeRotated: () => ({ evicted: 0, pairings: [], pcs: [] }) }, pcAbsence: { note: () => {}, clear: () => {} }, writerOnly: NODE_CAN_WRITE,
     io: {} as Server,
     registry,
     store,

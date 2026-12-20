@@ -737,6 +737,20 @@
     "injectFailReason.INJECT_WAYLAND_UNSUPPORTED": "'他ウィンドウへの入力に対応していません'",
     "injectFailReason.INJECT_DISPLAY_UNAVAILABLE": "'ディスプレイが利用できません'",
     "injectFailReason.INJECT_SUBMISSION_UNCERTAIN": "'一部のみ入力された可能性があります。'",
-    "openSourceLicenses": "'オープンソースライセンス'"
+    "openSourceLicenses": "'オープンソースライセンス'",
+    "injectFailReasonFull.INJECT_FOCUS_LOST": "'入力できるウィンドウが見つからず、何も入力されていません。テキストはこの行に残っています。入力欄をクリックしてから「再注入」を押してください。'",
+    "injectFailReasonFull.INJECT_TARGET_INVALID": "'テキストが上限を超えているため何も入力されていません。テキストはこの行に全文残っています。'",
+    "injectFailReasonFull.INJECT_CLIPBOARD_FAIL": "'貼り付けが完了せず、ウィンドウには何も入力されていません。テキストはこの行に残っています。未確定の文字や変換候補を確定するか閉じてから「再注入」を押してください。'",
+    "injectFailReasonFull.INJECT_SENDINPUT_FAIL": "'キーボード入力が受け付けられず、何も入力されていません。テキストはこの行に残っています。「再注入」でもう一度試せます。'",
+    "injectFailReasonFull.INJECT_DEFERRED_NOT_AUTOINJECTED": "'遅れて届いたため、前面のウィンドウが変わっている可能性を考慮し自動では注入していません。テキストはこの行に残っています。入力先にカーソルを置いて「再注入」を押してください。'",
+    "injectFailReasonFull.INJECT_SELF_WINDOW_NO_INPUT": "'FlowMic 自身のウィンドウが最前面で入力欄にカーソルがなかったため、何も入力されていません。入力したい欄をクリックしてから「再注入」を押してください。'",
+    "injectFailReasonFull.INJECT_NO_TEXT_TARGET": "'最前面のウィンドウでメニュー表示中か入力欄にフォーカスがなく、ショートカット誤作動を防ぐため入力していません。この行に残っており、入力欄を選んで「再注入」で挿入できます。'",
+    "injectFailReasonFull.INJECT_IMAGE_UNSUPPORTED": "'未対応の形式またはサイズ超過のため処理できず、貼り付けられていません。画像はこの行に残っています。'",
+    "injectFailReasonFull.INJECT_SECURE_INPUT_ACTIVE": "'システムがセキュア入力状態（パスワード欄など）でアプリからの入力を受け付けず、何も入力されていません。テキストはこの行に残っています。その欄から出て「再注入」を押してください。'",
+    "injectFailReasonFull.INJECT_NO_ACCESSIBILITY": "'「システム設定 ▸ プライバシーとセキュリティ ▸ アクセシビリティ」の許可がなく入力が破棄されました。文面はこの行にあります。FlowMicをオンにし「再注入」を押してください。'",
+    "injectFailReasonFull.INJECT_TARGET_ELEVATED": "'最前面のウィンドウが管理者実行のためWindowsがFlowMicの入力を許可せず未入力です。テキストはこの行にあります。別のウィンドウを前面に出し「再注入」を押してください。'",
+    "injectFailReasonFull.INJECT_WAYLAND_UNSUPPORTED": "'Wayland 環境では他のアプリへ入力できないため、何も入力されていません。テキストはこの行に残っています。「コピー」でコピーして手動で貼り付けてください。'",
+    "injectFailReasonFull.INJECT_DISPLAY_UNAVAILABLE": "'対応するディスプレイ環境が見つからないため、何も入力されていません。テキストはこの行に残っています。「コピー」でコピーして手動で貼り付けてください。'",
+    "injectFailReasonFull.INJECT_SUBMISSION_UNCERTAIN": "'入力しましたが完了を確認できず、一部か全文が既に入っている可能性があります。重複を防ぐため自動では再入力していません。ウィンドウを確認し、不足があれば「再注入」を押してください。'"
   }
 }

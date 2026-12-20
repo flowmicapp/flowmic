@@ -113,6 +113,11 @@ enum ImageSendFailure {
   /// delivery reached the timeline server-side, so the row must stay unsynced
   /// and reflushable.
   serverRefused,
+
+  /// Multi-pick returned more than [kImageMultiPickMax] photos (e.g., Android
+  /// `ACTION_GET_CONTENT` ignoring `limit`). Refused loudly without silently
+  /// dropping extra picks or reading any bytes.
+  tooManyPicked,
 }
 
 /// One failed image send, as the banner needs to describe it. [detail] carries
@@ -157,11 +162,160 @@ enum ImageOriginalBlock {
   channelUnknown,
 }
 
+/// Desktop `inject:result.error` codes that mean the computer currently has
+/// nowhere to paste an image (`INJECT_FOCUS_LOST` or its same-family
+/// equivalents). A batch pauses on these so the user can focus a target and
+/// continue or leave the remaining unstarted pictures on the phone.
+const Set<String> kImageNoPasteTargetCodes = <String>{
+  'INJECT_FOCUS_LOST',
+  'INJECT_SELF_WINDOW_NO_INPUT',
+  'INJECT_NO_TEXT_TARGET',
+};
+
+/// Why a multi-picture batch stopped before completing all picked items.
+enum ImageBatchAbortReason {
+  none,
+  focusLostLeft,
+  targetChanged,
+  accountChanged,
+  screenClosed,
+}
+
+/// Truthful pause question raised when the computer answers a batch image
+/// with a "no place to paste" verdict while more picked photos remain unstarted.
+class ImageBatchFocusLostPrompt {
+  const ImageBatchFocusLostPrompt({
+    required this.remainingCount,
+    required this.total,
+    required this.errorCode,
+    this.instanceId,
+  });
+
+  final int remainingCount;
+  final int total;
+  final String errorCode;
+  final String? instanceId;
+
+  @override
+  bool operator ==(Object other) =>
+      other is ImageBatchFocusLostPrompt &&
+      other.remainingCount == remainingCount &&
+      other.total == total &&
+      other.errorCode == errorCode &&
+      other.instanceId == instanceId;
+
+  @override
+  int get hashCode => Object.hash(remainingCount, total, errorCode, instanceId);
+
+  @override
+  String toString() =>
+      'ImageBatchFocusLostPrompt(remaining=$remainingCount, total=$total, code=$errorCode, instance=$instanceId)';
+}
+
+/// End-of-batch summary shown only when at least one picture failed or the
+/// batch stopped early with unstarted or still-in-flight pictures.
+class ImageBatchSummary {
+  const ImageBatchSummary({
+    required this.total,
+    required this.succeeded,
+    required this.failed,
+    required this.unstarted,
+    this.inFlight = 0,
+    this.abortReason = ImageBatchAbortReason.none,
+    this.instanceId,
+    this.localOnly = false,
+  });
+
+  final int total;
+  final int succeeded;
+  final int failed;
+  final int unstarted;
+  final int inFlight;
+  final ImageBatchAbortReason abortReason;
+  final String? instanceId;
+  final bool localOnly;
+
+  bool get hasIssue =>
+      failed > 0 || unstarted > 0 || inFlight > 0;
+
+  @override
+  bool operator ==(Object other) =>
+      other is ImageBatchSummary &&
+      other.total == total &&
+      other.succeeded == succeeded &&
+      other.failed == failed &&
+      other.unstarted == unstarted &&
+      other.inFlight == inFlight &&
+      other.abortReason == abortReason &&
+      other.instanceId == instanceId &&
+      other.localOnly == localOnly;
+
+  @override
+  int get hashCode => Object.hash(
+    total,
+    succeeded,
+    failed,
+    unstarted,
+    inFlight,
+    abortReason,
+    instanceId,
+    localOnly,
+  );
+
+  @override
+  String toString() =>
+      'ImageBatchSummary(total=$total, succeeded=$succeeded, failed=$failed, unstarted=$unstarted, inFlight=$inFlight, abort=$abortReason, instance=$instanceId, localOnly=$localOnly)';
+}
+
 /// Thrown by an [ImagePickerPort] when the OS refused photo access. A distinct
 /// type (rather than a null return) because "the user said no" and "the user
 /// cancelled" must not collapse into the same silence.
 class ImagePickDenied implements Exception {
   const ImagePickDenied();
+}
+
+/// Thrown by an [ImageMultiPickerPort] when the platform returned more than
+/// [limit] pictures (e.g., Android `ACTION_GET_CONTENT` ignoring `limit`).
+/// Refused loudly rather than silently dropping extra items.
+class ImagePickTooMany implements Exception {
+  const ImagePickTooMany({required this.pickedCount, required this.limit});
+
+  final int pickedCount;
+  final int limit;
+}
+
+/// Lazy handle for one picked gallery image whose bytes are read only when its
+/// turn arrives, so at most one full picture sits in memory at a time.
+abstract class PickedImageRef {
+  Future<Uint8List> readBytes();
+}
+
+/// [PickedImageRef] backed by a deferred byte reader (used when wrapping a
+/// legacy single-image [ImagePickerPort] and in tests).
+class MemoryPickedImageRef implements PickedImageRef {
+  const MemoryPickedImageRef(this._reader);
+
+  final Future<Uint8List> Function() _reader;
+
+  @override
+  Future<Uint8List> readBytes() => _reader();
+}
+
+/// Optional multi-picture picking seam returning ordered lazy handles.
+///
+/// Separate from [ImagePickerPort] so existing single-image test doubles that
+/// `implement ImagePickerPort` stay source-compatible without dummy stubs.
+abstract class ImageMultiPickerPort {
+  /// Pick up to [limit] images in gallery selection order without reading bytes
+  /// upfront.
+  ///
+  /// Returns an empty list when cancelled. Throws [ImagePickDenied] when photo
+  /// access was refused and [ImagePickTooMany] if the platform returned more
+  /// than [limit] items.
+  Future<List<PickedImageRef>> pickImages(
+    ImagePickSpec spec, {
+    int limit = kImageMultiPickMax,
+  });
 }
 
 /// The photo-picking seam. Production is PlatformImagePicker

@@ -54,12 +54,18 @@ void onRoomJoinedRouted(ChatController c) {
 void onDeliveryLinkUpRouted(ChatController c) {
   final bool known = c.outbox.pendingCountIsKnown;
   final int pending = c.outbox.pendingCountTotal;
-  final bool willDrain = !known || pending > 0;
+  final bool willDrain = !known || pending > 0 || c.outbox.hasMemoryPending;
   diag('outbox.link_up', <String, Object?>{
     'edge': c.deliveryLink.lastEdge.name,
     'pending': known ? pending : null,
     'drain': willDrain,
   });
+  // NR-292 — a new room join means the connection that carried any first
+  // frame still marked 「out」 is gone; this drain must be free to resend it.
+  // The computer coming back (`pcBackInRoom`) leaves this phone's link as it was.
+  if (c.deliveryLink.lastEdge == DeliveryLinkEdge.phoneJoinedRoom) {
+    c.outbox.forgetFramesOut();
+  }
   if (willDrain) unawaited(c.outbox.drain());
   // 🔴 CR-5 EDGE 1 - THE RECOVERY SWEEP, MOVED HERE FROM THE
   // `ConnectionState.connected` RISING EDGE (2026-09-06).
@@ -152,13 +158,15 @@ Future<void> outboxReseedDestination(ChatController c) async {}
 /// never retried, picture gone. The bytes arrive as [imageBytes], PUSHED by
 /// the queue (see [OutboxDrainHost.send] for why they are pushed rather than
 /// fetched here): non-null for every image item, null for every text one.
+/// Synchronous through `emitInject`: must perform no `await` between the
+/// queue's post-write target check and the socket emit.
 Future<bool> outboxSend(
   ChatController c,
   OutboxItem item,
   String targetPcId, {
   required InjectOrigin origin,
   Uint8List? imageBytes,
-}) async {
+}) {
   // The frame is built by the SHARED builder (outbox_frame.dart), not here, so
   // that what this adapter puts on the wire is the same thing the queue's own
   // suite can assert on without standing up a whole ChatController.
@@ -169,6 +177,7 @@ Future<bool> outboxSend(
     // adapter may re-decide 「现场还是补投」("live delivery or deferred
     // re-delivery"); see OutboxDrainHost.send.
     origin: origin,
+    userResend: c.outbox.consumeUserResend(item.requestId),
     imageBytes: imageBytes,
     // RV-68 — the words this picture's row shows, READ BACK FROM THE ROW that
     // produced them, never recomputed. `image_send_controller` builds the local
@@ -188,7 +197,7 @@ Future<bool> outboxSend(
   // Unbuildable ⇒ nothing goes out and the item stays `queued`. See
   // buildOutboxInjectFrame for why refusing beats emitting a frame we know the
   // server will answer with a TERMINAL code.
-  if (frame == null) return false;
+  if (frame == null) return Future<bool>.value(false);
   // 🔴 POL-M1 / R12 — a drained TEXT item's rows are frozen before its frame
   // leaves. Already true for every item enqueued since POL-M1 (each enqueue
   // site freezes first, write-once ⇒ no-op here); this line covers an item
@@ -205,7 +214,7 @@ Future<bool> outboxSend(
   // automatic re-send of rows that already show no-answer must not flash the
   // 「No answer from the computer」 banner again on every backoff step.
   if (ok) c.delivery.armOutboxSend(item.requestId, item.coveredEntryIds);
-  return ok;
+  return Future<bool>.value(ok);
 }
 
 /// The caption an image item's own timeline row carries, or null.
@@ -263,7 +272,9 @@ void outboxResendEntry(ChatController c, TimelineEntry entry) =>
 /// ⇒ SAME DISPATCH AS THE PICTURE: if the queue still owes this row, ask the
 /// QUEUE (the item already holds its `request_id` — gate 1, minted at enqueue
 /// and never re-minted, which is what makes a retry idempotent rather than
-/// duplicative — and its `created_at`, gate 3). Only when nothing is owed does
+/// duplicative — and its `created_at`, gate 3) and stamp `user_resend: true`
+/// on the first frame after the press only so the receiver can clear a
+/// cached refusal (never an already-typed id). Only when nothing is owed does
 /// this mint a new delivery through `reInject`, which is the case that path's
 /// guards, its RV-72 new-PC-row semantics and its 「重发的要按重发的时间来记录」
 /// ("a resend must be recorded under the time it was resent") stamp were all
@@ -299,6 +310,9 @@ void outboxResendEntry(ChatController c, TimelineEntry entry) =>
 /// queued item's payload in place is neither, and nobody has ruled on it.
 void outboxResendText(ChatController c, TimelineEntry entry) {
   if (entry.isImage) return;
+  final TimelineEntry current = c.store.findById(entry.id) ?? entry;
+  // Already typed rows are never downgraded or re-sent by failure Resend.
+  if (current.status == EntryStatus.injected) return;
   // L7: the PC has already answered this delivery, but the row write-back is
   // synchronous while outbox settlement is intentionally unawaited. During
   // that narrow interval `owedEntryIds` can still contain the old item even
@@ -308,23 +322,23 @@ void outboxResendText(ChatController c, TimelineEntry entry) {
   //
   // This branch is deliberately status-narrow. An ordinary cached/pending row
   // still reuses the owed item below, preserving F7's one-delivery rule.
-  if ((entry.status == EntryStatus.cached && entry.cachedByVerdict &&
-          (entry.failureReason == 'INJECT_SUBMISSION_UNCERTAIN' ||
-           entry.failureReason == 'submission_uncertain'))) {
+  if ((current.status == EntryStatus.cached && current.cachedByVerdict &&
+          (current.failureReason == 'INJECT_SUBMISSION_UNCERTAIN' ||
+           current.failureReason == 'submission_uncertain'))) {
     diag('text.resend_uncertain_new_delivery', <String, Object?>{
-      'entry_id': entry.id,
-      'old_item_still_owed': c.outbox.owedEntryIds.contains(entry.id),
+      'entry_id': current.id,
+      'old_item_still_owed': c.outbox.isEntryOwed(current.id),
     });
-    c.reInject(entry);
+    c.reInject(current);
     return;
   }
-  if (!c.outbox.owedEntryIds.contains(entry.id)) {
-    c.reInject(entry);
+  if (!c.outbox.isEntryOwed(current.id)) {
+    c.reInject(current);
     return;
   }
-  c.store.markReinjecting(entry.id);
+  c.store.markReinjecting(current.id);
   diag('text.resend_reused_queue_item', <String, Object?>{
-    'entry_id': entry.id,
+    'entry_id': current.id,
     // 「为什么这一次没有铸出新的 request_id」("why no new request_id was minted
     // this time") must be answerable from the log, and this is the fact it
     // turns on.
@@ -334,7 +348,12 @@ void outboxResendText(ChatController c, TimelineEntry entry) {
   // expected (用户手动操作无条件算预期). Same naming rule as the picture path —
   // only THIS row is named `live`; everything else the drain carries out is
   // still an automatic deferred re-delivery (补投).
-  unawaited(c.outbox.drain(userRequestedEntryIds: <String>{entry.id}));
+  unawaited(
+    c.outbox.drain(
+      userRequestedEntryIds: <String>{current.id},
+      userResend: true,
+    ),
+  );
 }
 
 /// 🔴 「现在就再试一次这张图」("try this picture again right now") — the SAME
@@ -384,18 +403,24 @@ void outboxResendText(ChatController c, TimelineEntry entry) {
 void outboxResendImage(ChatController c, TimelineEntry entry) {
   if (!entry.isImage) return;
   if (entry.origin == 'cloud') return;
-  if (!c.outbox.resendableImageEntryIds.contains(entry.id)) {
+  final TimelineEntry current = c.store.findById(entry.id) ?? entry;
+  if (current.status == EntryStatus.injected) return;
+  if (!c.outbox.isImageResendable(current.id)) {
     diag('image.resend_refused', <String, Object?>{
-      'entry_id': entry.id,
+      'entry_id': current.id,
       'reason': 'NO_BYTES',
     });
+    return;
+  }
+  if (c.outbox.hasUnsentImageClaim(current.id)) {
+    diag('image.resend_joined_inflight', <String, Object?>{'entry_id': current.id});
     return;
   }
   // Repaints on its own: `TimelineStore` is a ChangeNotifier the chat page
   // listens to, and the queue's own `onOutboxChanged` fires when the drain
   // settles. No third notify here — one press must not be three rebuilds.
-  c.store.markReinjecting(entry.id);
-  diag('image.resend_requested', <String, Object?>{'entry_id': entry.id});
+  c.store.markReinjecting(current.id);
+  diag('image.resend_requested', <String, Object?>{'entry_id': current.id});
   // 🔴 L8 (owner 2026-08-02): a user's manual action unconditionally counts as
   // expected, regardless of timing (用户手动操作无条件算预期，不看时间). The user
   // is standing here having just pressed resend on THIS row, so this picture is
@@ -404,7 +429,12 @@ void outboxResendImage(ChatController c, TimelineEntry entry) {
   // Only THIS row is named: the drain is the whole queue (a superset, see the
   // note above), and everything else it carries is still an automatic deferred
   // re-delivery (补投).
-  unawaited(c.outbox.drain(userRequestedEntryIds: <String>{entry.id}));
+  unawaited(
+    c.outbox.drain(
+      userRequestedEntryIds: <String>{current.id},
+      userResend: true,
+    ),
+  );
 }
 
 /// inject:result routing — MOVED VERBATIM from chat_controller.dart (800-line
@@ -417,22 +447,6 @@ void outboxResendImage(ChatController c, TimelineEntry entry) {
 void onInjectResultRouted(ChatController c, InjectResult r) {
   final String? correlation = r.correlationId;
   final bool hasItem = correlation != null && correlation.isNotEmpty;
-  // 🔴 NR-279 S4a — A VERDICT THAT MAKES THE 「will not type it in」 PROMISE
-  // WRITES THE QUEUE ITEM FIRST AND THE ROW SECOND.
-  //
-  // The row note this verdict selects promises the computer will not type the
-  // item in on its own, and `settle` is what records that promise on the item
-  // (`deferPromisedAt`, read by every later automatic attempt). Row-first, a
-  // kill between the two writes left the promise on disk with no fact behind
-  // it: the boot revive re-queued the item and a PC back inside the 60 s
-  // window got it `live` — the A1 accident itself. Settle-first, a kill leaves
-  // both or the fact alone (the next automatic attempt is `deferred`, which is
-  // the safe side). Predicate and reasoning: `verdictRecordsDeferPromise`
-  // (outbox_inject_origin.dart); pinned by
-  // test/outbox_defer_promise_order_test.dart.
-  //
-  // The UI cost is one store round trip before the row moves, for this one
-  // code only; every other verdict keeps the row-first order below.
   if (hasItem && verdictRecordsDeferPromise(ok: r.ok, code: r.error)) {
     unawaited(_settleThenApplyRow(c, r, correlation));
     return;
@@ -458,15 +472,17 @@ Future<void> _settleQueueItem(
   ChatController c,
   InjectResult r,
   String correlation,
-) =>
-    c.outbox.settle(
-      correlationId: correlation,
-      ok: r.ok,
-      code: r.error,
-      // Card F12/F1-d — see InjectResult.retryAfterMs's own doc for why this is
-      // read defensively: no producer sets it on this frame yet.
-      retryAfterMs: r.retryAfterMs,
-    );
+) {
+  final String? reqId =
+      (r.requestId != null && r.requestId!.isNotEmpty) ? r.requestId : null;
+  return c.outbox.settle(
+    correlationId: correlation,
+    requestId: reqId,
+    ok: r.ok,
+    code: r.error,
+    retryAfterMs: r.retryAfterMs,
+  );
+}
 
 /// NR-279 S4a — see the block in [onInjectResultRouted].
 ///

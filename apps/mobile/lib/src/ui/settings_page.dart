@@ -85,6 +85,9 @@ enum SettingsNotesAction {
   leave,
 }
 
+/// NR-272 ① — Settings' 「manage on the devices page」 link pops with this.
+enum SettingsPopResult { devices }
+
 class SettingsPage extends StatelessWidget {
   const SettingsPage({
     super.key,
@@ -496,11 +499,16 @@ class SettingsPage extends StatelessWidget {
           if (!fixed) ...<Widget>[
             const SizedBox(height: 8),
             // 🔴 L3 (owner 2026-08-02): this is a navigator, not a second
-            // login/logout. Pop returns to ConnectionsPage, which hosts the
-            // one CloudSignOutRow. Copy must wrap — the EN sentence is long
-            // enough to clip on 320dp if it stayed a single unwrapped line.
+            // login/logout: it leads to ConnectionsPage, which hosts the one
+            // CloudSignOutRow. NR-272 ① — a plain pop led back to the chat
+            // page when Settings was opened from a PC session; it pops with
+            // [SettingsPopResult.devices] and a session pusher leaves to the
+            // devices page (settings_route.dart `openSettingsFromSession`).
+            // Copy must wrap — the EN sentence is long enough to clip on
+            // 320dp if it stayed a single unwrapped line.
             GestureDetector(
-              onTap: () => Navigator.of(context).maybePop(),
+              onTap: () =>
+                  Navigator.of(context).maybePop(SettingsPopResult.devices),
               child: Text(
                 s.manageCloudOnDevices,
                 key: const ValueKey<String>('settings.notes.manage'),

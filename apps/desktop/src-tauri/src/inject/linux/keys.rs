@@ -29,7 +29,7 @@ pub(super) fn send(
     connection: &Connection,
     chords: &[KeyChord],
     expected_target: u64,
-    selection: Option<(x11_dl::xlib::Atom, x11_dl::xlib::Window)>,
+    selections: &[(x11_dl::xlib::Atom, x11_dl::xlib::Window)],
 ) -> Result<(), SubmitError> {
     if current_backend() != DisplayBackend::X11 {
         return Err("synthetic keys require an established X11 session".into());
@@ -106,8 +106,8 @@ pub(super) fn send(
             "the Stage-1 target no longer contains keyboard focus; no keys sent".into(),
         ));
     }
-    if let Some((selection, owner)) = selection {
-        if unsafe { (connection.api.XGetSelectionOwner)(connection.display, selection) } != owner {
+    for (selection, owner) in selections {
+        if unsafe { (connection.api.XGetSelectionOwner)(connection.display, *selection) } != *owner {
             return Err("clipboard ownership changed before keys; no keys sent".into());
         }
     }

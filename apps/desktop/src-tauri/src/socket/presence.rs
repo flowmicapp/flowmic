@@ -26,10 +26,51 @@ use rust_socketio::{ClientBuilder, Payload};
 
 use crate::events;
 use crate::forensic;
-use crate::socket::admission::{Admission, Verdict};
+use crate::socket::admission::{Admission, RoomApplyOutcome, RoomTrigger, Verdict};
 use crate::socket::channel::Channel;
+use crate::socket::pairing::Pairing;
 use crate::socket::reconcile::Reconciler;
 use crate::socket::wire;
+
+pub(in crate::socket) fn log_room_outcome(
+    channel: Channel,
+    joined_id: Option<&str>,
+    outcome: &RoomApplyOutcome,
+) {
+    if let Some(ref evicted) = outcome.evicted {
+        forensic::record(
+            "admission",
+            &format!(
+                "capsule holder reconciled away — {} on {} is absent from its own channel's confirmed roster",
+                evicted.mobile_id,
+                evicted.channel.tag(),
+            ),
+        );
+    }
+    match &outcome.join_verdict {
+        Some(Verdict::Granted) => {
+            let label = joined_id.unwrap_or("phone");
+            forensic::record(
+                "admission",
+                &format!("{label} owns the capsule → primary={}", channel.tag()),
+            );
+        }
+        Some(Verdict::Refused { holder }) => {
+            for busy in &outcome.busy_mobiles {
+                forensic::record(
+                    "admission",
+                    &format!(
+                        "REFUSING {busy} on {} — capsule held by {} on {}",
+                        channel.tag(),
+                        holder.mobile_id,
+                        holder.channel.tag()
+                    ),
+                );
+            }
+        }
+        None => {}
+    }
+}
 
 /// Attach the `pc:mobile-joined` / `pc:mobile-left` handlers. Consumes + returns
 /// the builder (the `.on` builder pattern), so the call site in client.rs stays
@@ -43,6 +84,7 @@ pub(in crate::socket) fn on_mobile_presence(
     reconciler: Arc<Reconciler>,
     admission: Option<Arc<Admission>>,
     my_channel: Channel,
+    pairing: Arc<Pairing>,
 ) -> ClientBuilder {
     let mut builder = builder;
     // ── mobile presence: maintain the count that gates focus:state (F-3113) and
@@ -54,7 +96,11 @@ pub(in crate::socket) fn on_mobile_presence(
     {
         let rec = reconciler.clone();
         let adm_j = admission.clone();
+        let p_j = pairing.clone();
         builder = builder.on(events::PC_MOBILE_JOINED, move |payload, socket| {
+            if p_j.is_closing() {
+                return;
+            }
             let id = if let Payload::Text(vals) = payload {
                 wire::first_arg(&vals).and_then(wire::parse_mobile_id)
             } else {
@@ -62,7 +108,23 @@ pub(in crate::socket) fn on_mobile_presence(
             };
             match id {
                 Some(id) => {
-                    let n = rec.on_join(&id);
+                    let recorded = rec.record_join(
+                        &id,
+                        || !p_j.is_closing(),
+                        |snap| {
+                            adm_j.as_ref().and_then(|a| {
+                                a.apply_room(
+                                    my_channel,
+                                    Some(p_j.session_id()),
+                                    snap,
+                                    RoomTrigger::Joined(&id),
+                                )
+                            })
+                        },
+                    );
+                    let Some((n, outcome)) = recorded else {
+                        return;
+                    };
                     eprintln!("[flowmic] pc:mobile-joined {id} (mobiles={n})");
                     forensic::record("presence", &format!("pc:mobile-joined {id} (mobiles={n})"));
                     // GA-28/GA-29: the capsule admits ONE phone across BOTH
@@ -70,32 +132,16 @@ pub(in crate::socket) fn on_mobile_presence(
                     // (07 §6 "a phone joining on either channel promotes it to primary") without
                     // rebuilding either socket — the role is a shared flag, so
                     // nothing tears down an endpoint it already holds (F-2363).
-                    if let Some(a) = &adm_j {
-                        match a.join(my_channel, &id) {
-                            Verdict::Granted => {
-                                forensic::record(
-                                    "admission",
-                                    &format!("{id} owns the capsule → primary={}", my_channel.tag()),
-                                );
-                            }
-                            Verdict::Refused { holder } => {
-                                // LOUD, on the wire: the phone is told to go away
-                                // rather than left recording into a capsule that
-                                // will never show it (red line "no silent failures").
-                                forensic::record(
-                                    "admission",
-                                    &format!(
-                                        "REFUSING {id} on {} — capsule held by {} on {}",
-                                        my_channel.tag(),
-                                        holder.mobile_id,
-                                        holder.channel.tag()
-                                    ),
-                                );
-                                let _ = socket.emit(
-                                    events::PC_RELEASE_MOBILE,
-                                    wire::build_pc_release_busy(&id),
-                                );
-                            }
+                    if let Some(outcome) = outcome {
+                        log_room_outcome(my_channel, Some(&id), &outcome);
+                        for busy_id in outcome.busy_mobiles {
+                            // LOUD, on the wire: the phone is told to go away
+                            // rather than left recording into a capsule that
+                            // will never show it (red line "no silent failures").
+                            let _ = socket.emit(
+                                events::PC_RELEASE_MOBILE,
+                                wire::build_pc_release_busy(&busy_id),
+                            );
                         }
                     }
                 }
@@ -111,7 +157,11 @@ pub(in crate::socket) fn on_mobile_presence(
     {
         let rec = reconciler.clone();
         let adm_l = admission.clone();
+        let p_l = pairing;
         builder = builder.on(events::PC_MOBILE_LEFT, move |payload, _socket| {
+            if p_l.is_closing() {
+                return;
+            }
             let id = if let Payload::Text(vals) = payload {
                 wire::first_arg(&vals).and_then(wire::parse_mobile_id)
             } else {
@@ -119,13 +169,26 @@ pub(in crate::socket) fn on_mobile_presence(
             };
             match id {
                 Some(id) => {
-                    let n = rec.on_left(&id);
+                    let Some((n, outcome)) = rec.record_left(
+                        &id,
+                        || !p_l.is_closing(),
+                        |snap| {
+                            adm_l.as_ref().and_then(|a| {
+                                a.apply_room(
+                                    my_channel,
+                                    Some(p_l.session_id()),
+                                    snap,
+                                    RoomTrigger::Left(&id),
+                                )
+                            })
+                        },
+                    ) else {
+                        return;
+                    };
                     eprintln!("[flowmic] pc:mobile-left {id} (mobiles={n})");
                     forensic::record("presence", &format!("pc:mobile-left {id} (mobiles={n})"));
-                    // Frees the capsule ONLY if this phone held it — a refused
-                    // second phone giving up must not evict whoever is speaking.
-                    if let Some(a) = &adm_l {
-                        a.left(my_channel, &id);
+                    if let Some(outcome) = outcome {
+                        log_room_outcome(my_channel, None, &outcome);
                     }
                 }
                 None => {

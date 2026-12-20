@@ -37,9 +37,15 @@ import '../session/image_clipboard.dart' show ImageCopyOutcome;
 // owner 2026-08-01 cloud 1M: the refusal sentence interpolates the SAME constant
 // the check uses and the SAME formatter the row face uses, so the number the
 // user is refused over cannot drift from the number they are shown.
-import '../session/image_payload.dart' show formatBytes, kCloudImageBytesMax;
+import '../session/image_payload.dart'
+    show formatBytes, kCloudImageBytesMax, kImageMultiPickMax;
 import '../session/image_send_controller.dart'
-    show ImageOriginalBlock, ImageSendFailure, ImageSendOutcome;
+    show
+        ImageBatchAbortReason,
+        ImageBatchSummary,
+        ImageOriginalBlock,
+        ImageSendFailure,
+        ImageSendOutcome;
 // window B3-2b — the queue's own two terminals, as a closed vocabulary. Imported
 // for the SAME reason ComposeSendFailure / ImageSendOutcome are: the session
 // layer owns the FACT and this catalogue owns the four sentences for it, so a
@@ -150,6 +156,7 @@ part 'strings/selection_strings.dart'; // FB-7 multi-select/batch-copy/hand off 
 part 'strings/update_strings.dart';
 part 'strings/pending_recovery_strings.dart'; // RC-1b the pending-recovery screen
 part 'strings/reconnect_progress_strings.dart'; // NR-96 automatic reconnects, said out loud
+part 'strings/float_strings.dart'; // FB-2 floating talk button
 
 // ── 0.2.67 the generated locale layer (architecture doc §4.1) ────────────────
 // Two parts, and it stays two parts however many languages there are: the leaf
@@ -202,7 +209,8 @@ abstract class AppStrings extends AppStringsLeaves
         SelectionStrings,
         UpdateStrings,
         PendingRecoveryStrings,
-        ReconnectProgressStrings {
+        ReconnectProgressStrings,
+        FloatStrings {
   const AppStrings.forLocale(this.locale);
 
   /// Kept so the existing `AppStrings(locale)` call sites read exactly as they

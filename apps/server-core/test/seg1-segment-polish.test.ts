@@ -21,6 +21,9 @@ import type { AudioSession } from '../src/stt/audio/session';
 import type { SttEngineId, LlmConfig, LlmProtocol } from '@flowmic/protocol';
 import type { SttEngine, EngineState } from '../src/stt/engines/base';
 import type { LlmEvent, LlmStreamer } from '../src/compose/llm';
+import { runPolishedFinal } from '../src/engine/stt-session-polish';
+import { __resetLlmRejectLatchForTest } from '../src/stt/llm-reject-latch';
+import type { SelectedLlmConfig } from '../src/compose/llm-config';
 import type { PolishDeps, PolishSkipReason } from '../src/stt/stt-polish';
 
 class FakeEngine extends EventEmitter implements SttEngine {
@@ -289,5 +292,106 @@ describe('card SEG-1 — the polish timing line says which kind of final it time
     bridge.dispose();
     const timing = lines.filter((l) => l.msg === 'stt.polish.timing').map((l) => [l.fields.chars_in, l.fields.is_segment]);
     expect(timing).toEqual([[SEG.length, true], ['and the tail'.length, false]]);
+  });
+});
+
+describe('runPolishedFinal — throw resilience, meter priority, and honest wire signal', () => {
+  beforeEach(() => {
+    __resetPolishCacheForTest();
+    __resetLlmRejectLatchForTest();
+    for (const level of ['info', 'warn', 'error'] as const) vi.spyOn(log, level).mockImplementation(() => {});
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  function runCtx(opts: {
+    events: LlmEvent[];
+    source?: SelectedLlmConfig['source'];
+    apiKey?: string | undefined;
+    meterImpl?: (usage: { tokensIn: number; tokensOut: number } | undefined) => void;
+    need?: { sessionLang: string; terms: [] };
+  }) {
+    const emitted: { text: string; rest: Record<string, unknown> }[] = [];
+    const metered: { tokensIn: number; tokensOut: number }[] = [];
+    let calls = 0;
+    const streamerFor = (): LlmStreamer => async function* (): AsyncGenerator<LlmEvent> {
+      calls += 1;
+      for (const ev of opts.events) yield ev;
+    };
+    const llm: SelectedLlmConfig = {
+      source: opts.source ?? 'user',
+      cfg: { ...CFG, api_key: opts.apiKey as string },
+    };
+    const ctx = {
+      polish: { llm, deps: { streamerFor }, ...(opts.need ? { need: opts.need } : {}) },
+      userId: 'u-polish',
+      meter: (_p: { llm: SelectedLlmConfig }, r: { usage?: { tokensIn: number; tokensOut: number } }) => {
+        if (opts.meterImpl) opts.meterImpl(r.usage);
+        else if (r.usage) metered.push(r.usage);
+      },
+      disposed: () => false,
+      emitFinal: (text: string, rest: Record<string, unknown>) => emitted.push({ text, rest }),
+      kickRefine: () => undefined,
+    };
+    return { ctx, emitted, metered, calls: () => calls };
+  }
+
+  it('delivers pure text with skipped(llm_error) and keeps usage when keepOpenEnd throws', async () => {
+    const { ctx, emitted, metered } = runCtx({
+      events: [{ kind: 'done', full: 'Hello world.', usage: { tokens_in: 20, tokens_out: 5 } }],
+      apiKey: 'EMPTY',
+    });
+    const base = { confidence: 1, language: 123 as unknown as string, segment_idx: 0, is_segment: true, duration_ms: 500 };
+    await runPolishedFinal(ctx, 'hello world', base, true);
+    expect(emitted).toEqual([{ text: 'hello world', rest: { ...base, polish: 'skipped', polish_reason: 'llm_error' } }]);
+    expect(metered).toEqual([{ tokensIn: 20, tokensOut: 5 }]);
+  });
+
+  it('meters tokens even when observePolishSignal throws on undefined api_key', async () => {
+    const { ctx, emitted, metered } = runCtx({
+      events: [{ kind: 'error', code: 'LLM_AUTH_FAIL', message: 'bad key', usage: { tokens_in: 70, tokens_out: 0 } }],
+      source: 'user',
+      apiKey: undefined,
+    });
+    const base = { confidence: 1, language: 'en', segment_idx: 0, is_segment: false, duration_ms: 500 };
+    await runPolishedFinal(ctx, 'hello world six', base);
+    expect(metered).toEqual([{ tokensIn: 70, tokensOut: 0 }]);
+    expect(emitted).toEqual([{ text: 'hello world six', rest: { ...base, polish: 'skipped', polish_reason: 'model_rejected' } }]);
+  });
+
+  it('keeps polished text, applied signal, and single call when ctx.meter throws', async () => {
+    const { ctx, emitted, calls } = runCtx({
+      events: [{ kind: 'done', full: 'Hello world five.', usage: { tokens_in: 12, tokens_out: 4 } }],
+      apiKey: 'EMPTY',
+      meterImpl: () => { throw new Error('billing db down'); },
+    });
+    const base = { confidence: 1, language: 'en', segment_idx: 0, is_segment: false, duration_ms: 500 };
+    await runPolishedFinal(ctx, 'hello world five', base);
+    expect(calls()).toBe(1);
+    expect(emitted).toEqual([{ text: 'Hello world five.', rest: { ...base, polish: 'applied' } }]);
+    expect(vi.mocked(log.error)).toHaveBeenCalledWith('llm usage NOT recorded — the polish meter threw', expect.objectContaining({ user_id: 'u-polish' }));
+  });
+
+  it('still emits pure text with skipped(llm_error) when both keepOpenEnd and log.error throw', async () => {
+    vi.mocked(log.error).mockImplementation(() => { throw new Error('logger down'); });
+    const { ctx, emitted } = runCtx({
+      events: [{ kind: 'done', full: 'Hello world.', usage: { tokens_in: 5, tokens_out: 2 } }],
+      apiKey: 'EMPTY',
+    });
+    const base = { confidence: 1, language: 123 as unknown as string, segment_idx: 0, is_segment: true, duration_ms: 500 };
+    await runPolishedFinal(ctx, 'hello world', base, true);
+    expect(emitted).toEqual([{ text: 'hello world', rest: { ...base, polish: 'skipped', polish_reason: 'llm_error' } }]);
+  });
+
+  it('still emits not_needed final when stt.polish.need logging throws', async () => {
+    vi.mocked(log.info).mockImplementation(() => { throw new Error('logger down'); });
+    const { ctx, emitted, calls } = runCtx({
+      events: [{ kind: 'done', full: 'Unused.' }],
+      apiKey: 'EMPTY',
+      need: { sessionLang: 'en', terms: [] },
+    });
+    const base = { confidence: 1, language: 'en', segment_idx: 0, is_segment: false, duration_ms: 500 };
+    await runPolishedFinal(ctx, 'Please send me the report.', base);
+    expect(calls()).toBe(0);
+    expect(emitted).toEqual([{ text: 'Please send me the report.', rest: { ...base, polish: 'skipped', polish_reason: 'not_needed' } }]);
   });
 });

@@ -69,6 +69,9 @@ export interface SpeculativeFinal { result: PolishResult; stats: SpecStats }
 
 const accepted = (r: PolishResult | undefined): boolean => r !== undefined && r.reason === undefined;
 const engaged = (seg: Segment): boolean => seg.entries.length > 0 || seg.queue.length > 0;
+function safeLog(level: 'warn' | 'error', msg: string, fields: Record<string, unknown>): void {
+  try { log[level](msg, fields); } catch { /* Logging cannot fail speculative polish. */ }
+}
 /** Everything shown is committed and the committed text ends a sentence. */
 function pausedAtEnd(seg: Segment): boolean {
   const ends = sentenceEnds(seg.s, 0, true);
@@ -88,36 +91,44 @@ export class PolishSpeculation {
 
   /** Every interim, synchronously on arrival (never through the outbox). */
   onInterim(segment: number, shownRaw: string, stableRaw: string | undefined, language: string): void {
-    this.latest = Math.max(this.latest, segment);
-    const seg = this.segment(segment);
-    seg.shownRaw = shownRaw;
-    if (typeof stableRaw !== 'string' || stableRaw === seg.stableRaw) { this.armIdleKick(seg); return; }
-    seg.stableRaw = stableRaw;
-    const s = this.ctx.pure(stableRaw, language);
-    if (!s.startsWith(seg.s.slice(0, seg.plannedTo))) {
-      // The committed text was re-folded (a seam, a replay trim): re-plan from
-      // the start and cancel what no longer occurs. Kept entries stay valid —
-      // reuse is by exact string at release, never by position.
-      seg.plannedTo = 0;
-      seg.queue = seg.queue.filter((q) => s.includes(q.input));
-      for (const e of seg.entries) if (e.result === undefined && !s.includes(e.input)) e.ctrl.abort();
+    try {
+      this.latest = Math.max(this.latest, segment);
+      const seg = this.segment(segment);
+      seg.shownRaw = shownRaw;
+      if (typeof stableRaw !== 'string' || stableRaw === seg.stableRaw) { this.armIdleKick(seg); return; }
+      seg.stableRaw = stableRaw;
+      const s = this.ctx.pure(stableRaw, language);
+      if (!s.startsWith(seg.s.slice(0, seg.plannedTo))) {
+        // The committed text was re-folded (a seam, a replay trim): re-plan from
+        // the start and cancel what no longer occurs. Kept entries stay valid —
+        // reuse is by exact string at release, never by position.
+        seg.plannedTo = 0;
+        seg.queue = seg.queue.filter((q) => s.includes(q.input));
+        for (const e of seg.entries) if (e.result === undefined && !s.includes(e.input)) e.ctrl.abort();
+      }
+      seg.s = s;
+      for (const p of closedPieces(s, seg.plannedTo)) this.enqueue(seg, s, p.start, p.end);
+      this.pump();
+      this.armIdleKick(seg);
+    } catch (err) {
+      safeLog('error', 'stt.polish speculative onInterim threw', { error: err instanceof Error ? err.message : String(err) });
     }
-    seg.s = s;
-    for (const p of closedPieces(s, seg.plannedTo)) this.enqueue(seg, s, p.start, p.end);
-    this.pump();
-    this.armIdleKick(seg);
   }
 
   /** The release (button up or auto-stop), BEFORE the engine's closing flush:
    *  kick every committed sentence not yet kicked, up to 4 in flight, so it runs
    *  during the second the engine needs to finish (design D7). */
   releaseKick(): void {
-    this.releasing = true;
-    const seg = this.segs.get(this.latest);
-    if (seg === undefined || this.disabled) { this.pump(); return; }
-    // "Paused, then released": everything shown is committed and ends a sentence.
-    if (engaged(seg) || pausedAtEnd(seg)) this.kickClosedRest(seg);
-    this.pump();
+    try {
+      this.releasing = true;
+      const seg = this.segs.get(this.latest);
+      if (seg === undefined || this.disabled) { this.pump(); return; }
+      // "Paused, then released": everything shown is committed and ends a sentence.
+      if (engaged(seg) || pausedAtEnd(seg)) this.kickClosedRest(seg);
+      this.pump();
+    } catch (err) {
+      safeLog('error', 'stt.polish speculative releaseKick threw', { error: err instanceof Error ? err.message : String(err) });
+    }
   }
 
   /** Every committed sentence not kicked yet, the last one regardless of size. */
@@ -140,7 +151,14 @@ export class PolishSpeculation {
     if (this.idle !== null) clearTimeout(this.idle);
     this.idle = null;
     if (this.disabled || !engaged(seg) || !pausedAtEnd(seg)) return;
-    this.idle = setTimeout(() => { this.idle = null; if (this.segs.get(this.latest) === seg) { this.kickClosedRest(seg); this.pump(); } }, IDLE_KICK_MS);
+    this.idle = setTimeout(() => {
+      this.idle = null;
+      try {
+        if (this.segs.get(this.latest) === seg) { this.kickClosedRest(seg); this.pump(); }
+      } catch (err) {
+        safeLog('error', 'stt.polish speculative idle kick threw', { error: err instanceof Error ? err.message : String(err) });
+      }
+    }, IDLE_KICK_MS);
     this.idle.unref?.();
   }
 
@@ -157,12 +175,19 @@ export class PolishSpeculation {
     for (const [k, old] of this.segs) if (k < segment) { this.segs.delete(k); this.abortAll(old); }
     if (seg === undefined || this.disabled) { if (seg) this.abortAll(seg); return null; }
     seg.queue = [];
-    const live = seg.entries.filter((e) => e.result === undefined || accepted(e.result));
-    const plan = planRelease(p, live);
-    const hits = plan.filter((s) => s.kind === 'hit');
-    for (const e of seg.entries) if (e.result === undefined && !hits.some((h) => h.kind === 'hit' && h.entry === e)) e.ctrl.abort();
-    if (hits.length === 0) return null; // the one-span rule: today's call, byte for byte
-    return this.assembleFinal(p, seg, plan, isSegment);
+    try {
+      const live = seg.entries.filter((e) => e.result === undefined || accepted(e.result));
+      const plan = planRelease(p, live);
+      const hits = plan.filter((s) => s.kind === 'hit');
+      for (const e of seg.entries) if (e.result === undefined && !hits.some((h) => h.kind === 'hit' && h.entry === e)) e.ctrl.abort();
+      if (hits.length === 0) return null; // the one-span rule: today's call, byte for byte
+      return this.assembleFinal(p, seg, plan, isSegment);
+    } catch (err) {
+      this.abortAll(seg);
+      safeLog('error', 'stt.polish speculative plan threw', { error: err instanceof Error ? err.message : String(err) });
+      const stats: SpecStats = { hitChars: 0, releaseChars: 0, calls: seg.entries.length, unusedCalls: seg.entries.length, rejectedCalls: 0 };
+      return Promise.resolve({ result: { text: p, applied: false, reason: 'exception', skipReason: 'llm_error' }, stats });
+    }
   }
 
   /** Session torn down without a finish: cancel everything, use nothing. */
@@ -203,17 +228,22 @@ export class PolishSpeculation {
     }
     const failed = plan.map((_, i) => outputs.get(i)).filter((r): r is PolishResult => r !== undefined && !accepted(r));
     if (failed.length > 0) {
-      log.warn('stt.polish speculative assembly — a span failed, whole final kept un-polished', { reasons: failed.map((r) => r.reason ?? 'unknown') });
+      safeLog('warn', 'stt.polish speculative assembly — a span failed, whole final kept un-polished', { reasons: failed.map((r) => r.reason ?? 'unknown') });
       return { result: { text: p, applied: false, reason: failed[0]!.reason!, skipReason: failed[0]!.skipReason ?? 'llm_error' }, stats };
     }
-    const text = assemble(plan, (_s, i) => outputs.get(i)!.text).trim();
-    const terms = this.ctx.polish.deps?.protectedTerms ?? [];
-    if (!reconstructs(p, plan) || protectedTermDrift(p, text, terms) !== null) {
-      // Design §9 item 2: an assertion, not a filter — this is OUR bug.
-      log.error('stt.polish speculative assembly broke an invariant — whole final kept un-polished', { reconstructs: reconstructs(p, plan) });
-      return { result: { text: p, applied: false, reason: 'spec-invariant', skipReason: 'guard_reject' }, stats };
+    try {
+      const text = assemble(plan, (_s, i) => outputs.get(i)!.text).trim();
+      const terms = this.ctx.polish.deps?.protectedTerms ?? [];
+      if (!reconstructs(p, plan) || protectedTermDrift(p, text, terms) !== null) {
+        // Design §9 item 2: an assertion, not a filter — this is OUR bug.
+        safeLog('error', 'stt.polish speculative assembly broke an invariant — whole final kept un-polished', { reconstructs: reconstructs(p, plan) });
+        return { result: { text: p, applied: false, reason: 'spec-invariant', skipReason: 'guard_reject' }, stats };
+      }
+      return { result: { text, applied: text !== p }, stats };
+    } catch (err) {
+      safeLog('error', 'stt.polish speculative assembly threw — whole final kept un-polished', { error: err instanceof Error ? err.message : String(err) });
+      return { result: { text: p, applied: false, reason: 'exception', skipReason: 'llm_error' }, stats };
     }
-    return { result: { text, applied: text !== p }, stats };
   }
 
   private segment(idx: number): Segment {
@@ -245,7 +275,16 @@ export class PolishSpeculation {
         const entry: Entry = { ...next, ctrl, promise: Promise.resolve(undefined as unknown as PolishResult) };
         entry.promise = this.request(next.input, next.context, false, { phase: 'spec', span_idx: seg.entries.length, ctx_chars: next.context.length }, ctrl.signal)
           .then((r) => { entry.result = r; return r; })
-          .finally(() => { this.inflight -= 1; this.pump(); });
+          .finally(() => {
+            this.inflight -= 1;
+            try { this.pump(); } catch (err) { safeLog('error', 'stt.polish speculative pump threw', { error: err instanceof Error ? err.message : String(err) }); }
+          })
+          .catch((err): PolishResult => {
+            safeLog('error', 'stt.polish speculative background piece rejected', { error: err instanceof Error ? err.message : String(err) });
+            const fallback: PolishResult = { text: next.input, applied: false, reason: 'exception', skipReason: 'llm_error' };
+            entry.result ??= fallback;
+            return fallback;
+          });
         seg.entries.push(entry);
       }
     }
@@ -253,15 +292,21 @@ export class PolishSpeculation {
 
   /** One request through the SAME polish call as today, metered once when it answers. */
   private async request(input: string, context: string, isSegment: boolean, phase: PolishPhase, signal?: AbortSignal): Promise<PolishResult> {
-    const { polish } = this.ctx;
+    let polish: SpeculationContext['polish'];
     let r: PolishResult;
     try {
+      polish = this.ctx.polish;
       r = await observedPolishFinalText(input, polish.llm, { ...(polish.deps ?? {}), context, ...(signal ? { signal } : {}) }, this.ctx.utteranceId, isSegment, phase);
     } catch (err) {
-      log.error('stt.polish speculative request threw', { error: err instanceof Error ? err.message : String(err) });
+      safeLog('error', 'stt.polish speculative request threw', { error: err instanceof Error ? err.message : String(err) });
       return { text: input, applied: false, reason: 'exception', skipReason: 'llm_error' };
     }
-    this.ctx.meter(polish, r);
+    // Isolate meter errors so billing failure is logged without reverting polished text or triggering a retry.
+    try {
+      this.ctx.meter(polish, r);
+    } catch (err) {
+      safeLog('error', 'llm usage NOT recorded — the polish meter threw', { error: err instanceof Error ? err.message : String(err) });
+    }
     if (r.skipReason === 'model_rejected') this.disabled = true; // every further call would fail the same way
     return r;
   }

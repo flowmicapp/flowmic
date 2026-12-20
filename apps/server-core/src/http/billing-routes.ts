@@ -232,7 +232,7 @@ export function refuseFromProvider(res: ServerResponse, code: string, detail: st
 async function handleWithdraw(
   res: ServerResponse,
   deps: BillingRoutesDeps,
-  ctx: { userId: string; email: string; subId: string; view: PlanView; writer: SubscriptionWriter },
+  ctx: { userId: string; email: string; subId: string; provider: string; view: PlanView; writer: SubscriptionWriter },
 ): Promise<void> {
   const nowMs = deps.now?.() ?? Date.now();
   // 🔴 From the SAME field the console reads to decide whether to show the
@@ -377,6 +377,7 @@ async function handleWithdraw(
       to: ctx.email,
       receivedAt: createdAt,
       subscriptionId: ctx.subId,
+      provider: ctx.provider,
       refundState: record.state,
       amountMinor: record.amount_minor,
       currency: record.currency,
@@ -492,7 +493,7 @@ export function tryHandleBillingRoutes(req: IncomingMessage, res: ServerResponse
 
     try {
       if (action === 'withdraw') {
-        await handleWithdraw(res, deps, { userId: user.id, email: user.email ?? '', subId, view, writer });
+        await handleWithdraw(res, deps, { userId: user.id, email: user.email ?? '', subId, provider, view, writer });
         return;
       }
       if (isCancel) {

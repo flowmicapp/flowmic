@@ -542,23 +542,31 @@ test('🔴 the gate has exactly one production call site', () => {
   );
 });
 
-test('🔴 the call site is in publish.mjs, beside the gates it is decided with', () => {
+test('🔴 the call site is in stageAndroidApk, wired from publish.mjs', () => {
   // WHERE the single call lives is part of the contract, not a detail. The test
   // above only counts to one; a lone call left nested inside verifyApkVersion
   // would satisfy it while making one function answer two questions — this
   // repo's number-one bug shape, and the reason that arrangement was temporary.
-  const publish = codeLinesOnly(readFileSync(join(ROOT, 'scripts/publish.mjs'), 'utf8'));
+  const gates = readFileSync(join(ROOT, 'scripts/publish-apk-gates.mjs'), 'utf8');
+  const gatesCode = codeLinesOnly(gates);
+  const stageIdx = gatesCode.indexOf('export function stageAndroidApk(');
+  assert.notEqual(stageIdx, -1, 'publish-apk-gates.mjs must export stageAndroidApk');
+  const stageBody = gatesCode.slice(stageIdx);
   assert.ok(
-    publish.includes('const targetOk = verifyApkTargetSdk(apk, fail, ok);'),
-    'publish.mjs must call the gate directly, beside verifyApkVersion / '
+    stageBody.includes('const targetOk = verifyApkTargetSdk(apk, fail, ok);'),
+    'stageAndroidApk must call the gate directly, beside verifyApkVersion / '
     + 'verifyApkCarriesSelfUpdate / verifyApkDisclosureCopy',
   );
   assert.ok(
-    /versionOk && featureOk && disclosureOk && targetOk && shaOk/.test(publish),
+    /versionOk && featureOk && disclosureOk && targetOk && shaOk/.test(stageBody),
     'and its verdict must gate staging — a gate whose answer is computed and '
     + 'then ignored is worse than no gate, because the line reads like protection',
   );
-  const gates = readFileSync(join(ROOT, 'scripts/publish-apk-gates.mjs'), 'utf8');
+  const publish = codeLinesOnly(readFileSync(join(ROOT, 'scripts/publish.mjs'), 'utf8'));
+  assert.ok(
+    publish.includes('stageAndroidApk('),
+    'publish.mjs must invoke stageAndroidApk() so verifyApkTargetSdk runs on release',
+  );
   assert.ok(gates.includes('scripts/apk-target-sdk-gate.test.mjs'),
     'publish-apk-gates.mjs must name this drill, so whoever edits the wiring '
     + 'knows what will catch them');

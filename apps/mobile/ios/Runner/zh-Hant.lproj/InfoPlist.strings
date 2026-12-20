@@ -1,0 +1,9 @@
+/* iOS permission usage descriptions — 繁體中文. Same four facts as en.lproj; see Info.plist for the English defaults. */
+
+"NSMicrophoneUsageDescription" = "FlowMic 會使用麥克風將你說的話轉成文字。文字會輸入到你的電腦，或儲存為手機上的筆記。";
+
+"NSCameraUsageDescription" = "FlowMic 會使用相機掃描電腦上顯示的配對 QR Code，以及 FlowMic 網站上的登入 QR Code。";
+
+"NSPhotoLibraryUsageDescription" = "FlowMic 只會讀取你選取的照片，用來傳送到你的電腦或儲存在你的手機上。";
+
+"NSLocalNetworkUsageDescription" = "FlowMic 會透過區域網路直接連線到你的電腦，讓你說的話不必經過網際網路就能傳送到電腦。";

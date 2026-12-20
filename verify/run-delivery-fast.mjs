@@ -51,7 +51,10 @@
 //     HANDLED: Stage 0 is a hard barrier that builds protocol once, and only
 //     the GOLDEN lane carries FLOWMIC_GATE_PROTOCOL_DIST_PREBUILT=1, which
 //     makes golden skip ONLY the protocol half. server-core's dist is still
-//     rebuilt inside golden, where no other lane reads it.
+//     rebuilt inside golden. One other lane DID read it: TSC's `verify:lint`
+//     (server-core-bundle-stamp), so that step carries
+//     FLOWMIC_GATE_SERVER_DIST_REBUILT_BY_GOLDEN=<this runner's pid> and skips
+//     that one check (NR-56).
 //
 //  2. PORT COLLISIONS BETWEEN GOLDEN'S SERVERS AND THE server-core TESTS.
 //     Checked, not assumed: golden's harness spawns with `FLOWMIC_PORT: '0'`
@@ -105,11 +108,14 @@
 // Per-lane output goes to `.local/gate-fast/<LANE>.log`: six lanes writing into
 // one terminal is six lanes nobody can read.
 
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createWriteStream, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { availableParallelism, cpus } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+
+import { flutterRerun, formatRerunReport, rerunRedsAlone, scriptsRerun, stepRerun, vitestRerun } from './rerun-alone.mjs';
+import { listProcesses } from './process-table.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT = path.join(HERE, '..');
@@ -176,6 +182,11 @@ const CARGO_JOBS = String(Math.max(2, Math.floor(CORES / 4)));
 
 const pnpm = (...args) => ({ cmd: 'pnpm', args });
 
+// How a red step is re-run alone after every lane ended (verify/rerun-alone.mjs).
+// Steps without `rerun` (builds, static checks) are never re-run.
+const vitest = (script, pkg) => ({ ...pnpm(script), rerun: vitestRerun(pkg) });
+const MOBILE_DIR = path.join(ROOT, 'apps', 'mobile');
+
 // -- STAGE 0: the barrier. Everything in Stage 1 depends on it. --------------
 //
 // `node scripts/preflight-toolchain.mjs` AND NOT `pnpm verify:preflight`,
@@ -197,9 +208,19 @@ export const STAGE0 = [
 ];
 
 // -- STAGE 1: six lanes, concurrent. Steps inside a lane stay sequential. ----
+//
+// `limitS`: one time limit per lane, 4x the slowest run of it that was
+// measured (the source of each number is in `limitBasis`). A lane past its
+// limit is red, named as timed out, and its running step's process tree is
+// stopped; a hang is not re-run alone (verify/rerun-alone.mjs). The limit is
+// generous on purpose: it exists so a hung lane ends the gate, not to judge
+// speed, and a slow-but-alive run past 4x its measured time is itself worth a
+// red.
 export const LANES = [
   {
     name: 'RUST',
+    limitS: 2440,
+    limitBasis: '4 x 610 s: five cargo builds (2 clippy, 3 test) x 122 s, the one cold `cargo test` measured on dev-vm-11 (_dispatch/2026-12-16-r0137/rust-integ-2.log, real 2m2.4s, 278 crates); a whole cold lane was never measured',
     why: 'all three cargo commands share apps/desktop/src-tauri/target; concurrent cargo invocations fight over one build lock',
     // verify:sidecar-resources gets no row of its own: `verify:clippy` and
     // `verify:rust-tests` each already begin with it (see package.json), so a
@@ -212,6 +233,8 @@ export const LANES = [
   },
   {
     name: 'TSC',
+    limitS: 480,
+    limitBasis: '4 x 119 s: lane-f fast gate on dev-vm-11, 2026-12-16 19:42:42-19:44:41 (TSC.log created/last written), green',
     why: 'static analysis; nothing here writes, so it can read the dist Stage 0 just built',
     // verify:lint rides this lane rather than getting a seventh of its own:
     // since the worker-thread change it is ~6 s, and a lane for it would add
@@ -220,7 +243,11 @@ export const LANES = [
     // too: static reads, milliseconds each, and deliberately NOT inside
     // verify:lint (the headers of both files under verify/delivery-checks/).
     steps: [
-      pnpm('verify:lint'),
+      // GOLDEN rebuilds server-core's dist in parallel; the bundle-stamp lint
+      // must not read it mid-build (NR-56, verify/lint/server-core-bundle-stamp.mjs).
+      // The value is this runner's pid: the lint skips only when that pid is
+      // its ancestor, so the variable exported in a shell switches nothing off.
+      { ...pnpm('verify:lint'), env: { FLOWMIC_GATE_SERVER_DIST_REBUILT_BY_GOLDEN: String(process.pid) } },
       pnpm('verify:web-target-cached-mode'),
       pnpm('verify:i18n-dev-placeholders'),
       pnpm('verify:types'),
@@ -229,24 +256,30 @@ export const LANES = [
   },
   {
     name: 'VITEST',
+    limitS: 860,
+    limitBasis: '4 x 215 s: lane-f fast gate on dev-vm-11, 2026-12-16 (VITEST.log created/last written); that run went red in server-tests, so a full run is longer than this basis',
     why: 'five vitest projects; each already spawns its own workers, so stacking them would oversubscribe the box',
     steps: [
-      pnpm('verify:protocol-tests'),
-      pnpm('verify:i18n-web-tests'),
-      pnpm('verify:server-tests'),
-      pnpm('verify:desktop-tests'),
-      pnpm('verify:linux-copy-render'),
+      vitest('verify:protocol-tests', '@flowmic/protocol'),
+      vitest('verify:i18n-web-tests', '@flowmic/i18n-web'),
+      vitest('verify:server-tests', '@flowmic/server-core'),
+      vitest('verify:desktop-tests', '@flowmic/desktop'),
+      { ...pnpm('verify:linux-copy-render'), rerun: stepRerun },
     ],
   },
   {
     name: 'SCRIPTS',
+    limitS: 390,
+    limitBasis: '4 x 96 s: SCRIPTS in .local/gate-release/last-run.json (2026-11-03, win32, green); dev-vm-11 lane-f took 69 s',
     why: 'the release-tooling drills; internally pooled — see scripts/run-script-tests.mjs',
     steps: [
-      { ...pnpm('verify:scripts'), env: { FLOWMIC_SCRIPT_TEST_CONCURRENCY: SCRIPTS_CONCURRENCY } },
+      { ...pnpm('verify:scripts'), env: { FLOWMIC_SCRIPT_TEST_CONCURRENCY: SCRIPTS_CONCURRENCY }, rerun: scriptsRerun(path.join(ROOT, 'scripts')) },
     ],
   },
   {
     name: 'GOLDEN',
+    limitS: 400,
+    limitBasis: '4 x 98 s: lane-f fast gate on dev-vm-11, 2026-12-16 (GOLDEN.log created/last written); green runs: 70 s on dev-vm-11 (_dispatch/2026-12-16-r0137/golden-integ-1.log), 72 s on win32',
     why: 'one shared server plus 13 self-starting scenarios, two of which wait on real wall-clock windows (measured 2026-09-13, not estimated: G32 61.4 s, G28 39.3 s — the header said "G28 ~30 s", which was the product constant it waits on and not what the case costs)',
     // 🔴 WHY 3 AND NOT THE 6 `pnpm golden` DEFAULTS TO (card L3, measured).
     // Golden's floor is not the pool — it is ONE case: G32 spends 61.4 s on a
@@ -266,12 +299,29 @@ export const LANES = [
     steps: [{
       ...pnpm('golden'),
       env: { FLOWMIC_GATE_PROTOCOL_DIST_PREBUILT: '1', FLOWMIC_GOLDEN_CONCURRENCY: '3' },
+      rerun: stepRerun,
     }],
   },
   {
     name: 'MOBILE',
+    limitS: 4080,
+    limitBasis: '4 x 1019 s: lane-f fast gate on dev-vm-11, 2026-12-16 19:42:42-19:59:41 (MOBILE.log created/last written), green; flutter\'s own clock read 14:17 + 00:26 of it',
     why: 'flutter analyze then one flutter test run, unsharded — the lane that sets the floor',
-    steps: [pnpm('verify:mobile-analyze'), pnpm('verify:mobile-tests')],
+    steps: [
+      pnpm('verify:mobile-analyze'),
+      {
+        ...pnpm('verify:mobile-tests'),
+        // apps/mobile/Makefile gate-test runs this one file again with a define,
+        // after the plain run; a red plain run means it never ran.
+        rerun: flutterRerun(MOBILE_DIR, {
+          alsoRun: [{
+            cmd: 'flutter',
+            args: ['test', '--timeout', '90s', '--reporter', 'compact', '--dart-define=FLOWMIC_STORE_CHANNEL=1', 'test/quota_rules_store_channel_test.dart'],
+            cwd: MOBILE_DIR,
+          }],
+        }),
+      },
+    ],
   },
 ];
 
@@ -288,11 +338,41 @@ export function planCommands(stage0 = STAGE0, lanes = LANES) {
   return out;
 }
 
-function spawnStep(step, { logStream = null, label = '' } = {}) {
+/** Stop `pid` and every process below it, by pid (this runner started the
+ *  top one; nothing is matched by name). Descendants are read from the
+ *  process table before the first signal, so a child cannot be reparented
+ *  out of reach in between. Windows: `taskkill /T` does the same walk. */
+export function killTree(pid) {
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' });
+    return;
+  }
+  const table = listProcesses();
+  const pids = [pid];
+  if (table.ok) {
+    for (let i = 0; i < pids.length; i += 1) {
+      for (const p of table.procs) if (p.ppid === pids[i] && !pids.includes(p.pid)) pids.push(p.pid);
+    }
+  }
+  const signal = (sig) => {
+    for (const p of pids) {
+      try {
+        process.kill(p, sig);
+      } catch { /* already gone */ }
+    }
+  };
+  signal('SIGTERM');
+  setTimeout(() => signal('SIGKILL'), 3000).unref();
+}
+
+/** Exit code recorded for a step stopped by its lane's limit (timeout(1)'s). */
+export const TIMED_OUT_CODE = 124;
+
+export function spawnStep(step, { logStream = null, label = '', timeoutMs = null } = {}) {
   return new Promise((resolve) => {
     const started = Date.now();
     const child = spawn(step.cmd, step.args, {
-      cwd: ROOT,
+      cwd: step.cwd ?? ROOT,
       shell: process.platform === 'win32',
       env: { ...process.env, ...(step.env ?? {}) },
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -302,11 +382,23 @@ function spawnStep(step, { logStream = null, label = '' } = {}) {
     };
     child.stdout.on('data', sink);
     child.stderr.on('data', sink);
+    let timedOut = false;
+    const timer = timeoutMs == null ? null : setTimeout(() => {
+      timedOut = true;
+      if (logStream) logStream.write(`\n[lane-gate] TIMED OUT: \`${label}\` was still running at the lane's limit; stopping its process tree (pid ${child.pid})\n`);
+      killTree(child.pid);
+    }, Math.max(0, timeoutMs));
     child.on('error', (e) => {
+      if (timer) clearTimeout(timer);
       if (logStream) logStream.write(`\n[lane-gate] spawn failed for ${label}: ${e.message}\n`);
       resolve({ code: 1, ms: Date.now() - started });
     });
-    child.on('close', (code) => resolve({ code: code ?? 1, ms: Date.now() - started }));
+    child.on('close', (code) => {
+      if (timer) clearTimeout(timer);
+      resolve(timedOut
+        ? { code: TIMED_OUT_CODE, ms: Date.now() - started, timedOut: true }
+        : { code: code ?? 1, ms: Date.now() - started });
+    });
   });
 }
 
@@ -329,21 +421,27 @@ export async function runLanes(lanes, { logDir = LOG_DIR, onStart = null, onDone
       let code = 0;
       let failedStep = null;
       let ran = 0;
+      let timedOut = false;
+      const limitMs = Number.isFinite(lane.limitS) ? lane.limitS * 1000 : null;
       for (const step of lane.steps) {
         const label = `${step.cmd} ${step.args.join(' ')}`;
         logStream.write(`\n-- ${label} ------------------------------------------\n`);
         ran += 1;
-        const r = await spawnStep(step, { logStream, label });
+        const timeoutMs = limitMs == null ? null : limitMs - (Date.now() - started);
+        const r = await spawnStep(step, { logStream, label, timeoutMs });
         if (r.code !== 0) {
           code = r.code;
           failedStep = label;
-          logStream.write(`\n[lane-gate] ${lane.name}: STOPPED - \`${label}\` exited ${r.code}\n`);
+          timedOut = r.timedOut === true;
+          logStream.write(timedOut
+            ? `\n[lane-gate] ${lane.name}: TIMED OUT after ${mmss(Date.now() - started)} (limit ${mmss(limitMs)}) in \`${label}\`\n`
+            : `\n[lane-gate] ${lane.name}: STOPPED - \`${label}\` exited ${r.code}\n`);
           break;
         }
       }
       const ms = Date.now() - started;
       await new Promise((r) => logStream.end(r));
-      const result = { lane: lane.name, code, ms, ran, failedStep, logPath };
+      const result = { lane: lane.name, code, ms, ran, failedStep, logPath, ...(timedOut ? { timedOut, limitMs } : {}) };
       if (onDone) onDone(result);
       return result;
     })
@@ -373,6 +471,18 @@ function banner() {
   );
 }
 
+/** The fast gate's verdict after the re-run-alone pass: every red lane green
+ *  alone is a 'warning' (exit 0, printed); anything still red is 'red'. The
+ *  release gate does not use this: there, any red lane is a failure. */
+export function fastVerdict(failed, rerun) {
+  if (failed.length === 0) return 'green';
+  const recovered = new Set(rerun.filter((r) => r.outcome === 'green-alone').map((r) => r.lane));
+  return failed.every((f) => recovered.has(f.lane)) ? 'warning' : 'red';
+}
+
+/** A red lane's name for the summaries: a lane stopped by its limit says so. */
+export const redLaneName = (r) => (r.timedOut ? `${r.lane} (timed out after ${mmss(r.limitMs)})` : r.lane);
+
 /** Exported for the same reason as `mmss`. */
 export function tailOf(file, lines = 40) {
   try {
@@ -396,6 +506,12 @@ export async function main(argv = process.argv.slice(2)) {
     : null;
   const lanes = only ? LANES.filter((l) => only.has(l.name)) : LANES;
 
+  if (!dryRun) {
+    const { relockUnderSharedCtl } = await import('./fullgate-lock.mjs');
+    const locked = await relockUnderSharedCtl({ script: fileURLToPath(import.meta.url), argv });
+    if (locked !== null) return locked;
+  }
+
   banner();
   process.stdout.write(`  machine: ${CORES} logical cores - scripts pool ${SCRIPTS_CONCURRENCY}\n`);
   process.stdout.write(`  logs:    ${path.relative(ROOT, LOG_DIR)}${path.sep}<LANE>.log\n\n`);
@@ -413,6 +529,7 @@ export async function main(argv = process.argv.slice(2)) {
     process.stdout.write('\nSTAGE 1 (concurrent lanes)\n');
     for (const lane of lanes) {
       process.stdout.write(`  - ${lane.name} - ${lane.why}\n`);
+      if (lane.limitS) process.stdout.write(`      time limit ${mmss(lane.limitS * 1000)} (${lane.limitBasis})\n`);
       for (const s of lane.steps) {
         const env = s.env
           ? ` [${Object.entries(s.env)
@@ -463,6 +580,7 @@ export async function main(argv = process.argv.slice(2)) {
     onDone: (r) =>
       process.stdout.write(
         `  ${r.code === 0 ? 'ok  ' : 'FAIL'} ${r.lane.padEnd(8)} ${mmss(r.ms)}  exit ${r.code}` +
+          `${r.timedOut ? `  TIMED OUT (limit ${mmss(r.limitMs)})` : ''}` +
           `${r.failedStep ? `  <- \`${r.failedStep}\`` : ''}\n`
       ),
   });
@@ -486,6 +604,19 @@ export async function main(argv = process.argv.slice(2)) {
     process.stdout.write(`${tailOf(r.logPath)}\n`);
   }
 
+  // Each red file once more, alone, now that no lane is running. In THIS gate
+  // a lane that is green alone is a warning, not a failure.
+  const rerun = failed.length > 0 ? await rerunRedsAlone({ failed, lanes, runStep: spawnStep, logDir: LOG_DIR }) : [];
+  process.stdout.write(formatRerunReport(rerun, { rel: (p) => path.relative(ROOT, p) }));
+  if (fastVerdict(failed, rerun) === 'warning') {
+    process.stdout.write(
+      `\n! WARNING: ${failed.length} lane(s) went red under load and green alone: ${failed.map((r) => r.lane).join(', ')}.\n` +
+        '   The fast gate accepts that with this warning; the release gate does not.\n' +
+        '   No lane baseline is recorded for a run with a warning.\n'
+    );
+    return 0;
+  }
+
   // A green FULL set is the one thing that can move the lane gate's baseline on
   // `main`. `only` non-null means a subset ran, and a subset may never claim it.
   if (exitCode === 0 && !only) {
@@ -503,7 +634,7 @@ export async function main(argv = process.argv.slice(2)) {
       ? `\nok ${lanes.length}/${lanes.length} lane(s) green in ${mmss(wall)}.\n` +
           '   This is the LANE gate. A release still needs `pnpm verify:delivery`\n' +
           '   (sequential) - it is the only run that writes a gate receipt.\n'
-      : `\nx ${failed.length}/${lanes.length} lane(s) red: ${failed.map((r) => r.lane).join(', ')}\n` +
+      : `\nx ${failed.length}/${lanes.length} lane(s) red: ${failed.map(redLaneName).join(', ')}\n` +
           '   A red lane here is not yet a verdict about the product. Six lanes share\n' +
           '   one machine, and GOLDEN and MOBILE both contain assertions that race a\n' +
           '   wall clock (measured 2026-09-12: a cold cargo build made G13 time out and\n' +

@@ -24,8 +24,10 @@
 
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 
+import '../session/backfill_runner.dart';
 import '../session/pending_recovery.dart';
 import '../settings/app_strings.dart';
 import 'confirm_dialog.dart';
@@ -38,10 +40,15 @@ class PendingRecoveryPage extends StatefulWidget {
     super.key,
     required this.source,
     required this.strings,
+    this.backfill,
   });
 
   final PendingRecoverySource source;
   final AppStrings strings;
+
+  /// The recovery queue's progress signal, used to reload when background
+  /// backfill finishes or updates an item while this page is open.
+  final ValueListenable<BackfillProgress>? backfill;
 
   @override
   State<PendingRecoveryPage> createState() => _PendingRecoveryPageState();
@@ -77,9 +84,38 @@ class _PendingRecoveryPageState extends State<PendingRecoveryPage> {
   /// before the person looked back up from the button.
   String? _notice;
 
+  /// Whether a backfill progress change arrived while a manual action was in
+  /// flight so we reload once after that action clears [_busy].
+  bool _reloadPending = false;
+
   @override
   void initState() {
     super.initState();
+    widget.backfill?.addListener(_onProgress);
+    unawaited(_reload());
+  }
+
+  @override
+  void didUpdateWidget(covariant PendingRecoveryPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.backfill != widget.backfill) {
+      oldWidget.backfill?.removeListener(_onProgress);
+      widget.backfill?.addListener(_onProgress);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.backfill?.removeListener(_onProgress);
+    super.dispose();
+  }
+
+  void _onProgress() {
+    if (!mounted) return;
+    if (_busy != null) {
+      _reloadPending = true;
+      return;
+    }
     unawaited(_reload());
   }
 
@@ -120,6 +156,10 @@ class _PendingRecoveryPageState extends State<PendingRecoveryPage> {
       _retrying = false;
       _notice = _noticeFor(outcome, _findById(rows, item.id));
     });
+    if (_reloadPending) {
+      _reloadPending = false;
+      await _reload();
+    }
   }
 
   PendingRecoveryItem? _findById(List<PendingRecoveryItem> rows, String id) {
@@ -206,6 +246,7 @@ class _PendingRecoveryPageState extends State<PendingRecoveryPage> {
       _notice =
           outcome == PendingDeleteOutcome.failed ? s.pendingRecoveryDeleteFailed : null;
     });
+    _reloadPending = false;
     await _reload();
   }
 

@@ -51,6 +51,7 @@ fn req(rid: &str) -> wire::InjectRequest {
         image_mime: None,
         origin: inject::InjectOrigin::Live,
         origin_stated: true,
+        user_resend: false,
     }
 }
 

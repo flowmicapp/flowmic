@@ -208,7 +208,11 @@ class _CloudSignOutRowState extends State<CloudSignOutRow> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Row(
+          // NR-272 ③ — a Wrap: the two localised links do not fit one line
+          // at every width (account_identity_masked_render_test.dart).
+          Wrap(
+            spacing: 12,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: <Widget>[
               GestureDetector(
                 key: const ValueKey<String>('cloud.account.manage'),
@@ -234,7 +238,6 @@ class _CloudSignOutRowState extends State<CloudSignOutRow> {
                   ),
                 ),
               ),
-              const SizedBox(width: 12),
               // Its own gesture inside a tappable card: the inner detector wins,
               // so tapping sign-out never also opens the cloud instance.
               //

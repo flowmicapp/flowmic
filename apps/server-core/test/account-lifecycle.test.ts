@@ -36,6 +36,8 @@
 // shape, against the SAME user id, finds rows after the delete.
 
 import { RoomStore } from '../src/room/store';
+import { Registry } from '../src/room/registry';
+import { makeWriterSessionCloser, type LiveSocket } from '../src/socket/session-close';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -70,11 +72,15 @@ let db: DbConnection;
 let auth: AuthService;
 let server: Server;
 let url: string;
+/** NR-233 — the live sockets the REAL session closer sees (empty unless a case adds some). */
+let live: LiveSocket[];
 
 function makeDeps(): ConsoleRoutesDeps {
   auth = makeAuthService({ users: db.users, jwtSecret: Buffer.from(SECRET, 'utf8'), now: () => NOW });
+  const sessions = makeWriterSessionCloser(new Registry({ pcs: db.pcs, mobiles: db.mobiles }), { info: () => {} });
+  sessions.bindSockets(() => live);
   return {
-    auth,
+    sessions, auth,
     billing: new BillingService({
       settings: db.settings,
       users: db.users,
@@ -98,6 +104,7 @@ function makeDeps(): ConsoleRoutesDeps {
     users: db.users,
     usage: db.usage,
     passwordLimiter: new RegisterRateLimiter(),
+    byokTestLimiter: new RegisterRateLimiter(),
     // VERIFY-1 — this suite's subject is not the verification gate, so its
     // accounts are held verified by a stub reader (the gate itself — refusal,
     // admit, grandfather, real bootstrap wiring — is proven end-to-end in
@@ -115,6 +122,7 @@ function makeDeps(): ConsoleRoutesDeps {
 
 beforeEach(async () => {
   db = createDbConnection({ dbPath: ':memory:', encryptionKey: deriveKey('account-lifecycle-key-32-bytes-or-more') });
+  live = [];
   const deps = makeDeps();
   server = createServer((req, res) => {
     if (!tryHandleConsoleRoutes(req, res, deps)) {
@@ -749,6 +757,34 @@ describe('POST /api/account/delete — the confirmation shape', () => {
     // the assertion above is measuring the platform bit and not the literal.
     const plain = db.users.insert({ id: 'u-plain-guard', email: 'plain@b.co', display_name: 'P' });
     expect(checkDeleteConfirmation({ confirm: 'DELETE', confirm_user_id: plain.id }, plain).ok).toBe(true);
+  });
+});
+
+// NR-233 — the route closes the live sessions the deletion invalidated.
+describe('POST /api/account/delete — live sessions', () => {
+  const sock = (a: Record<string, string>): LiveSocket & { emitted: unknown[]; connected: boolean } => {
+    const s = { connected: true, data: { auth: a }, emitted: [] as unknown[],
+      emit(event: string, payload: unknown) { s.emitted.push({ event, payload }); },
+      disconnect() { s.connected = false; } };
+    return s;
+  };
+
+  it('🔴 the account\'s phone is told and dropped, its PC dropped; another account\'s stay up', async () => {
+    const a = await seedAccount('live@b.co');
+    const b = await seedAccount('bystander@b.co');
+    const aPhone = sock({ userId: a.id, deviceId: a.pcId, pairingId: a.pairingId, kind: 'mobile' });
+    const aPc = sock({ userId: a.id, deviceId: a.pcId, kind: 'pc' });
+    const bPhone = sock({ userId: b.id, deviceId: b.pcId, pairingId: b.pairingId, kind: 'mobile' });
+    const bPc = sock({ userId: b.id, deviceId: b.pcId, kind: 'pc' });
+    live.push(aPhone, aPc, bPhone, bPc);
+
+    expect((await post('/api/account/delete', deleteBody(a), a.bearer)).status).toBe(200);
+
+    expect(aPhone.emitted).toEqual([{ event: 'mobile:released', payload: { retry_after_ms: 0, revoked: true } }]);
+    expect(aPhone.connected).toBe(false);
+    expect(aPc.connected).toBe(false);
+    expect(bPhone.connected).toBe(true);
+    expect(bPc.connected).toBe(true);
   });
 });
 

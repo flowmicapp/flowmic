@@ -89,7 +89,12 @@ const FIX_BY_SHELL = {
     'set ProgramFiles(x86) to C:\\Program Files (x86) before running — Git Bash: env "ProgramFiles(x86)=C:\\Program Files (x86)" <cmd>; PowerShell: ${env:ProgramFiles(x86)} = "C:\\Program Files (x86)"',
 };
 
-export function checkProgramFilesX86(env = process.env) {
+export function checkProgramFilesX86(env = process.env, platform = process.platform) {
+  // Windows-only: flutter reads this variable only there (the Makefile twin
+  // scripts/require-programfiles-x86.mjs skips off win32 the same way).
+  if (platform !== 'win32') {
+    return { name: 'ProgramFiles(x86)', level: 'PASS', detail: `not used on ${platform} (a Windows-only variable)` };
+  }
   const val = env['ProgramFiles(x86)'];
   if (val && val.trim() !== '') {
     return { name: 'ProgramFiles(x86)', level: 'PASS', detail: `set (${val})` };
@@ -595,7 +600,7 @@ export async function runAllChecks({ root = REPO_ROOT, requireHosts = false } = 
   const [toolchainResults, orphanResults, repoResults, sshResults] = await Promise.all([
     checkToolchain(),
     // Our trees = every sibling repo checkout plus its `-worktrees` slots (ship-preflight-orphans.mjs says why).
-    checkOrphanProcesses(undefined, { trees: ourTrees([root, ...siblingRepos(mainCheckoutOf(root)).map((r) => r.dir)]) }),
+    checkOrphanProcesses(undefined, { trees: ourTrees([root, ...siblingRepos(mainCheckoutOf(root)).map((r) => r.dir)]), root }),
     Promise.all(siblingRepos(root).map((repo) => checkRepoClean(repo))),
     checkSshTargets(root, { requireHosts }),
   ]);

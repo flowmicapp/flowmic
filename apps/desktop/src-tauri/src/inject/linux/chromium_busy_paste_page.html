@@ -1,0 +1,22 @@
+<!doctype html><meta charset=utf-8><title>fm-dl2 ready</title>
+<!-- DL-2 fixture for native_tests.rs linux_paste_busy_chromium_renderer_pastes_our_text -->
+<textarea id=t autofocus style="width:90vw;height:80vh"></textarea>
+<script>
+const block = +new URLSearchParams(location.search).get('block') || 0;
+let seq = 0, rec = {};
+const t = document.getElementById('t');
+const report = () => { document.title = 'fm-dl2 ' + seq + ' ' + JSON.stringify(rec); };
+t.addEventListener('keydown', e => {
+  const pasteKey = (e.ctrlKey && (e.key === 'v' || e.key === 'V')) || (e.shiftKey && e.key === 'Insert');
+  if (!pasteKey) return;
+  t.value = '';
+  seq++;
+  rec = { block, kd: Date.now() };
+  const end = performance.now() + block;
+  while (performance.now() < end) {}
+  rec.free = Date.now();
+});
+t.addEventListener('paste', e => { rec.paste = Date.now(); rec.data = e.clipboardData.getData('text/plain'); });
+t.addEventListener('input', () => { rec.input = Date.now(); rec.value = t.value; report(); });
+setInterval(() => t.focus(), 300);
+</script>

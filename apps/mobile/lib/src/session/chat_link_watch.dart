@@ -92,21 +92,25 @@ class LinkRetryBudget {
   /// The connection state already accounted for.
   ConnectionState? seen;
 
-  /// 🔴 D-1c — the give-up ran while a continuous capture was still open, so
-  /// the LADDER half of it was postponed and this remembers that debt.
+  /// 🔴 D-1c — the give-up ran while the link was still watched
+  /// ([ChatController.isLinkWatched]: continuous capture open or floating talk
+  /// button active via [ChatController.setFloatBubbleActive]), so the LADDER
+  /// half of it was postponed and this remembers that debt.
   ///
   /// It is not 「the ladder is running」 (ask `reconnect.isRunning`) and not
   /// 「we gave up」 (that is [ChatController.sessionLost]). It answers only
   /// 「is there a stop we still owe」, which is a question nobody else can
   /// answer once the give-up has returned.
-  bool ladderHeldForRecording = false;
+  bool ladderHeld = false;
+  bool get ladderHeldForRecording => ladderHeld;
+  set ladderHeldForRecording(bool value) => ladderHeld = value;
 
   void reset() {
     spending = false;
     attempts = 0;
     seen = null;
     // A link that came back owes no stop: the ladder is where it should be.
-    ladderHeldForRecording = false;
+    ladderHeld = false;
   }
 }
 
@@ -175,6 +179,7 @@ void _spendRetryBudget(ChatController c, ConnectionState conn) {
   // stops it by design) will never make the attempts we are waiting for, and a
   // page waiting for attempts nobody will make is a page that hangs.
   if (!c.session.reconnect.isRunning ||
+      !c.session.authValid.value ||
       c.linkRetry.attempts >= kLinkRetryBudget) {
     _giveUpOnLink(c);
   }
@@ -193,7 +198,7 @@ void _spendRetryBudget(ChatController c, ConnectionState conn) {
 void _onSessionLost(ChatController c) {
   c._sessionLostTimer = null;
   if (c._conn == ConnectionState.connected) return; // healed at the wire
-  if (!c.session.reconnect.isRunning) {
+  if (!c.session.reconnect.isRunning || !c.session.authValid.value) {
     _giveUpOnLink(c);
     return;
   }
@@ -207,7 +212,9 @@ void _onSessionLost(ChatController c) {
 /// from behind the connections list), then flag the page — it pops back to the
 /// list and says why.
 ///
-/// 🔴 D-1c — EXCEPT WHILE A CONTINUOUS CAPTURE IS STILL OPEN, WHEN THE LADDER
+/// 🔴 D-1c — EXCEPT WHILE SOMEONE IS WATCHING THIS LINK
+/// ([ChatController.isLinkWatched]: continuous capture open OR floating talk
+/// button active via [ChatController.setFloatBubbleActive]), WHEN THE LADDER
 /// KEEPS DIALLING.
 ///
 /// Round four (2026-09-06) made the page's exit DEFER while the microphone is
@@ -216,15 +223,18 @@ void _onSessionLost(ChatController c) {
 /// costs is the recovery — a 30-minute recording's audio is on this phone and
 /// the only thing that can start feeding it back is a live link, so the phone
 /// sat there with a full disk of audio and nothing dialling until the user
-/// happened to press Stop.
+/// happened to press Stop. The floating talk button (design §3.4) keeps the
+/// phone on the same watched-link rule while the button is active.
 ///
 /// ⚠️ THE ORIGINAL REASON IS KEPT, NOT OVERRULED. It is 「from behind the
-/// connections list」 — a ladder nobody is watching. While the recording runs
-/// the user is still on the recording screen with its link banner, which is
-/// precisely the state owner's 2026-08-19 ruling 4 asked for (「the machine
-/// keeps trying while the user is looking at it」). The stop is therefore
-/// POSTPONED, not cancelled: [_stopHeldLadderRouted] runs it on the
-/// capture-ended edge, at the same moment the page's deferred exit lands.
+/// connections list」 — a ladder nobody is watching. While a continuous
+/// recording or the floating talk button is active the user is still watching
+/// the link, which is precisely the state owner's 2026-08-19 ruling 4 asked for
+/// (「the machine keeps trying while the user is looking at it」). The stop is
+/// therefore POSTPONED, not cancelled: [_stopHeldLadderRouted] pays it once
+/// [ChatController.isLinkWatched] drops to false (on capture end or
+/// [ChatController.setFloatBubbleActive]), at the same moment the page's
+/// deferred exit lands.
 ///
 /// ⚠️ `sessionLost` is still raised here, unchanged. It is what the page's
 /// deferred exit reads, and lowering it would have made this a second, silent
@@ -236,10 +246,12 @@ void _onSessionLost(ChatController c) {
 void _giveUpOnLink(ChatController c) {
   c.sessionLost = true;
   c.linkRetry.spending = false;
-  if (c.session.continuousStillCapturing) {
-    c.linkRetry.ladderHeldForRecording = true;
-    diag('link.giveup.ladder_held', const <String, Object?>{
-      'reason': 'continuous_capture',
+  if (c.isLinkWatched) {
+    c.linkRetry.ladderHeld = true;
+    diag('link.giveup.ladder_held', <String, Object?>{
+      'reason': c.session.continuousStillCapturing
+          ? 'continuous_capture'
+          : 'float_bubble',
     });
   } else {
     unawaited(c.session.reconnect.stop());
@@ -247,18 +259,20 @@ void _giveUpOnLink(ChatController c) {
   c.ucNotify();
 }
 
-/// D-1c — pay the postponed stop. Driven by [PttSession.captureStopped], the
-/// same edge the PC-release exit is re-pulled from.
+/// D-1c — pay the postponed stop. Driven by [PttSession.captureStopped] (the
+/// same edge the PC-release exit is re-pulled from) and by
+/// [ChatController.setFloatBubbleActive] when the floating talk button closes.
 ///
 /// 🔴 IT RE-ASKS EVERYTHING RATHER THAN TRUSTING THE FLAG. The link may have
-/// come back while the recording ran, in which case [LinkRetryBudget.reset]
-/// has already cleared the debt and there is nothing to stop; and the recorder
-/// stops for every ordinary push-to-talk release too, so 「the flag is set」 is
-/// not on its own a licence to tear a ladder down.
+/// come back while watched, in which case [LinkRetryBudget.reset] has already
+/// cleared the debt and there is nothing to stop; [ChatController.isLinkWatched]
+/// may still be true via the other watcher; and the recorder stops for every
+/// ordinary push-to-talk release too, so 「the flag is set」 is not on its own
+/// a licence to tear a ladder down.
 void _stopHeldLadderRouted(ChatController c) {
-  if (!c.linkRetry.ladderHeldForRecording) return;
-  if (c.session.continuousStillCapturing) return;
-  c.linkRetry.ladderHeldForRecording = false;
-  if (!c.sessionLost) return; // healed while the recording ran
+  if (!c.linkRetry.ladderHeld) return;
+  if (c.isLinkWatched) return;
+  c.linkRetry.ladderHeld = false;
+  if (!c.sessionLost) return; // healed while the link was watched
   unawaited(c.session.reconnect.stop());
 }

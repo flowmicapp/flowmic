@@ -172,7 +172,7 @@ mkdirSync(runDir, { recursive: true });
 mkdirSync(join(out, '..'), { recursive: true });
 writeFileSync(out, JSON.stringify({ meta: {
   at: new Date().toISOString(), server_core: serverCore, server_core_head: gitHead(serverCore), stt_cloud: sttCloud, endpoint: keys.sonioxEndpoint,
-  model: keys.deepseekModel, relay_env: Object.fromEntries(Object.entries(relayEnv).map(([k, v]) => [k, /KEY/i.test(k) ? '<set>' : v])), llm_tap: useTap, chunk_ms: CHUNK_MS, workers: Number(args.concurrency ?? 1), run_dir: runDir,
+  model: keys.deepseekModel, polish_when: typeof args['polish-when'] === 'string' ? args['polish-when'] : null, relay_env: Object.fromEntries(Object.entries(relayEnv).map(([k, v]) => [k, /KEY/i.test(k) ? '<set>' : v])), llm_tap: useTap, chunk_ms: CHUNK_MS, workers: Number(args.concurrency ?? 1), run_dir: runDir,
 } }) + '\n');
 
 const sleepUntil = (t) => new Promise((r) => setTimeout(r, Math.max(0, t - performance.now())));
@@ -183,6 +183,7 @@ const sleepUntil = (t) => new Promise((r) => setTimeout(r, Math.max(0, t - perfo
 // end; every record then carries `rows` (per-row delivered text, polish flag, raw
 // text from the LLM tap) and `interim_times`. Without the flag nothing changes.
 const recordFinals = !!args['record-finals'];
+const polishWhen = typeof args['polish-when'] === 'string' ? args['polish-when'] : null;
 
 const NOTABLE = /idle|hang|dial|pre-?roll|replay|gate|vad|empty|unheard|owed|flush|polish|segment|rollover|spawn|engine|error|refus|latency|cut|pause|stall|backlog/i;
 
@@ -311,6 +312,9 @@ async function runOne(w, job) {
     // --delivery none: the Notes (record-only) press (destination_controller.dart).
     sample_rate: 16000, channels: 1, encoding: 'pcm_s16le', mode: 'realtime', delivery, source_lang: lang,
     prefs: { 'stt.polish': job.strength === 'off' ? { enabled: false } : { enabled: true, strength: job.strength } },
+    // --polish-when needed (card R3, 04 §3.3-e): the opt-in to skip the polish for a line
+    // that needs none. Absent = what every shipped client sends.
+    ...(polishWhen ? { polish_when: polishWhen } : {}),
   });
   let seq = 0;
   // card IDLE-1 — `stallN`: every chunk captured at or after the stall point is held back

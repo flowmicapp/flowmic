@@ -212,7 +212,7 @@ function forwardSettingsUpdateVia(fwd: ReturnType<typeof productionForwardSync>)
 describe('pc:release-mobile forwarded from a replica (B5)', () => {
   function wirePc(writerOnlyGuard: WriterOnlyGuard, forwardReleaseMobile?: ReturnType<typeof forwardReleaseMobileVia>) {
     const s = fakeSocket('sock-pc', { userId: 'default', deviceId: '', kind: 'pc' });
-    registerPcHandlers(s as unknown as Socket, {
+    registerPcHandlers(s as unknown as Socket, { sessions: { closeRotated: () => ({ evicted: 0, pairings: [], pcs: [] }) }, pcAbsence: { note: () => {}, clear: () => {} },
       io, registry: replica.registry, store: replica.store,
       resolveActingUser: () => ({ userId: 'default' }),
       writerOnly: writerOnlyGuard,
@@ -596,7 +596,7 @@ describe('pc:release-mobile forwarded from a replica (B5)', () => {
     const mobileSock = fakeSocket('m', { userId: 'default', pairingId: paired.mobile.id, kind: 'mobile' });
     writer.store.joinMobile(pc.room_uuid, paired.mobile.id, mobileSock as unknown as Socket);
     const socket = fakeSocket('pc', { userId: 'default', deviceId: pc.id, kind: 'pc' }, pc.room_uuid);
-    registerPcHandlers(socket as unknown as Socket, {
+    registerPcHandlers(socket as unknown as Socket, { sessions: { closeRotated: () => ({ evicted: 0, pairings: [], pcs: [] }) }, pcAbsence: { note: () => {}, clear: () => {} },
       io, registry: writer.registry, store: writer.store,
       resolveActingUser: () => ({ userId: 'default' }),
       writerOnly: NODE_CAN_WRITE,
@@ -616,7 +616,7 @@ describe('pc:release-mobile forwarded from a replica (B5)', () => {
 describe('mobile:unpair forwarded from a replica (B4)', () => {
   function wireMobile(forwardUnpairMobile?: ReturnType<typeof forwardUnpairMobileVia>) {
     const s = fakeSocket('sock-mobile', null);
-    registerMobileHandlers(s as unknown as Socket, {
+    registerMobileHandlers(s as unknown as Socket, { sessions: { closeRotated: () => ({ evicted: 0, pairings: [], pcs: [] }) },
       io, registry: replica.registry, store: replica.store,
       pairLimiter: new PairRateLimiter({}),
       mode: 'standalone',
@@ -670,7 +670,7 @@ describe('mobile:unpair forwarded from a replica (B4)', () => {
   it('the PC list on this replica drops the self-retired pairing immediately', async () => {
     const { pc, paired } = fixture();
     const pcSock = fakeSocket('sock-pc-local', { userId: 'default', deviceId: pc.id, kind: 'pc' }, pc.room_uuid);
-    registerPcHandlers(pcSock as unknown as Socket, {
+    registerPcHandlers(pcSock as unknown as Socket, { sessions: { closeRotated: () => ({ evicted: 0, pairings: [], pcs: [] }) }, pcAbsence: { note: () => {}, clear: () => {} },
       io, registry: replica.registry, store: replica.store,
       resolveActingUser: () => ({ userId: 'default' }),
       writerOnly: makeWriterOnlyGuard(WRITER_URL),

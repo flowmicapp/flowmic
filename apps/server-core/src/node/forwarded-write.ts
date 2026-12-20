@@ -45,6 +45,7 @@ import { claimBindingOf, type ClaimBinding } from '../db/repos/usage-effects.rep
 import type { RecordingCoverageRef } from '../db/repos/recording-coverage.repo';
 import type { SttCharCounts } from '../engine/stt-session-deps';
 import type { UsageEventKind } from '../db/repos/usage-events.repo';
+import { isPcAbsentReason, type PcAbsentReason } from '../room/pc-absence';
 import { CLIENT_VERSION_MAX_LENGTH, ClientOriginSchema, TargetCapsSchema, type TargetCaps } from '@flowmic/protocol';
 
 export interface ForwardedStt {
@@ -73,6 +74,9 @@ export interface ForwardedStt {
   /** NR-224 (book 22 §4.12) — the recording audio the session covered, as the REPLICA measured it. OPTIONAL: an older
    *  replica sends none and the writer meters as before; an older writer ignores it (this parser drops unknown keys). */
   coverage?: RecordingCoverageRef;
+  /** NR-150 — the frame's attempt, copied onto the usage_events row and nowhere else. OPTIONAL: an older replica
+   *  sends none (the column stays NULL); an older writer ignores it (this parser drops unknown keys). */
+  attempt_id?: string;
   /**
    * card MP-6 — WHY these seconds land on `user_id`, and WHO SPOKE, as the
    * REPLICA's admission recorded it.
@@ -114,6 +118,8 @@ export interface ForwardedLlm {
   operation_id?: string;
   /** NR-138 round 6 — see {@link ForwardedStt.operation_binding}. */
   operation_binding?: ClaimBinding;
+  /** NR-150 — see {@link ForwardedStt.attempt_id}. */
+  attempt_id?: string;
   /**
    * card MP-9 — WHY these tokens land on `user_id`, and WHO SPOKE, as the
    * REPLICA's admission recorded it. Same field, same argument and same failure
@@ -191,7 +197,18 @@ export interface ForwardedPcIdentity {
   target_caps: TargetCaps | null;
 }
 
+/** NR-212 — why a PC is not in its room (`reason`), or its erase (`null`), as
+ *  the replica recorded it at `at` (ms). Applied only if not older than the row
+ *  (node/pc-absence-forward.ts). */
+export interface ForwardedPcAbsence {
+  kind: 'pc.absence';
+  pc_id: string;
+  reason: PcAbsentReason | null;
+  at: number;
+}
+
 export type ForwardedWrite =
+  | ForwardedPcAbsence
   | ForwardedStt
   | ForwardedLlm
   | ForwardedQuotaRefusal
@@ -207,6 +224,8 @@ export interface ForwardTargets {
    *  an older record can arrive again. Production: `makeForwardedPresenceApplier`. */
   setPresence(pc_id: string, is_online: boolean, last_seen_at: number): void;
   setPcIdentity(w: ForwardedPcIdentity): void;
+  /** NR-212 — MUST be monotonic on `at`, like `setPresence`. */
+  setPcAbsence(pc_id: string, reason: PcAbsentReason | null, at: number): void;
 }
 
 /** REPL-TIER 1a — the writer's `setPresence` target: one guarded statement, so
@@ -311,6 +330,7 @@ export function parseForwardedWrite(body: unknown): ForwardedWrite {
         ...(isNonEmpty(b.operation_id) ? { operation_id: b.operation_id } : {}),
         ...bindingFieldOf(b),
         ...coverageFieldOf(b), // NR-224
+        ...(isNonEmpty(b.attempt_id) ? { attempt_id: b.attempt_id } : {}), // NR-150
         // card MP-6 — same spread-or-nothing, and the same reason: an older
         // replica sends nothing and the writer must store NULL rather than a
         // manufactured 'self'.
@@ -328,6 +348,7 @@ export function parseForwardedWrite(body: unknown): ForwardedWrite {
         tokens_in: b.tokens_in, tokens_out: b.tokens_out,
         ...(isNonEmpty(b.operation_id) ? { operation_id: b.operation_id } : {}),
         ...bindingFieldOf(b),
+        ...(isNonEmpty(b.attempt_id) ? { attempt_id: b.attempt_id } : {}), // NR-150
         // card MP-9 — same spread-or-nothing, same validation of the reason
         // against the union, as the STT arm above.
         ...principalFieldOf(b),
@@ -357,6 +378,11 @@ export function parseForwardedWrite(body: unknown): ForwardedWrite {
     }
     case 'pc.identity':
       return parsePcIdentity(b);
+    case 'pc.absence': {
+      if (!isNonEmpty(b.pc_id) || !isFiniteNumber(b.at)
+        || (b.reason !== null && !isPcAbsentReason(b.reason))) throw new UnknownForwardedWrite(b.kind);
+      return { kind: 'pc.absence', pc_id: b.pc_id, reason: b.reason, at: b.at };
+    }
     default:
       throw new UnknownForwardedWrite(b.kind);
   }
@@ -395,10 +421,10 @@ function parsePcIdentity(b: Record<string, unknown>): ForwardedPcIdentity {
 export function applyForwardedWrite(w: ForwardedWrite, t: ForwardTargets): void {
   switch (w.kind) {
     case 'usage.stt':
-      t.usage.recordSttUsage(w.user_id, w.engine, w.duration_ms, w.chars, w.principal ?? {}, w.operation_id, undefined, w.operation_binding, undefined, w.coverage);
+      t.usage.recordSttUsage(w.user_id, w.engine, w.duration_ms, w.chars, w.principal ?? {}, w.operation_id, undefined, w.operation_binding, w.attempt_id, w.coverage);
       return;
     case 'usage.llm':
-      t.usage.recordLlmUsage(w.user_id, w.engine, w.tokens_in, w.tokens_out, w.principal ?? {}, w.operation_id, w.operation_binding);
+      t.usage.recordLlmUsage(w.user_id, w.engine, w.tokens_in, w.tokens_out, w.principal ?? {}, w.operation_id, w.operation_binding, w.attempt_id);
       return;
     case 'usage.quota_refused':
       t.usage.recordQuotaRefusal(w.user_id, w.event_kind, w.refused_user_id, w.principal ?? {});
@@ -411,6 +437,9 @@ export function applyForwardedWrite(w: ForwardedWrite, t: ForwardTargets): void 
       return;
     case 'pc.identity':
       t.setPcIdentity(w);
+      return;
+    case 'pc.absence':
+      t.setPcAbsence(w.pc_id, w.reason, w.at);
       return;
     default: {
       const never: never = w;

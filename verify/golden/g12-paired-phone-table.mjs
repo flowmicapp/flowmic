@@ -9,7 +9,7 @@
 
 import {
   SERVER_DIST,
-  connect, ack, once, PASS, FAIL,
+  connect, ack, once, PASS, FAIL, LIVENESS_CEILING_MS,
 } from './harness.mjs';
 
 export const G12 = {
@@ -131,10 +131,17 @@ export const G12 = {
       if (asMobile.error !== 'AUTH_TOKEN_INVALID') return FAIL(`a MOBILE socket got an answer instead of AUTH_TOKEN_INVALID: ${JSON.stringify(asMobile)}`);
 
       // ③ real online state: the phone leaves → online flips false, the ROW stays.
+      // Poll for the flip instead of a fixed 300 ms wait (NR-28): the server
+      // learns of the disconnect asynchronously, and under load 300 ms was a
+      // race. The poll stops at the first answer that settles it either way.
       mobA.disconnect();
-      await sleep(300);
-      const afterLeave = await ack(pcA, 'pc:list-mobiles', {});
-      const stillThere = (afterLeave.mobiles ?? []).find((m) => m.pairing_id === pairA.pairing_id);
+      let stillThere;
+      for (const deadline = Date.now() + LIVENESS_CEILING_MS; ;) {
+        const afterLeave = await ack(pcA, 'pc:list-mobiles', {});
+        stillThere = (afterLeave.mobiles ?? []).find((m) => m.pairing_id === pairA.pairing_id);
+        if (!stillThere || stillThere.online === false || Date.now() > deadline) break;
+        await sleep(50);
+      }
       if (!stillThere) return FAIL('the pairing row vanished when the phone disconnected (this is a pairing table, not a presence table)');
       if (stillThere.online !== false) return FAIL(`a disconnected phone still reports online=${stillThere.online} (编造在线态)`);
 

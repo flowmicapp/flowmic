@@ -123,6 +123,7 @@ DeliveryOutbox newTestOutbox({RecordingDrainHost? host}) => DeliveryOutbox(
   blobs: newTestOutboxBlobs(),
   host: host ?? RecordingDrainHost(),
   retryLinkUp: () => false,
+  pcAway: (known: () => false, writeRows: (_) {}),
 );
 
 /// 窗口C2 — the ONE DELETER over in-memory doubles.

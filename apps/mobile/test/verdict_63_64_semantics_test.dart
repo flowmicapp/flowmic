@@ -88,6 +88,7 @@ DeliveryOutbox _box(_Host host, OutboxStore store) => DeliveryOutbox(
   blobs: InMemoryOutboxBlobStore(),
   host: host,
   retryLinkUp: () => false,
+  pcAway: (known: () => false, writeRows: (_) {}),
   capacity: kOutboxCapacity,
   inflightTimeout: kOutboxInflightTimeout,
 );

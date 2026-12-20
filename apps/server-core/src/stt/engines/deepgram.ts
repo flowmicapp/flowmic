@@ -14,7 +14,7 @@ import WebSocket, { type RawData } from 'ws';
 import type { EngineState, FinalResult, InterimResult, SttEngine, SttEngineConfig } from './base';
 import { SttEngineError, unexpectedCloseError } from './base';
 
-const DEEPGRAM_WS_BASE = 'wss://api.deepgram.com/v1/listen';
+export const DEEPGRAM_WS_BASE = 'wss://api.deepgram.com/v1/listen';
 const DEFAULT_MODEL = 'nova-3';
 
 /** Minimal structural subset of `ws` we depend on (test FakeWs injection). */

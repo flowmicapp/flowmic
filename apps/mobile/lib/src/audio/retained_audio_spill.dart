@@ -110,6 +110,7 @@ part 'retained_audio_live_settle.dart';
 part 'retained_audio_owed_widen.dart'; // RC-P
 part 'retained_audio_owed_after_stop.dart'; // RC4-S5
 part 'retained_audio_tail_confirmation.dart';
+part 'retained_audio_engine_stamp.dart'; // KL-3
 
 /// Decides whether an evicted ring chunk becomes retained audio, and keys it to
 /// a segment. Retention policy itself lives in [RetainedAudioStore].

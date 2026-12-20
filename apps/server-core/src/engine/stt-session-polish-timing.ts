@@ -46,7 +46,9 @@ export interface SpecStats {
 export interface TerminalPolishTiming {
   engine_final_ms?: number;
   polish_wait_ms: number;
-  polish_path: 'whole' | 'spec';
+  /** `not_needed` (04 §3.3-e): the line left without a model call, so its wait
+   *  is not a polish wait and must not be averaged with the others. */
+  polish_path: 'whole' | 'spec' | 'not_needed';
   /** Delivered characters: the report buckets the wait by length (design §5.4). */
   polish_chars: number;
   spec_hit_chars?: number;
@@ -78,6 +80,8 @@ export interface PolishClock {
   ctx?: PolishContextStats;
   /** Card POL-1 — absent until a segment hold has a cap that can fire. */
   holdCapHit?: boolean;
+  /** 04 §3.3-e — set when the line was judged not to need the polish. */
+  notNeeded?: true;
 }
 
 export class PolishTimingTally {
@@ -109,8 +113,9 @@ export class PolishTimingTally {
       const waitMs = Math.max(0, this.now() - clock.arrivedAt);
       const engineMs = !clock.isSegment && this.stopAt !== null ? Math.max(0, clock.arrivedAt - this.stopAt) : undefined;
       const s = clock.spec;
+      const path = s ? 'spec' : clock.notNeeded === true ? 'not_needed' : 'whole';
       log.info('stt.polish.final', {
-        tcorr: tcorr(utteranceId), is_segment: clock.isSegment, path: s ? 'spec' : 'whole', wait_ms: waitMs,
+        tcorr: tcorr(utteranceId), is_segment: clock.isSegment, path, wait_ms: waitMs,
         engine_final_ms: engineMs ?? null, chars,
         spec_hit_chars: s?.hitChars ?? null, release_chars: s?.releaseChars ?? null,
         spec_calls: s?.calls ?? null, spec_unused_calls: s?.unusedCalls ?? null, spec_rejected_calls: s?.rejectedCalls ?? null,
@@ -120,7 +125,7 @@ export class PolishTimingTally {
       this.report({
         ...(engineMs !== undefined ? { engine_final_ms: engineMs } : {}),
         polish_wait_ms: waitMs,
-        polish_path: s ? 'spec' : 'whole',
+        polish_path: path,
         polish_chars: chars,
         ...(s ? { spec_hit_chars: s.hitChars, release_chars: s.releaseChars, spec_calls: s.calls, spec_unused_calls: s.unusedCalls, spec_rejected_calls: s.rejectedCalls } : {}),
       });

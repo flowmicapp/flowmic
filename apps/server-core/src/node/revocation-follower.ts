@@ -87,8 +87,9 @@
 // ⚠️ What this module does NOT close (design §11-6 ⑥): a socket admitted under a
 // token that was since rotated IN PLACE. The admission pair carries no token,
 // and the writer judges the same pair, so it answers 「still held」.
+// NR-233: the node that performs the rotation now closes ITS OWN such sockets
+// (socket/session-close.ts `closeRotated`); one on another node still stays up.
 
-import type { AuthContext } from '../auth/middleware';
 import type {
   CredentialsCheckPairing,
   CredentialsCheckPc,
@@ -96,14 +97,10 @@ import type {
   CredentialsCheckResult,
 } from './forward-sync-types';
 import { REVOCATION_HINT_MAX_WAIT_MS, type RevocationHintState } from './revocation-hint';
+// NR-233 — the close step and the admission keys are shared with the writer.
+import { admissionOf, authOf, closeSessions, pairingKey, pcKey, type LiveSocket } from '../socket/session-close';
 
-/** The slice of a socket.io Socket this module touches. */
-export interface LiveSocket {
-  connected?: boolean;
-  data: unknown;
-  emit(event: string, payload: unknown): unknown;
-  disconnect(close?: boolean): unknown;
-}
+export type { LiveSocket } from '../socket/session-close';
 
 /** Entries per `credentials_check` call. Normally a sweep has zero or one; the
  *  cap matters after an outage, and stays well under the writer's refusal line
@@ -185,33 +182,6 @@ export interface RevocationFollower {
 }
 
 const EMPTY_REPORT: SweepReport = { candidates: 0, confirmedAbsent: 0, evicted: 0, unverified: 0 };
-
-function authOf(socket: LiveSocket): AuthContext | null {
-  const data = socket.data as { auth?: AuthContext | null } | null | undefined;
-  return data?.auth ?? null;
-}
-
-const pairingKey = (e: CredentialsCheckPairing): string => `${e.id}\u0000${e.pc_id}`;
-const pcKey = (e: CredentialsCheckPc): string => `${e.id}\u0000${e.user_id}`;
-
-/** The admission a socket holds, as the pair the writer will judge — or null
- *  for a socket this module does not police (no auth, `web`, partial). */
-function admissionOf(auth: AuthContext | null):
-  | { kind: 'mobile'; entry: CredentialsCheckPairing }
-  | { kind: 'pc'; entry: CredentialsCheckPc }
-  | null {
-  if (!auth) return null;
-  if (auth.kind === 'mobile' && auth.pairingId && auth.deviceId) {
-    return { kind: 'mobile', entry: { id: auth.pairingId, pc_id: auth.deviceId } };
-  }
-  // ⚠️ `userId` on a MOBILE context is the payer, not the pairing's owner
-  // (mobile-reconnect.ts `actingUserId`), which is why it is not compared for
-  // phones. On a PC context it IS the row's owner (middleware.ts, pc.handler.ts).
-  if (auth.kind === 'pc' && auth.deviceId) {
-    return { kind: 'pc', entry: { id: auth.deviceId, user_id: auth.userId } };
-  }
-  return null;
-}
 
 export function makeRevocationFollower(deps: RevocationFollowerDeps): RevocationFollower {
   const { log } = deps;
@@ -372,24 +342,9 @@ export function makeRevocationFollower(deps: RevocationFollowerDeps): Revocation
     // Close only what the writer confirmed, and only a socket whose admission
     // is STILL the one that was judged — re-read now, because the await above
     // gave it time to re-admit as something else.
-    let evicted = 0;
-    const closedPairings: string[] = [];
-    const closedPcs: string[] = [];
-    for (const socket of provider()) {
-      if (socket.connected === false) continue;
-      const adm = admissionOf(authOf(socket));
-      if (!adm) continue;
-      if (adm.kind === 'mobile' && absentPairings.has(pairingKey(adm.entry))) {
-        socket.emit('mobile:released', { retry_after_ms: 0, revoked: true });
-        socket.disconnect(true);
-        evicted += 1;
-        closedPairings.push(adm.entry.id);
-      } else if (adm.kind === 'pc' && absentPcs.has(pcKey(adm.entry))) {
-        socket.disconnect(true);
-        evicted += 1;
-        closedPcs.push(adm.entry.id);
-      }
-    }
+    const { evicted, pairings: closedPairings, pcs: closedPcs } = closeSessions(provider(), (adm) => (adm.kind === 'mobile'
+      ? absentPairings.has(pairingKey(adm.entry))
+      : absentPcs.has(pcKey(adm.entry))), 'revoked');
     const confirmedAbsent = absentPairings.size + absentPcs.size;
     if (evicted > 0 || confirmedAbsent > 0) {
       log.info('node.revocation: closed sessions whose credential the writer no longer holds', {

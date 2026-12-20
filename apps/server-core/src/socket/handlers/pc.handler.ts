@@ -32,12 +32,14 @@ import type { RoomStore } from '../../room/store';
 import { errorPayload } from '../../errors';
 import { assertIntegratorOrigin, type IntegratorOriginGuard } from '../integrator-origin';
 import { probeMobileLiveness, type LivenessDeps } from '../../room/liveness';
-import { pcAbsenceReasons } from '../../room/pc-absence';
+import type { PcAbsenceRecorder } from '../../room/pc-absence';
+import type { SessionCloser } from '../session-close';
 import type { ReleaseSuppression } from '../../room/release-suppression';
 import { log } from '../../log';
 import type { WriterOnlyGuard } from '../../node/writer-only';
 import type { TokenReadThroughSeam } from '../../auth/middleware';
 import { logAuthRefusal } from '../../auth/refusal-log';
+import { handshakeClientFacts } from '../handshake-client'; // NR-207
 import { getAccount, getAccountAuthError, getAuth, safeAck, setAuth, setRoomUuid, type ActingIdentity } from '../wire';
 import { registerPcListMobilesHandler } from './pc-list-mobiles';
 import { dropAbsentPairingOnReplica, dropRevokedPairingsOnReplica } from '../../node/replica-row-reconcile';
@@ -79,6 +81,12 @@ export interface PcHandlerDeps extends BudgetHandlerDeps {
    *  local copy); on the writer it notes the instant for last-writer-wins.
    *  Absent on a single node, where the registry write is the only copy. */
   notePcIdentity?: NotePcIdentity;
+  /** NR-212 — node-runtime `pcAbsence`: write site ② and the erase on admission
+   *  (room/pc-absence.ts). Required: a missing recorder would silently lose the reason. */
+  pcAbsence: PcAbsenceRecorder;
+  /** NR-233 — registerPc may rotate this PC's token in place; other live
+   *  sockets admitted as this PC held the old one and are closed. */
+  sessions: Pick<SessionCloser, 'closeRotated'>;
   liveness?: LivenessDeps;
   /** GA-08: the shared reconnect-suppression window "disconnect" writes and
    *  `mobile:reconnect` reads. Omitted → a release still disconnects, but the
@@ -245,6 +253,7 @@ export function registerPcHandlers(socket: Socket, deps: PcHandlerDeps): void {
       deps.notePcIdentity?.(pc, { ...(parsed.data.machine_uid !== undefined ? { machine_uid: parsed.data.machine_uid } : {}), ...clientDeclarationOf(parsed.data) });
       setRoomUuid(socket, pc.room_uuid);
       dropDisplacedPc(pc.room_uuid, store.joinPc(pc.room_uuid, socket).previous, socket);
+      deps.sessions.closeRotated({ pcId: pc.id }, socket); // NR-233
       // card ACC-1 — this machine now serves THIS account, so its rows under
       // other accounts describe a PC that cannot return (single-account app).
       // The registry has revoked their pairings; eject any live phone sockets
@@ -264,11 +273,8 @@ export function registerPcHandlers(socket: Socket, deps: PcHandlerDeps): void {
       // book 18 §7.3 — same erase as the reconnect leg, and it belongs here too:
       // registerPc RECOGNISES a known machine and keeps its existing row and
       // room, so a desktop that cleared its credentials comes back through this
-      // leg into the very room an absence reason may still be filed against.
-      // IT-13: registerPc may have rotated device_token; clearFor keys off the
-      // NEW token + the stable room. The old token digest is an orphan slot
-      // until TTL — see clearFor's header (recorded, not coupled into registry).
-      pcAbsenceReasons.clearFor(pc);
+      // leg into the very row an absence reason may still be filed against.
+      deps.pcAbsence.clear(pc.id);
       // GA-18 (additive ack field): the code was minted RIGHT HERE, so the
       // desktop can start a truthful countdown from the same governor that will
       // later refuse the expired code — instead of re-deriving 5 min in the UI
@@ -356,23 +362,18 @@ export function registerPcHandlers(socket: Socket, deps: PcHandlerDeps): void {
       // book 18 §7.3 write site ② — the refusal above is the ONLY moment anyone
       // learns that this machine's cloud login is dead while it is NOT in its
       // room, so it is the only place that can put that fact where presence can
-      // read it. Filed by device token because this gate still refuses to JOIN
-      // the room; the token digest is what pc-absence.ts stores.
+      // read it.
       //
       // ONLY the EXPIRED verdict is recorded. AUTH_TOKEN_INVALID says 「this key
       // did not verify」, which may not even be this PC calling — spelling that
       // 「its login expired」 would be inventing a fact, so that branch degrades
       // to today's answer (a bare 「not here」).
       //
-      // IT-13 — grade before filing: a read-only findPcByToken (not reconnectPc,
-      // which would setOnline) decides whether this presentation may claim a
-      // slot. Unresolved tokens are dropped; the refusal ack is unchanged.
-      // Fail-safe: a genuine expired desktop still holds a real device token
-      // ⇒ still resolves ⇒ still records. Silencing that write when a limit
-      // bites would make the devices page lie harder than the flood we stop.
+      // IT-13 — a read-only findPcByToken (not reconnectPc, which would
+      // setOnline) finds the row; an unresolved token has no row to write.
       if (accountAuthError === 'AUTH_TOKEN_EXPIRED') {
-        const resolved = registry.findPcByToken(parsed.data.token) !== null;
-        pcAbsenceReasons.noteByDeviceToken(parsed.data.token, 'auth_expired', resolved);
+        const row = registry.findPcByToken(parsed.data.token);
+        if (row !== null) deps.pcAbsence.note(row.id, 'auth_expired');
       }
       logAuthRefusal({ code: accountAuthError, where: 'pc:reconnect-zombie-room', kind: 'pc', node: deps.nodeId, token: parsed.data.token });
       return safeAck(ack, { error: accountAuthError });
@@ -461,7 +462,10 @@ export function registerPcHandlers(socket: Socket, deps: PcHandlerDeps): void {
         }
       }
       if (!result) {
-        logAuthRefusal({ code: refusal, where: 'pc:reconnect', kind: 'pc', node: deps.nodeId, token: parsed.data.token });
+        logAuthRefusal({
+          code: refusal, where: 'pc:reconnect', kind: 'pc', node: deps.nodeId, token: parsed.data.token,
+          client: handshakeClientFacts(socket.handshake), clientVersion: parsed.data.client_version, // NR-207
+        });
         return safeAck(ack, { error: refusal });
       }
       const { pc } = result;
@@ -475,10 +479,9 @@ export function registerPcHandlers(socket: Socket, deps: PcHandlerDeps): void {
       setRoomUuid(socket, pc.room_uuid);
       dropDisplacedPc(pc.room_uuid, store.joinPc(pc.room_uuid, socket).previous, socket);
       // book 18 §7.3 — back in the room ⇒ any recorded reason for its absence is
-      // now false. Erased here (and on the register leg) rather than left to the
-      // TTL, so that the NEXT ordinary shutdown cannot be reported as 「login
-      // expired」 by a leftover entry.
-      pcAbsenceReasons.clearFor(pc);
+      // now false. Erased here (and on the register leg) so that the NEXT
+      // ordinary shutdown cannot be reported as 「login expired」.
+      deps.pcAbsence.clear(pc.id);
       const finish = (connectedMobiles: string[]): void => {
         safeAck(ack, {
           ...budgetAckFields(pc.user_id, deps.budget), // card S2-02 (addendum §1.5)

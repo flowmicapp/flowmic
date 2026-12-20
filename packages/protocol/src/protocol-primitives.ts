@@ -119,3 +119,20 @@ export const DEVICE_UID_RE = /^[a-z]{2}-[0-9a-f]{16,48}$/;
  *  the honest form of that: the server then behaves exactly like it does for a
  *  client that sent nothing, which is a path that already works. */
 export const DeviceUid = z.string().regex(DEVICE_UID_RE).optional().catch(undefined);
+
+/** Sanitizes `audio:start` / `compose:start` `focus_category` at the schema boundary
+ *  so unvalidated multi-MB objects are never forwarded to the paired PC while
+ *  preserving "declared unknown category -> 'other'" semantics. */
+export const FocusCategorySchema = z
+  .unknown()
+  .transform((v): 'coding' | 'email' | 'chat' | 'other' | undefined =>
+    v === 'coding' || v === 'email' || v === 'chat' ? v : v === undefined ? undefined : 'other',
+  )
+  .optional();
+
+/** Sanitizes `audio:start.polish_when` at the schema boundary: only 'needed'
+ *  survives; arbitrary objects or oversized values degrade to undefined. */
+export const PolishWhenSchema = z
+  .unknown()
+  .transform((v): 'needed' | undefined => (v === 'needed' ? 'needed' : undefined))
+  .optional();

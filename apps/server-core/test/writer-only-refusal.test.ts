@@ -75,10 +75,10 @@ const io = { sockets: { sockets: new Map() } } as unknown as Server;
 /** Wire all three handlers onto one socket under a given node role. */
 function wire(socket: FakeSocket, writerOnly: WriterOnlyGuard): FakeSocket {
   const resolveActingUser = () => ({ userId: socket.data.auth?.userId ?? 'default' });
-  registerPcHandlers(socket as unknown as Socket, {
+  registerPcHandlers(socket as unknown as Socket, { sessions: { closeRotated: () => ({ evicted: 0, pairings: [], pcs: [] }) }, pcAbsence: { note: () => {}, clear: () => {} },
     io, registry, store: store as RoomStore<Socket>, resolveActingUser, writerOnly,
   });
-  registerMobileHandlers(socket as unknown as Socket, {
+  registerMobileHandlers(socket as unknown as Socket, { sessions: { closeRotated: () => ({ evicted: 0, pairings: [], pcs: [] }) },
     io, registry, store: store as RoomStore<Socket>, pairLimiter: new PairRateLimiter(),
     mode: 'standalone', resolveActingUser, writerOnly,
     restriction: { getUser: () => ({ restricted_at: null, restriction_reason: null }) },

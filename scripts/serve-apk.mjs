@@ -48,6 +48,7 @@ import { createServer } from 'node:http';
 import { networkInterfaces } from 'node:os';
 import { dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { findAapt } from './publish-apk-gates.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', 'publish');
 const PKG = join(dirname(fileURLToPath(import.meta.url)), '..', 'package.json');
@@ -77,46 +78,8 @@ function servedVersions(files) {
 }
 
 // ── RV-77 fix ②: aapt ground truth, not a filename guess ──────────────────
-// Same lookup as scripts/publish.mjs findAapt() — a dev-machine tool (Android
-// SDK build-tools), not a package dependency, so a clean box may legitimately
-// not have one. Copied rather than imported: this script has zero dependency
-// on publish.mjs today and the function is ~15 lines, small enough that a
-// shared-module refactor would cost more reading than it saves (Token discipline:
-// prefer carrying over rewriting — "carrying" here means copy-the-logic, not necessarily share-the-file).
-function findAapt() {
-  const sdkRoots = [];
-  for (const envVar of ['ANDROID_HOME', 'ANDROID_SDK_ROOT']) {
-    if (process.env[envVar]) sdkRoots.push(process.env[envVar]);
-  }
-  if (process.env.LOCALAPPDATA) sdkRoots.push(join(process.env.LOCALAPPDATA, 'Android', 'Sdk'));
-  for (const sdkRoot of sdkRoots) {
-    const buildTools = join(sdkRoot, 'build-tools');
-    if (!existsSync(buildTools)) continue;
-    let versions;
-    try {
-      versions = readdirSync(buildTools);
-    } catch {
-      continue;
-    }
-    versions.sort((a, b) => {
-      const pa = a.split('.').map(Number);
-      const pb = b.split('.').map(Number);
-      for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-        const d = (pa[i] || 0) - (pb[i] || 0);
-        if (d !== 0) return d;
-      }
-      return 0;
-    }).reverse();
-    for (const v of versions) {
-      for (const bin of ['aapt.exe', 'aapt2.exe']) {
-        const p = join(buildTools, v, bin);
-        if (existsSync(p)) return p;
-      }
-    }
-  }
-  return null;
-}
-
+// Uses the shared locator in scripts/publish-apk-gates.mjs so this page and
+// the publish/store gates agree on which build-tools binary is active.
 const AAPT = findAapt(); // resolved once at startup — every page load reuses this
 const apkVersionCache = new Map(); // path -> { mtimeMs, size, version|null, note }
 

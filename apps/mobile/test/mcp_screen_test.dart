@@ -351,8 +351,16 @@ void main() {
         (w.key! as ValueKey<String>).value.startsWith('mcp.tool.'));
       expect(tester.getTopLeft(find.byKey(const ValueKey<String>('mcp.tool-heading'))).dy,
         lessThan(tester.getTopLeft(dropdown).dy));
+      // The hint is the dropdown's next Column child, so the two edges are the
+      // same number by layout. Read back through the scroll transform they can
+      // differ in the last bit (measured 2026-12-16: ru after a direct
+      // ensureVisible of the hint, hint 56.0 vs dropdown bottom
+      // 56.00000000000006, steady over 270 ms of pumps, so not an unsettled
+      // frame); which offset the page lands on depends on the scroll path, which
+      // is why a full-suite run went red where the file alone was green. A real
+      // overlap is a whole pixel or more: lifting the hint by 1 px goes red.
       expect(tester.getTopLeft(find.byKey(const ValueKey<String>('mcp.tool-hint'))).dy,
-        greaterThanOrEqualTo(tester.getBottomLeft(dropdown).dy));
+        greaterThanOrEqualTo(tester.getBottomLeft(dropdown).dy - 0.01));
       expect(tester.takeException(), isNull);
       await finish(tester);
     });

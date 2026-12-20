@@ -178,6 +178,24 @@ export const InjectRequestSchema    = z.object({
   // omitted. That is what makes absence mean exactly one thing (「这一端比 0.2.48
   // 老，或者路上有人把它剥掉了」) instead of two.
   inject_origin: z.enum(['live', 'deferred']).optional(),
+  /** Additive boolean: `true` ONLY on the first frame emitted right after the
+   *  user manually pressed Resend for this item (`outboxResendText` /
+   *  `outboxResendImage` on the phone); automatic retries omit it.
+   *
+   *  WHAT IT ANSWERS: whether the desktop may clear a short-lived refusal
+   *  memory where nothing was typed (`INJECT_TARGET_ELEVATED` /
+   *  `INJECT_SECURE_INPUT_ACTIVE`) so the person's explicit press can try once
+   *  against the window in front now.
+   *
+   *  🔴 IT NEVER OVERRIDES "ALREADY TYPED" (`InjectDeduper` in-memory/disk
+   *  typed ledger) OR AN IN-FLIGHT CLAIM: if this `request_id` was typed or is
+   *  still running, the desktop replays the cached result / waits as usual and
+   *  never types twice.
+   *
+   *  An old relay that does not know this field strips it via zod; in that case
+   *  the person may be refused once more within 105 s (identical to published
+   *  phones today). Accepted — clients never compensate with a new request_id. */
+  user_resend: z.boolean().optional(),
   // ── 卡 P row transit — six additive optional fields ──────────────────
   //
   // owner's architecture ruling, 2026-07-31 (transit-not-storage): the two channels hand a
@@ -237,7 +255,7 @@ export const InjectRequestSchema    = z.object({
   // PC shows a thumbnail with NOT ONE CHARACTER under it. `inject:request.text`
   // for a picture is `''` and MUST stay `''` — sending the descriptor there would
   // make a PC TYPE 「🖼 PNG · 214 KB」 into the user's document and call it a
-  // delivery (mobile session/image_send_controller.dart:667 builds that
+  // delivery (mobile session/image_send_controller.dart `_send` builds that
   // `InjectRequestPayload` with an empty `text` and says exactly this at the send
   // site). So `text` cannot carry it, and the PC has nothing to
   // render. This field is the descriptor travelling as WHAT IT IS: display text.

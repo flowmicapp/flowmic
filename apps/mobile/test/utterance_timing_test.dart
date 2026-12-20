@@ -2,6 +2,7 @@ import 'package:fake_async/fake_async.dart';
 import 'package:flowmic/src/diag/diag_log.dart';
 import 'package:flowmic/src/diag/utterance_timing.dart';
 import 'package:flowmic/src/stt/stt_stream.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 SttFinal finalFrame({
@@ -116,5 +117,51 @@ void main() {
     t.finish();
     expect(DiagLog.instance.length, 1);
     expect(DiagLog.instance.snapshot().single, isNot(contains('open=')));
+  });
+
+  test('LAT-3: FMTIMING utt.timing prints polish=skipped:not_needed', () {
+    final List<String> printed = <String>[];
+    final DebugPrintCallback prevPrint = debugPrint;
+    debugPrint = (String? message, {int? wrapWidth}) {
+      if (message != null) printed.add(message);
+    };
+    addTearDown(() => debugPrint = prevPrint);
+
+    final UtteranceTiming t = UtteranceTiming(
+      mode: 'realtime',
+      policy: 'direct',
+      delivery: 'inject',
+      route: 'cloud',
+      frameHook: (callback) => callback(),
+    );
+    t.mark(UtteranceMark.release);
+    t.finalReceived(
+      SttFinal.tryFromJson(<String, Object?>{
+        'text': 'clean line',
+        'confidence': .95,
+        'language': 'en',
+        'segment_idx': 0,
+        'is_segment': false,
+        'duration_ms': 300,
+        'polish': 'skipped',
+        'polish_reason': 'not_needed',
+      })!,
+    );
+    t.painted();
+    t.finish();
+    t.close();
+
+    expect(
+      DiagLog.instance.snapshot().single,
+      contains('polish=skipped:not_needed'),
+    );
+    expect(
+      printed.single,
+      startsWith('FMTIMING utt.timing '),
+    );
+    expect(
+      printed.single,
+      contains('polish=skipped:not_needed'),
+    );
   });
 }

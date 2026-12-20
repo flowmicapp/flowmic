@@ -46,6 +46,7 @@ import 'dart:typed_data' show BytesBuilder; // NR-137 round 3 (backfill_legacy_k
 import 'package:flutter/foundation.dart';
 
 import '../audio/article_replay.dart';
+import '../audio/retained_audio_journal.dart' show RecordingManifest; // PH-3 (b)
 import '../audio/retained_audio_spill.dart';
 import '../audio/retained_audio_store.dart';
 import '../diag/diag_log.dart';
@@ -59,10 +60,12 @@ import '../timeline/timeline_entry.dart';
 import '../timeline/timeline_store.dart';
 import '../timeline/timeline_verified_reads.dart' show TimelineReleaseClaim;
 import '../timeline/timeline_write_gate.dart';
+import 'recording_words.dart'; // PH-3 (b)
 import 'article_replay_target.dart';
 import 'backfill_progress.dart';
 export 'backfill_progress.dart';
 import 'instance_probe.dart' show ServerChannel;
+import 'recording_route.dart' show routeChannelWire; // KL-3
 import 'kept_words_retranscribe.dart';
 import 'legacy_recovery_identity.dart';
 import 'legacy_retry_budget.dart';
@@ -77,6 +80,7 @@ import 'recovery_retry_timer.dart';
 // it is a part).
 part 'backfill_legacy_leg.dart';
 part 'backfill_legacy_kept.dart'; // NR-137 round 2
+part 'backfill_junk_sweep.dart'; // RECL startup junk sweep
 
 /// Feeds retained audio back through the ordinary transcription path.
 ///
@@ -112,14 +116,28 @@ class BackfillRunner {
         _newId = newId,
         _metered = metered,
        _sleep = sleep {
+    _timeline.addNotifyZoneMaskKey(_chainZoneKey);
     _session.articles.attempts.recoveringArticle.addListener(_recoveryChanged);
   }
 
   void _recoveryChanged() {
     if (!_disposed) {
-      progress.value = progress.value.withRecoveringArticle(
-        _session.articles.attempts.recoveringArticle.value,
+      _setProgress(
+        progress.value.withRecoveringArticle(
+          _session.articles.attempts.recoveringArticle.value,
+        ),
       );
+    }
+  }
+
+  /// Publishes [next] with only [_chainZoneKey] masked so synchronous listeners
+  /// keep the enclosing zone without inheriting re-entrancy guards.
+  void _setProgress(BackfillProgress next) {
+    if (Zone.current[_chainZoneKey] == null) {
+      progress.value = next;
+    } else {
+      runZoned<void>(() => progress.value = next,
+          zoneValues: <Object?, Object?>{_chainZoneKey: null});
     }
   }
 
@@ -280,8 +298,13 @@ class BackfillRunner {
 
   /// NR-137 — the user presses queued or running, by recording (see
   /// [retranscribe]).
-  final Map<String, Future<PendingRetryOutcome>> _pressesInFlight =
-      <String, Future<PendingRetryOutcome>>{};
+  final Map<String, _InFlightRetry> _pressesInFlight =
+      <String, _InFlightRetry>{};
+
+  bool get _inActivePass {
+    final Object? s = Zone.current[_chainZoneKey];
+    return s is _BackfillChainScope && s.active && identical(s.runner, this);
+  }
 
   /// 🔴 THE SINGLE-FLIGHT LATCH. See the header: two stretches at once is a
   /// corruption, not a performance problem.
@@ -307,7 +330,6 @@ class BackfillRunner {
   /// stretch at a time is preserved — which was the only property that ever
   /// mattered — and an awaiting caller waits for its own work, not somebody
   /// else's.
-
 
   /// Whether a pass is queued or running. Exposed because both the face and
   /// a test need to know 「is this settled yet」, and asking the progress value
@@ -349,6 +371,15 @@ class BackfillRunner {
   Future<Set<String>> replaceableKeptWordArticles(Set<String> articleIds) =>
       replaceableArticles(_timeline, articleIds);
 
+  /// PH-3 (b) — the recording ids among [manifests] that already have words
+  /// the user can see, asked of THIS runner's timeline with the same check
+  /// the automatic replay's silence verdict uses ([recordingHasWords]).
+  Future<Set<String>> recordingsWithWords(
+      Iterable<RecordingManifest> manifests) async => <String>{
+        for (final RecordingManifest m in manifests)
+          if (await recordingHasWords(_timeline, m)) m.recordingId,
+      };
+
   /// NR-137 round 2 — would a press be metered here? The same A7-3 answer
   /// both legs use ([_meteredFn]; NULL, not yet probed, reads as metered).
   bool get pressIsMetered => _meteredFn();
@@ -358,6 +389,12 @@ class BackfillRunner {
   /// the leg's refusal cannot disagree about a recording.
   ServerChannel? get currentChannel => _session.serverChannel.value;
   String? get currentPcMachineUid => _session.pcMachineUid;
+
+  /// KL-3 — the engine the current route last answered with (same read as
+  /// `RecoveryJournalLeg._engineNow`).
+  String? get currentEngine => _session.routeEngine.providerNow(
+      channel: routeChannelWire(_session.serverChannel.value),
+      pc: _session.pcMachineUid);
 
   /// Whether the microphone is open right now.
   ///
@@ -425,22 +462,35 @@ class BackfillRunner {
     bool legacy = false,
   }) {
     final String pressKey = '${legacy ? 'l' : 'j'}:$recordingId';
-    final Future<PendingRetryOutcome>? joining = _pressesInFlight[pressKey];
+    final _InFlightRetry? joining = _pressesInFlight[pressKey];
     if (joining != null) {
+      if (!_inActivePass) joining.hasExternalCaller = true;
       diag('audio.recovery.user_retry_joined', <String, Object?>{
         'recording_id': recordingId,
       });
-      return joining;
+      return _ReentryGuardedFuture<PendingRetryOutcome>(
+        this,
+        'retranscribe',
+        joining.future,
+        onReentry: () =>
+            joining.cancelIfInternalOnly(_pressesInFlight, pressKey),
+      );
     }
-    final Completer<PendingRetryOutcome> out =
-        Completer<PendingRetryOutcome>();
-    _pressesInFlight[pressKey] = out.future;
-    unawaited(out.future
-        .whenComplete(() => _pressesInFlight.remove(pressKey)));
-    final Future<void> queued =
-        (_inFlight ?? Future<void>.value()).then((_) async {
+    final _InFlightRetry entry =
+        _InFlightRetry(hasExternalCaller: !_inActivePass);
+    _pressesInFlight[pressKey] = entry;
+    unawaited(entry.future.whenComplete(() {
+      if (identical(_pressesInFlight[pressKey], entry)) {
+        _pressesInFlight.remove(pressKey);
+      }
+    }));
+    unawaited(_chain('user_retry', () async {
+      if (entry.cancelled) {
+        entry.complete(PendingRetryOutcome.failed);
+        return;
+      }
       try {
-        out.complete(legacy
+        entry.complete(legacy
             ? await _retranscribeLegacy(recordingId, sourceLang)
             : await _retranscribe(recordingId, sourceLang));
       } on Object catch (e) {
@@ -451,14 +501,15 @@ class BackfillRunner {
           'recording_id': recordingId,
           'error': '$e',
         });
-        out.complete(PendingRetryOutcome.failed);
+        entry.complete(PendingRetryOutcome.failed);
       }
-    });
-    _inFlight = queued;
-    queued.whenComplete(() {
-      if (identical(_inFlight, queued)) _inFlight = null;
-    });
-    return out.future;
+    }));
+    return _ReentryGuardedFuture<PendingRetryOutcome>(
+      this,
+      'retranscribe',
+      entry.future,
+      onReentry: () => entry.cancelIfInternalOnly(_pressesInFlight, pressKey),
+    );
   }
 
   Future<PendingRetryOutcome> _retranscribe(
@@ -482,8 +533,46 @@ class BackfillRunner {
       // The counts on the face are stale the moment an attempt lands, and the
       // screen reads them; republishing here is what takes a settled recording
       // off the banner as well as out of the list.
-      if (store != null) await _publish(store, running: false);
+      if (store != null) await _publishIdle(store);
     }
+  }
+
+  static final Object _chainZoneKey = Object();
+
+  Future<void> _chain(String op, Future<void> Function() work) {
+    bool cancelled = false;
+    late final Future<void> safeTail;
+    final Future<void> queued =
+        (_inFlight ?? Future<void>.value()).then((_) async {
+      final _BackfillChainScope scope = _BackfillChainScope(this);
+      try {
+        if (cancelled) return;
+        await runZoned<Future<void>>(
+          () => work(),
+          zoneValues: <Object?, Object?>{_chainZoneKey: scope},
+        );
+      } on AssertionError {
+        rethrow;
+      } on Object catch (e) {
+        // Keep the single-flight chain alive after an error so later sweeps
+        // and retries still start and complete their futures.
+        diag('audio.recovery.chain_error', <String, Object?>{
+          'op': op,
+          'error': '$e',
+        });
+      } finally {
+        scope.active = false;
+        if (identical(_inFlight, safeTail)) _inFlight = null;
+      }
+    });
+    safeTail = queued.then<void>((_) {}, onError: (_) {});
+    _inFlight = safeTail;
+    return _ReentryGuardedFuture<void>(
+      this,
+      op,
+      queued,
+      onReentry: () => cancelled = true,
+    );
   }
 
   /// Look for retained audio and feed back whatever is owed.
@@ -496,72 +585,84 @@ class BackfillRunner {
   /// done rather than for its own request to be discarded — which is what a
   /// test asserting 「after sweeping, the debt is gone」 needs to be true, and
   /// what a caller reading progress afterwards needs too.
-  Future<void> sweep({required String sourceLang}) {
-    final Future<void> queued =
-        (_inFlight ?? Future<void>.value()).then((_) => _run(sourceLang));
-    _inFlight = queued;
-    return queued.whenComplete(() {
-      // Only the LAST request clears the field; an earlier one finishing must
-      // not un-queue the ones behind it.
-      if (identical(_inFlight, queued)) _inFlight = null;
-    });
-  }
+  Future<void> sweep({required String sourceLang}) =>
+      _chain('sweep', () => _run(sourceLang));
 
   /// Card RC-N — any other journal writer, queued through the same latch, then
   /// one ordinary pass so the counts on the face (and the RC-O timer) are
   /// re-read after it: a late settle that left the page saying 「still being
   /// transcribed」 would be the stale-face shape `_retranscribe` guards against.
-  Future<void> _runExclusive(Future<void> Function() work) {
-    final Future<void> queued =
-        (_inFlight ?? Future<void>.value()).then((_) async {
-      if (_disposed) return;
-      await work();
-      final String? lang = _retrySourceLang;
-      if (lang != null) await _run(lang);
-    });
-    _inFlight = queued;
-    return queued.whenComplete(() {
-      if (identical(_inFlight, queued)) _inFlight = null;
-    });
-  }
+  Future<void> _runExclusive(Future<void> Function() work) =>
+      _chain('exclusive', () async {
+        if (_disposed) return;
+        await work();
+        final String? lang = _retrySourceLang;
+        if (lang != null) await _run(lang);
+      });
 
   Future<void> _run(String sourceLang) async {
     if (_disposed) return;
     final RetainedAudioStore? store = _storeOf();
     if (store == null) return;
     await _publish(store, running: true);
-    final int passStartedMs = _nowMs(); // Codex rc3 ⑦ — see `_armRetry`
-    // 🔴 THE JOURNAL LEG GOES FIRST, AND THE ORDER IS NOT ARBITRARY: when the
-    // journal face is on, the segment store is not being written at all (see
-    // retained_audio_spill.dart's header - the two faces never store the same
-    // audio), so anything the legacy loop below finds is a leftover from an
-    // OLDER build. Recovering today's debt before yesterday's is the ordering
-    // a user would choose.
-    final RecoveryJournalLeg? leg = journalLeg;
-    if (leg != null) {
-      _lastLegOutcome = await leg.run(
-        fallbackSourceLang: sourceLang,
-        onScanned: (RecoveryLegOutcome debt) async {
-          _lastLegOutcome = debt;
-          await _publish(store, running: true);
-        },
-      );
-      if (_lastLegOutcome.stopEarly) {
-        await _armRetry(store, sourceLang, passStartedMs: passStartedMs);
-        await _publish(store, running: false);
-        return;
+    try {
+      final int passStartedMs = _nowMs(); // Codex rc3 ⑦ — see `_armRetry`
+      // 🔴 THE JOURNAL LEG GOES FIRST, AND THE ORDER IS NOT ARBITRARY: when the
+      // journal face is on, the segment store is not being written at all (see
+      // retained_audio_spill.dart's header - the two faces never store the same
+      // audio), so anything the legacy loop below finds is a leftover from an
+      // OLDER build. Recovering today's debt before yesterday's is the ordering
+      // a user would choose.
+      final RecoveryJournalLeg? leg = journalLeg;
+      if (leg != null) {
+        _lastLegOutcome = await leg.run(
+          fallbackSourceLang: sourceLang,
+          onScanned: (RecoveryLegOutcome debt) async {
+            _lastLegOutcome = debt;
+            await _publish(store, running: true);
+          },
+        );
+        if (_lastLegOutcome.stopEarly) {
+          await _armRetry(store, sourceLang, passStartedMs: passStartedMs);
+          return;
+        }
+      }
+      // NR-138 — the legacy loop and its budget live in backfill_legacy_leg.dart.
+      await _runLegacy(store, sourceLang);
+      // RC-O — armed at the END of the pass, after both legs (NR-138 ②: the
+      // legacy leg's due times are armed by the same timer).
+      await _armRetry(store, sourceLang, passStartedMs: passStartedMs);
+    } finally {
+      // 🔴 EXPLICITLY `running: false`, not `_inFlight != null` — that field is
+      // still set here (it is cleared in the `whenComplete` that wraps this),
+      // so deriving it would make the final publish say 「still working」 every
+      // single time and the face would never come down. Unable to leave the
+      // flag set even when store reads inside `_publish` throw.
+      await _publishIdle(store);
+    }
+  }
+
+  Future<void> _publishIdle(RetainedAudioStore store) async {
+    try {
+      await _publish(store, running: false);
+    } on Object catch (e) {
+      diag('audio.recovery.publish_idle_failed', <String, Object?>{
+        'error': '$e',
+      });
+      if (!_disposed && progress.value.running) {
+        final BackfillProgress cur = progress.value;
+        _setProgress(BackfillProgress(
+          pendingMs: cur.pendingMs,
+          running: false,
+          serverTier: cur.serverTier,
+          recoveringArticleId: cur.recoveringArticleId,
+          needsManual: cur.needsManual,
+          settledUnverified: cur.settledUnverified,
+          pendingFromOutage: cur.pendingFromOutage,
+          byArticle: cur.byArticle,
+        ));
       }
     }
-    // NR-138 — the legacy loop and its budget live in backfill_legacy_leg.dart.
-    await _runLegacy(store, sourceLang);
-    // RC-O — armed at the END of the pass, after both legs (NR-138 ②: the
-    // legacy leg's due times are armed by the same timer).
-    await _armRetry(store, sourceLang, passStartedMs: passStartedMs);
-    // 🔴 EXPLICITLY `running: false`, not `_inFlight != null` — that field is
-    // still set here (it is cleared in the `whenComplete` that wraps this),
-    // so deriving it would make the final publish say 「still working」 every
-    // single time and the face would never come down.
-    await _publish(store, running: false);
   }
 
   /// NR-138 — the state the pending page and the article give one LEGACY
@@ -648,7 +749,7 @@ class BackfillRunner {
       );
     }
     if (_disposed) return;
-    progress.value = BackfillProgress(
+    _setProgress(BackfillProgress(
       recoveringArticleId: _session.articles.attempts.recoveringArticle.value,
       byArticle: <String, ArticleBackfill>{
         for (final MapEntry<String, (int, int, bool, PendingRecoveryItem?)> e
@@ -669,7 +770,7 @@ class BackfillRunner {
       serverTier: _lastLegOutcome.tier,
       needsManual: _lastLegOutcome.needsManual + legacyManual,
       settledUnverified: _lastLegOutcome.settledUnverified + unverified,
-    );
+    ));
   }
 
   /// Releases the progress notifier and closes this runner to further
@@ -686,6 +787,7 @@ class BackfillRunner {
     // somebody's teardown.
     if (_disposed) return;
     _disposed = true;
+    _timeline.removeNotifyZoneMaskKey(_chainZoneKey);
     _session.articles.attempts.recoveringArticle.removeListener(
       _recoveryChanged,
     );
@@ -693,5 +795,5 @@ class BackfillRunner {
     progress.dispose();
   }
 
-  bool _disposed = false;
+  bool _disposed = false, _startupJunkSweepScheduled = false;
 }

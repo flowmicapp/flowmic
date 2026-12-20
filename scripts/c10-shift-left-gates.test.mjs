@@ -275,11 +275,39 @@ console.log('\n§2 gate receipt (C10-4) — driven against a real temporary git 
     check('REVERSE CONTROL: a moved HEAD refuses reuse', moved.ok === false);
     check('  ...and names HEAD rather than the tree', /HEAD moved/.test(moved.reason ?? ''), moved.reason);
 
-    // REVERSE CONTROL 3 — an aged-out proof must refuse.
+    // ③ NO AGE LIMIT (TL-1, r0137): a proof is valid for the tree, HEAD and
+    // toolchain it was written for. A three-day-old proof of the same bytes is
+    // reused; one that claims to have finished in the future is not, because
+    // --end on this clock cannot have written it.
     write(good);
-    const old = m.readValidReceipt({ root: tmp, now: 2000 + m.MAX_AGE_MS + 1, tools, dir: DIR });
-    check('REVERSE CONTROL: a proof older than the window refuses reuse', old.ok === false);
-    check('  ...and states the age and the limit', /min old \(limit/.test(old.reason ?? ''), old.reason);
+    const old = m.readValidReceipt({ root: tmp, now: 2000 + 3 * 24 * 3600_000, tools, dir: DIR });
+    check('a proof of an unchanged tree is reused however old it is', old.ok === true, old.reason);
+    check('  ...and the module no longer exports an age limit', !('MAX_AGE_MS' in m));
+    const future = m.readValidReceipt({ root: tmp, now: 1000, tools, dir: DIR });
+    check('REVERSE CONTROL: a finish time later than now refuses reuse', future.ok === false);
+    check('  ...and says the finish time is unusable', /no usable finish time/.test(future.reason ?? ''), future.reason);
+    write({ ...good, finishedAt: undefined });
+    check('REVERSE CONTROL: a receipt with no finish time refuses reuse',
+      m.readValidReceipt({ root: tmp, now: 2000 + 60_000, tools, dir: DIR }).ok === false);
+
+    // ③b The dependency set is part of the toolchain reading: it replaces the
+    // part of the old age window that bounded a `pnpm install` nobody recorded.
+    const depsRoot = mkdtempSync(path.join(tmpdir(), 'c10-deps-'));
+    check('no pnpm record ⇒ deps@MISSING', m.depsStamp(depsRoot) === 'deps@MISSING', m.depsStamp(depsRoot));
+    mkdirSync(path.join(depsRoot, 'node_modules', '.pnpm'), { recursive: true });
+    writeFileSync(path.join(depsRoot, m.DEPS_RECORD), 'lockfileVersion: 9\npackages: a\n');
+    const depsA = m.depsStamp(depsRoot);
+    writeFileSync(path.join(depsRoot, m.DEPS_RECORD), 'lockfileVersion: 9\npackages: b\n');
+    const depsB = m.depsStamp(depsRoot);
+    check('a reinstall that changed the dependency set changes the deps reading', depsA !== depsB && depsA.startsWith('deps@'), `${depsA} vs ${depsB}`);
+    check('toolStamp carries the deps reading',
+      m.toolStamp([{ id: 'node', ok: true, version: 'v22' }], depsRoot).includes(depsB));
+    write({ ...good, tools: [...tools, depsA].sort() });
+    const depsMoved = m.readValidReceipt({ root: tmp, now: 2000 + 60_000, tools: [...tools, depsB].sort(), dir: DIR });
+    check('REVERSE CONTROL: a changed dependency set refuses reuse', depsMoved.ok === false);
+    check('  ...and names the toolchain', /toolchain changed/.test(depsMoved.reason ?? ''), depsMoved.reason);
+    rmSync(depsRoot, { recursive: true, force: true });
+    write(good);
 
     // REVERSE CONTROL 4 — a changed toolchain must refuse. This is the row that
     // covers the very failure C10-1 exists for: a different cargo is a different

@@ -35,7 +35,8 @@ import type { SttOrchestrator } from './orchestrator';
 import { SttSessionBridge, type SttEmitter, type SttSessionDeps } from './stt-session';
 import { assembleSessionSonioxContext, loadRoutings, makeSttOrchestratorFactory, makeManagedDefaultResolver } from '../stt/engine-factory';
 import { terminologyTraceFields } from '../stt/terminology-destination';
-import { appCategoryFor, type AppCategory } from '../compose/app-category';
+import { resolveAppCategory, type AppCategory } from '../compose/app-category';
+import { polishNeedArg } from '../stt/polish-need';
 import { configFromRouting, selectRouting, type Routing } from '../stt/engine-router';
 import { DEFAULT_POLISH_STRENGTH, type SttRefine } from '@flowmic/protocol';
 import { declaresSegmentNotTranscribed } from '../stt/owed-voice-verdict';
@@ -49,6 +50,7 @@ import type { RefineLlmDeps } from '../stt/stt-refine-llm';
 import { buildDictionaryReplacer } from '../compose/dictionary-replace';
 import { resolveReplacementRules, resolveScenarioContext } from '../compose/scenario-context';
 import { buildScenarioBlock } from '../compose/scenario';
+import { declaredFormsOf, type DeclaredTermForms } from '../stt/declared-forms';
 import { LlmNotConfiguredError, resolveLlmConfigWithSource, type SelectedLlmConfig } from '../compose/llm-config';
 import type { PolishDeps, PolishSkipReason } from '../stt/stt-polish';
 import { ServerError } from '../errors';
@@ -273,7 +275,8 @@ export function makeSttSessionFactory(
     // above. 'coding' adds the default developer vocabulary to Soniox's
     // `context` (stt/engine-factory.ts sonioxDefaultTermsFor); anything else,
     // or no PC focus seen, leaves the frame exactly as before.
-    const appCategory = appCategoryFor(roomUuid !== null ? deps.store.getFocusProcess(roomUuid) : undefined);
+    // 04 §3.3-c: a speaker-declared `focus_category` (SttStartArgs.focusCategory) wins outright, no room fallback.
+    const appCategory = resolveAppCategory(args.focusCategory, () => (roomUuid !== null ? deps.store.getFocusProcess(roomUuid) : undefined));
     const emitter = makeSttEmitter({
       // GA-04: the audio handler supplies a resolver that follows the session
       // across a reconnect; without one (unpaired/local session) the emitter
@@ -343,7 +346,7 @@ export function makeSttSessionFactory(
     // today's behaviour; test/emb15-integrator-no-llm.test.ts pins the wiring.
     const polish: PolishArming = args.integratorRoom === true
       ? { armed: false }
-      : resolvePolishDep({ settings, quota: deps.quota }, args.userId, replacementRules.map((r) => r.canonical), args.sourceLang, appCategory, args.delivery === 'none');
+      : resolvePolishDep({ settings, quota: deps.quota }, args.userId, replacementRules.map((r) => r.canonical), args.sourceLang, appCategory, args.delivery === 'none', declaredFormsOf(replacementRules));
     // Per-session `stt.refine` snapshot, same cadence + fail-loud discipline as
     // the polish leg. Since 2026-09-04 the second pass is an LLM smoothing pass
     // over the delivered text, so it needs an llm.config and a live llm_tokens
@@ -465,7 +468,7 @@ export function makeSttSessionFactory(
       // what"). A correlation id is not part of that answer — it is plumbing for
       // the trace, and threading it through the arming logic would put a
       // diagnostic concern inside the decision the census polices.
-      ...(polish.armed ? { polish: { llm: polish.llm, deps: { ...polish.deps, traceId } } } : {}),
+      ...(polish.armed ? { polish: { llm: polish.llm, deps: { ...polish.deps, traceId }, ...polishNeedArg(args.polishWhen, args.sourceLang, replacementRules) } } : {}), // 04 §3.3-e
       ...(args.continuous === true ? { continuous: true } : {}), // card SEG-1 — read by the bridge's soft-segment polish gate
       // 🔴 POLISH-1 (owner, 2026-08-11) — production delivers the polish ON THE
       // FINAL again. This line said `'detached'` from 0.2.59 (7976cc3) until now,
@@ -503,7 +506,7 @@ export function makeSttSessionFactory(
       // literal to a real bridge and asserts the polished text reaches the client.
       polishDelivery: 'sync',
       ...(!polish.armed && polish.unavailable !== undefined ? { polishUnavailable: polish.unavailable } : {}),
-      ...(speculationArmed({ switchOn: speculativeOn, polishArmed: polish.armed, mode: args.mode, ...(args.continuous === true ? { continuous: true } : {}), ...(args.recoveryLeg === true ? { recoveryLeg: true } : {}) }) ? { polishSpeculative: true } : {}), // card INC-1f
+      ...(speculationArmed({ switchOn: speculativeOn, polishArmed: polish.armed, mode: args.mode, ...(args.continuous === true ? { continuous: true } : {}), ...(args.recoveryLeg === true ? { recoveryLeg: true } : {}), ...(args.polishWhen !== undefined ? { polishWhen: args.polishWhen } : {}) }) ? { polishSpeculative: true } : {}), // card INC-1f
       ...(polishStages === 'context' ? { polishStages: 'context' as const } : {}), // card POL-3 — armed per session by stt-session-units.ts `unitPolishFor`
       ...(refine !== undefined ? { refine } : {}),
     }); } catch (error) { allowance?.abort(); throw error; }
@@ -628,6 +631,8 @@ export function resolvePolishDep(
   /** ML-2: true when audio:start said delivery 'none' (PolishDeps.lineBreaks;
    *  that text can still reach a PC later, see there and NR-253). */
   lineBreaks?: boolean,
+  /** Card R2: the terms' declared wrong forms for the guard (PolishDeps.declaredForms). */
+  declaredForms?: readonly DeclaredTermForms[],
 ): PolishArming {
   // Fail-loud PRESERVED: a present-but-malformed `stt.polish` row still throws
   // SETTINGS_SCHEMA_INVALID. That answers a DIFFERENT question ("your settings row is broken",
@@ -674,6 +679,7 @@ export function resolvePolishDep(
     // field to the default, so this is total by the time it gets here.
     deps: {
       protectedTerms: [...protectedTerms],
+      ...(declaredForms !== undefined ? { declaredForms } : {}),
       ...(appCategory !== undefined ? { appCategory } : {}),
       strength: polishSetting.strength ?? DEFAULT_POLISH_STRENGTH,
       // Diagnostic only (PolishDeps.language). The session SNAPSHOT value, which

@@ -49,6 +49,7 @@ Future<void> openPendingRecoveryPage(
         builder: (_) => PendingRecoveryPage(
           source: pendingRecoveryOf(c),
           strings: strings,
+          backfill: c.backfill.progress,
         ),
       ),
     );

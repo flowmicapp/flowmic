@@ -31,6 +31,7 @@ import type { AnonymousRowReader } from '../../auth/metering-principal';
 import type { PcRoomReader } from './audio-metering';
 import type { RecoveryOperationsRepo } from '../../db/repos/recovery-operations.repo';
 import type { BudgetPusher } from '../../billing/budget-push';
+import type { FocusCategoryDeclaration } from '../../compose/app-category';
 
 export interface SttStartArgs {
   userId: string;
@@ -61,6 +62,14 @@ export interface SttStartArgs {
   /** card RC-1 — `audio:start.continuous === true`: a LONG RECORDING, not a held button (book 04).
    *  Present only when true; the engine factory turns it into the unbounded reconnect ladder. */
   continuous?: true;
+  /** 04 §3.3-c — `audio:start.focus_category` as read by compose/app-category.ts
+   *  `readFocusCategory`. Declared ⇒ the session's app category comes only from it
+   *  (engine/stt-factory.ts `resolveAppCategory`); absent ⇒ the room PC's focus. */
+  focusCategory?: FocusCategoryDeclaration;
+  /** 04 §3.3-e — `audio:start.polish_when === 'needed'` (stt/polish-need.ts
+   *  `readPolishWhen`); present only then. The factory arms the per-line
+   *  "does this line need the polish" gate when polish is armed. */
+  polishWhen?: 'needed';
   /** GA-04: the stt:* emitter must follow the session across a reconnect, so the
    *  mobile leg is resolved PER FRAME instead of closing over the socket that
    *  happened to send audio:start. Absent → the factory falls back to that

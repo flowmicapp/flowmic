@@ -49,6 +49,7 @@ pub fn ui_locale_set(app: AppHandle, locale: String) -> Result<(), String> {
             ui_i18n::supported_tags()
         ));
     };
+    super::channel_session::init_ui_publisher();
     if !ui_i18n::set_current(l) {
         // Idempotent boot mirror (same value) — nothing to persist or repaint.
         return Ok(());
@@ -57,8 +58,9 @@ pub fn ui_locale_set(app: AppHandle, locale: String) -> Result<(), String> {
         "i18n",
         &format!("ui locale -> {} (Rust surface: tray/menu now, status+tooltip next pump tick)", l.tag()),
     );
-    // Defeat the tray's change-only throttle: same state, new words.
+    // Re-publish UI/tray in the new locale via the single publisher + re-render menu.
     crate::socket::pump::tray_showing_reset();
+    super::channel_session::publish_ui(&app);
     // Re-render the static menu items (listener in shell/tray.rs).
     let _ = app.emit(
         crate::socket::bridge::channel::UI_LOCALE_CHANGED,

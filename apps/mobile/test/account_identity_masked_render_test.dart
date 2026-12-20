@@ -329,28 +329,13 @@ void main() {
         expectLegible(tester, kIdentity, reason: locale.name);
         expect(find.text(kAddress), findsNothing, reason: locale.name);
 
-        // ⚠️ WHAT IS DELIBERATELY NOT ASSERTED HERE, AND WHY IT IS NOT A
-        // LOOPHOLE. Under the Ahem ruler the LINKS row above this line — the
-        // manage link plus 「sign out」, both localised — overflows in some
-        // languages (measured: `A RenderFlex overflowed by 96 pixels on the
-        // right`). That is a property of the ruler and of a row this card did
-        // not touch: the address used to sit in that same row as a [Flexible]
-        // that collapsed to zero, so the links' own width is unchanged by this
-        // change, and at a real 360dp phone with a real font they fit.
-        //
-        // The exception is consumed rather than ignored, and it is CHECKED:
-        // anything that is not an overflow still fails this loop by name. What
-        // this file owns — that the identity line itself is painted and not
-        // clipped — is measured above and does not depend on it.
-        final Object? thrown = tester.takeException();
-        if (thrown != null) {
-          expect(
-            thrown.toString(),
-            contains('overflowed'),
-            reason: '${locale.name}: an exception that is NOT the known '
-                'Ahem-width overflow of the links row',
-          );
-        }
+        // NR-272 ③ (2026-12-16) — the links row above this line (the manage
+        // link plus 「sign out」) used to overflow under the Ahem ruler in some
+        // languages (`A RenderFlex overflowed by 96 pixels on the right`) and
+        // the exception was consumed here as a property of the ruler. The row
+        // is a Wrap now, so nothing may overflow, in any locale.
+        expect(tester.takeException(), isNull,
+            reason: '${locale.name}: the links row wraps instead of overflowing');
       }
     });
 

@@ -12,8 +12,9 @@
 // `pc:register`, so these sessions stay connected and unregistered, the same state
 // the relay holds a closed session in.
 //
-// Why 3 s of silence is enough: the library's first reconnect rung is
-// `reconnect_delay(1_000, …)` with its default ±50 % jitter, so at most 1.5 s.
+// Why 3 s of silence is enough: before DN-2 the library's first reconnect rung was
+// `reconnect_delay(1_000, …)` with its default ±50 % jitter, so at most 1.5 s. Since
+// DN-2 the library never redials; `socket::redial` (not built here) owns that.
 
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -134,18 +135,6 @@ impl StubRelay {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
-
-    fn wait_for_connect_packets(&self, want: usize) {
-        let deadline = Instant::now() + DIAL_DEADLINE;
-        while self.connect_packets().len() < want {
-            assert!(
-                Instant::now() < deadline,
-                "the stub saw {} CONNECT packet(s), wanted {want}",
-                self.connect_packets().len()
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
 }
 
 /// Let the polling thread get back into its blocking read. Without this, 1 of 32 runs
@@ -198,6 +187,32 @@ fn serve(stream: TcpStream, seen: Arc<Seen>, flood: bool) {
 }
 
 fn open_session(relay: &StubRelay, label: &str) -> DesktopSocket {
+    open_session_with(relay, label, None)
+}
+
+/// Counts the pump's rebuild requests (`SocketConfig::on_dead_transport`), which in
+/// the product start `socket::redial`.
+fn rebuild_counter() -> (Arc<AtomicUsize>, socket::hb_death::DeadTransportHook) {
+    let n = Arc::new(AtomicUsize::new(0));
+    let hook_n = n.clone();
+    (n, Arc::new(move || {
+        hook_n.fetch_add(1, Ordering::SeqCst);
+    }))
+}
+
+fn wait_for_rebuild(n: &AtomicUsize) {
+    let deadline = Instant::now() + DIAL_DEADLINE;
+    while n.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < deadline, "the lost transport never reached the rebuild hook");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn open_session_with(
+    relay: &StubRelay,
+    label: &str,
+    on_dead_transport: Option<socket::hb_death::DeadTransportHook>,
+) -> DesktopSocket {
     let dir = scratch_dir();
     let session = socket::connect(SocketConfig {
         url: relay.url.clone(),
@@ -212,7 +227,8 @@ fn open_session(relay: &StubRelay, label: &str) -> DesktopSocket {
         bridge: None,
         channel: Channel::Cloud,
         admission: None,
-        on_dead_transport: None,
+        on_dead_transport,
+        on_ui_dirty: None,
     });
     session.unwrap_or_else(|e| panic!("connect to the stub failed: {e}"))
 }
@@ -238,30 +254,32 @@ fn a_session_closed_for_good_never_presents_the_key_again() {
     assert_eq!(relay.connections(), 1, "a closed session opened another connection");
 }
 
-/// The positive control for the test above: the stop must not reach a session that is
-/// still in use. Without this, removing the reconnect ladder would pass.
+/// DN-2, and the positive control for the test above (the hook firing shows the
+/// stop did not swallow a session still in use): a session whose transport breaks
+/// does not redial by itself. It is marked lost and handed to the rebuild hook, which
+/// in the product starts `socket::redial`, the one owner of reconnecting.
 #[test]
-fn a_session_still_in_use_keeps_its_reconnect_ladder() {
+fn a_session_still_in_use_hands_a_lost_transport_to_the_redial_loop() {
     let _guard = one_at_a_time();
     let relay = StubRelay::start();
-    let session = open_session(&relay, "live");
+    let (rebuilds, hook) = rebuild_counter();
+    let session = open_session_with(&relay, "live", Some(hook));
     relay.wait_until_fully_up(1);
+    assert_eq!(rebuilds.load(Ordering::SeqCst), 0, "a healthy session asked for a rebuild");
 
     relay.break_every_transport();
-    relay.wait_until_fully_up(2);
-    assert!(relay.connect_packets()[1].contains(KEY));
-
-    // And the ladder ends when this session closes for good.
-    drop(session);
+    wait_for_rebuild(&rebuilds);
     std::thread::sleep(SILENCE);
-    assert_eq!(relay.connect_packets().len(), 2);
+    assert_eq!(relay.connections(), 1, "the library redialed on its own: {:?}", relay.connect_packets());
+    assert_eq!(rebuilds.load(Ordering::SeqCst), 1, "one loss, one rebuild");
+    drop(session);
 }
 
-/// The W8-2 path: a heartbeat-death rebuild whose redial failed. This closed session
-/// must keep trying (it is what brings the PC back after an outage), and it sits in no
-/// slot, so emptying the slot at sign-out does not reach it.
+/// The W8-2 path as it was: a heartbeat-death rebuild whose redial failed left this
+/// closed session to come back on the library's ladder, in no slot. Since DN-2 the
+/// redial loop keeps dialing a NEW session instead, so the closed one stays closed.
 #[test]
-fn a_sign_out_reaches_a_session_that_was_left_to_come_back_on_its_own() {
+fn a_transient_close_no_longer_comes_back_on_its_own() {
     let _guard = one_at_a_time();
     let relay = StubRelay::start();
     let session = open_session(&relay, "transient");
@@ -269,20 +287,16 @@ fn a_sign_out_reaches_a_session_that_was_left_to_come_back_on_its_own() {
 
     session.mark_transient_close();
     drop(session);
-    relay.wait_for_connect_packets(2); // still coming back: W8-2 is intact
-    // The old connection's socket closes around the same moment, so wait for it.
-    relay.wait_for_open_now(1);
-    settle();
-
-    withdraw_cloud_sessions();
     relay.wait_for_open_now(0);
     std::thread::sleep(SILENCE);
     assert_eq!(
         relay.connect_packets().len(),
-        2,
-        "the session dialed again after the sign-out: {:?}",
+        1,
+        "a closed session dialed again by itself: {:?}",
         relay.connect_packets()
     );
+    // A sign-out after it still has nothing to reach and nothing to break.
+    withdraw_cloud_sessions();
 }
 
 /// A sign-in after the sign-out is an ordinary new session: the withdrawal does not
@@ -293,10 +307,11 @@ fn a_session_built_after_a_sign_out_is_a_normal_session() {
     let relay = StubRelay::start();
     withdraw_cloud_sessions();
 
-    let session = open_session(&relay, "after");
+    let (rebuilds, hook) = rebuild_counter();
+    let session = open_session_with(&relay, "after", Some(hook));
     relay.wait_until_fully_up(1);
     relay.break_every_transport();
-    relay.wait_until_fully_up(2);
+    wait_for_rebuild(&rebuilds);
     drop(session);
 }
 

@@ -20,8 +20,10 @@
 //   ⑤ the response is byte-identical to today's whenever nothing was recorded —
 //      that is the whole "failure direction degrades to the status quo" argument, asserted rather than
 //      claimed in a comment.
-//   ⑥ the table is BOUNDED (cap + TTL, both directions) and its value set is
-//      CLOSED.
+//   ⑥ its value set is CLOSED.
+//   ⑦ 🔴 NR-212: the reason lives on the pc_devices row — it survives a new
+//      process over the same database, has no 24 h limit, and a replica's write
+//      reaches the writer (forwarded, ordered by `absent_reason_at`).
 //
 // *** HUMAN-AUDIT SENSITIVE (auth) — reviewable in isolation ***
 
@@ -34,12 +36,13 @@ import { PC_PRESENCE_PATH, tryHandlePresenceRoutes } from '../src/http/presence-
 import { registerPcHandlers } from '../src/socket/handlers/pc.handler';
 import { armAuthExpiry } from '../src/socket/handlers/auth-expiry';
 import {
-  PcAbsenceReasons,
-  PC_ABSENCE_MAX_ENTRIES,
-  PC_ABSENCE_TTL_MS,
   PC_ABSENT_REASONS,
-  pcAbsenceReasons,
+  absentReasonOf,
+  makeLocalPcAbsenceRecorder,
+  type PcAbsenceRecorder,
 } from '../src/room/pc-absence';
+import { makeForwardingPcAbsenceRecorder } from '../src/node/pc-absence-forward';
+import { applyForwardedWrite, parseForwardedWrite, type ForwardTargets } from '../src/node/forwarded-write';
 import { Registry } from '../src/room/registry';
 import { RoomStore } from '../src/room/store';
 import { createDbConnection } from '../src/db/connection';
@@ -135,7 +138,7 @@ class FakeSocket {
  *  captured, so nothing sleeps and the fire happens where the test says. */
 function armAndFire(socket: FakeSocket): void {
   let fire: (() => void) | null = null;
-  armAuthExpiry(socket as unknown as Socket, 0, {
+  armAuthExpiry(socket as unknown as Socket, 0, absence, {
     nowMs: () => 0,
     setTimeoutFn: ((fn: () => void) => {
       fire = fn;
@@ -156,6 +159,7 @@ function armAndFire(socket: FakeSocket): void {
 let db: Db;
 let registry: Registry;
 let store: RoomStore<Socket>;
+let absence: PcAbsenceRecorder;
 
 interface Pc {
   pcId: string;
@@ -175,8 +179,8 @@ function makePc(userId: string, name: string, instance: string): Pc {
   };
 }
 
-/** The phone's own question, asked exactly the way the router asks it — with NO
- *  absence table injected, because production has none to inject. */
+/** The phone's own question, asked exactly the way the router asks it — the
+ *  reason comes off the row, with nothing injected. */
 function askPresence(mobileToken: string): { status: number; body: Record<string, unknown> } {
   const { res, read } = response();
   tryHandlePresenceRoutes(request(PC_PRESENCE_PATH, mobileToken), res, {
@@ -189,11 +193,12 @@ function askPresence(mobileToken: string): { status: number; body: Record<string
 }
 
 function wirePc(socket: FakeSocket): FakeSocket {
-  registerPcHandlers(socket as unknown as Socket, { writerOnly: NODE_CAN_WRITE,
+  registerPcHandlers(socket as unknown as Socket, { sessions: { closeRotated: () => ({ evicted: 0, pairings: [], pcs: [] }) }, writerOnly: NODE_CAN_WRITE,
     io: {} as Server,
     registry,
     store,
     resolveActingUser: () => ({ userId: 'u1' }),
+    pcAbsence: absence,
   });
   return socket;
 }
@@ -204,10 +209,11 @@ beforeEach(() => {
   db.users.insert({ id: 'u2', display_name: 'U2', plan: 'free' });
   registry = new Registry({ pcs: db.pcs, mobiles: db.mobiles });
   store = new RoomStore<Socket>();
-  // Module singleton is shared across cases; drain so size assertions measure
-  // this case alone (production erase path remains clearFor).
-  pcAbsenceReasons.drainForTests();
+  absence = makeLocalPcAbsenceRecorder(db.pcs);
 });
+
+const rowsWithAReason = (): number =>
+  (db.raw.prepare('SELECT COUNT(*) AS n FROM pc_devices WHERE absent_reason IS NOT NULL').get() as { n: number }).n;
 afterEach(() => db.close());
 
 describe('① 🔴 the watchdog kick becomes an ANSWER the phone can read', () => {
@@ -285,15 +291,11 @@ describe('② the pc:reconnect account gate — write site ②', () => {
     expect(askPresence(pc.mobileToken).body).toEqual({ ok: true, pc_id: pc.pcId, pc_online: false });
   });
 
-  it('a dead DEVICE token cannot file a reason against a PC (IT-13: unresolved ⇒ no entry)', async () => {
+  it('a dead DEVICE token cannot file a reason against a PC (IT-13: unresolved ⇒ no write)', async () => {
     const pc = makePc('u1', 'PC-A', PC_INSTANCE);
-    const before = pcAbsenceReasons.size;
     const stranger = wirePc(new FakeSocket('s-stranger', { auth: null, accountAuthError: 'AUTH_TOKEN_EXPIRED' }));
     await stranger.invoke('pc:reconnect', { token: 'f'.repeat(64) });
-    // IT-13: the unresolved token is not stored at all (pre-IT-13 it burned a
-    // slot under an unreachable digest). Size must not move; the reader still
-    // sees bare "not here".
-    expect(pcAbsenceReasons.size).toBe(before);
+    expect(rowsWithAReason()).toBe(0);
     expect(askPresence(pc.mobileToken).body).toEqual({ ok: true, pc_id: pc.pcId, pc_online: false });
   });
 });
@@ -406,164 +408,81 @@ describe('④ a reason must never outlive the fact it describes', () => {
   });
 });
 
-describe('⑥ the table itself: closed set, bounded, and keyed per PC', () => {
-  it('the reason set is CLOSED — adding a value is a contract change (book 18 §7.3.1)', () => {
+describe('⑥ the reason set', () => {
+  it('is CLOSED — adding a value is a contract change (book 18 §7.3.1)', () => {
     expect([...PC_ABSENT_REASONS]).toEqual(['auth_expired']);
-    // No 'unknown' member on purpose: an absent field IS "unknown", and a value
-    // with no writer is the repo's #1 historical defect.
-    expect(PC_ABSENT_REASONS).not.toContain('unknown');
   });
 
-  it('both addressing forms answer, and they do NOT collide with each other', () => {
-    const t = new PcAbsenceReasons(() => 1_000);
-    t.noteByRoom('room-1', 'auth_expired');
-    expect(t.reasonFor({ room_uuid: 'room-1', device_token: 'tok-1' })).toBe('auth_expired');
-    // The room id is not readable as a token and vice versa: the two forms live
-    // in separate key namespaces, so one PC's room can never be addressed by
-    // another PC's token.
-    expect(t.reasonFor({ room_uuid: 'other', device_token: 'room-1' })).toBeNull();
-    t.noteByDeviceToken('tok-2', 'auth_expired', true);
-    expect(t.reasonFor({ room_uuid: 'other', device_token: 'tok-2' })).toBe('auth_expired');
-    expect(t.reasonFor({ room_uuid: 'tok-2', device_token: 'nope' })).toBeNull();
-  });
-
-  it('TTL: an entry stops answering, and is pruned rather than merely hidden', () => {
-    let now = 0;
-    const t = new PcAbsenceReasons(() => now, 512, 1_000);
-    t.noteByRoom('room-1', 'auth_expired');
-    now = 999;
-    expect(t.reasonFor({ room_uuid: 'room-1', device_token: 'x' })).toBe('auth_expired');
-    now = 1_000;
-    expect(t.reasonFor({ room_uuid: 'room-1', device_token: 'x' })).toBeNull();
-    expect(t.size).toBe(0);
-  });
-
-  it('TTL is per ENTRY, not per PC — a fresh token entry survives a dead room entry', () => {
-    let now = 0;
-    const t = new PcAbsenceReasons(() => now, 512, 1_000);
-    t.noteByRoom('room-1', 'auth_expired');
-    now = 900;
-    t.noteByDeviceToken('tok-1', 'auth_expired', true);
-    now = 1_500;
-    expect(t.reasonFor({ room_uuid: 'room-1', device_token: 'tok-1' })).toBe('auth_expired');
-  });
-
-  it('CAP: the map cannot grow past its bound, and the OLDEST write is what goes', () => {
-    const t = new PcAbsenceReasons(() => 1_000, 3);
-    for (let i = 0; i < 10; i++) t.noteByRoom(`room-${i}`, 'auth_expired');
-    expect(t.size).toBe(3);
-    expect(t.reasonFor({ room_uuid: 'room-0', device_token: 'x' })).toBeNull();
-    expect(t.reasonFor({ room_uuid: 'room-9', device_token: 'x' })).toBe('auth_expired');
-    // Re-stamping an existing entry keeps it young: it moves to the end of the
-    // eviction order instead of holding its original slot.
-    t.noteByRoom('room-7', 'auth_expired');
-    for (let i = 10; i < 12; i++) t.noteByRoom(`room-${i}`, 'auth_expired');
-    expect(t.reasonFor({ room_uuid: 'room-7', device_token: 'x' })).toBe('auth_expired');
-    expect(t.size).toBe(3);
-  });
-
-  it('expired entries are swept on WRITE too (a table nobody reads still cannot grow)', () => {
-    let now = 0;
-    const t = new PcAbsenceReasons(() => now, 512, 1_000);
-    for (let i = 0; i < 50; i++) t.noteByRoom(`room-${i}`, 'auth_expired');
-    expect(t.size).toBe(50);
-    now = 5_000;
-    t.noteByRoom('room-new', 'auth_expired');
-    expect(t.size).toBe(1);
-  });
-
-  it('clearFor erases BOTH forms for that PC and nothing else', () => {
-    const t = new PcAbsenceReasons(() => 1_000);
-    t.noteByRoom('room-1', 'auth_expired');
-    t.noteByDeviceToken('tok-1', 'auth_expired', true);
-    t.noteByRoom('room-2', 'auth_expired');
-    t.clearFor({ room_uuid: 'room-1', device_token: 'tok-1' });
-    expect(t.reasonFor({ room_uuid: 'room-1', device_token: 'tok-1' })).toBeNull();
-    expect(t.reasonFor({ room_uuid: 'room-2', device_token: 'x' })).toBe('auth_expired');
-    expect(t.size).toBe(1);
-  });
-
-  it('the shipped defaults are the ones the contract names', () => {
-    expect(PC_ABSENCE_MAX_ENTRIES).toBe(512);
-    expect(PC_ABSENCE_TTL_MS).toBe(24 * 60 * 60 * 1000);
-    // The ONE table the route reads and the handlers write — same object, which
-    // is the whole wiring of this card.
-    expect(pcAbsenceReasons).toBeInstanceOf(PcAbsenceReasons);
+  it('a stored value outside the set reads as no reason', () => {
+    expect(absentReasonOf({ absent_reason: 'auth_expired' })).toBe('auth_expired');
+    expect(absentReasonOf({ absent_reason: 'signed_out' })).toBeNull();
+    expect(absentReasonOf({ absent_reason: null })).toBeNull();
+    expect(absentReasonOf({})).toBeNull();
   });
 });
 
-// ── IT-13: flood cannot squeeze genuine entries ─────────────────────────────
-//
-// Pre-fix: write site ② hashed whatever token string arrived, so 512 random
-// digests could push every real entry out of the cap. Post-fix: unresolved
-// tokens never enter; a genuine resolved write still does (positive control).
-// The reverse control below is run by hand (break → red → restore → green);
-// a reverse control never observed red does not count in this repo.
-
-describe('IT-13 — unresolved flood cannot evict a genuine absence reason', () => {
-  it('flood of random tokens on AUTH_TOKEN_EXPIRED leaves a genuine entry answering', async () => {
-    const genuine = makePc('u1', 'PC-A', PC_INSTANCE);
-    // Seed the genuine reason the way write site ② does for a real desktop.
-    const seed = wirePc(new FakeSocket('s-seed', { auth: null, accountAuthError: 'AUTH_TOKEN_EXPIRED' }));
-    expect(await seed.invoke('pc:reconnect', { token: genuine.deviceToken })).toEqual({
-      error: 'AUTH_TOKEN_EXPIRED',
-    });
-    expect(askPresence(genuine.mobileToken).body.pc_absent_reason).toBe('auth_expired');
-    const sizeAfterGenuine = pcAbsenceReasons.size;
-
-    // Spray far more than the cap with tokens that resolve to nothing.
-    const flooder = wirePc(new FakeSocket('s-flood', { auth: null, accountAuthError: 'AUTH_TOKEN_EXPIRED' }));
-    for (let i = 0; i < PC_ABSENCE_MAX_ENTRIES + 64; i++) {
-      const junk = `flood-${i}-`.padEnd(64, '0');
-      await flooder.invoke('pc:reconnect', { token: junk });
-    }
-
-    // Genuine entry still answers; the flood added zero slots.
-    expect(pcAbsenceReasons.size).toBe(sizeAfterGenuine);
-    expect(askPresence(genuine.mobileToken).body).toEqual({
-      ok: true,
-      pc_id: genuine.pcId,
-      pc_online: false,
-      pc_absent_reason: 'auth_expired',
-    });
-  });
-
-  it('POSITIVE CONTROL — ordinary resolved absence recording still works', async () => {
-    // A fix that broke the whole table would look identical to a correct fix
-    // on the flood test alone (both end with 「genuine still answers」 only if
-    // the genuine write happened; this case pins that write itself).
+describe('⑦ 🔴 NR-212 — the reason lives on the row, not in this process', () => {
+  it('a NEW process over the same database still answers auth_expired', async () => {
     const pc = makePc('u1', 'PC-A', PC_INSTANCE);
-    expect(askPresence(pc.mobileToken).body).toEqual({ ok: true, pc_id: pc.pcId, pc_online: false });
-    const sock = wirePc(new FakeSocket('s-pos', { auth: null, accountAuthError: 'AUTH_TOKEN_EXPIRED' }));
-    expect(await sock.invoke('pc:reconnect', { token: pc.deviceToken })).toEqual({
-      error: 'AUTH_TOKEN_EXPIRED',
-    });
+    const zombie = wirePc(new FakeSocket('s-zombie', { auth: null, accountAuthError: 'AUTH_TOKEN_EXPIRED' }));
+    expect(await zombie.invoke('pc:reconnect', { token: pc.deviceToken })).toEqual({ error: 'AUTH_TOKEN_EXPIRED' });
+
+    // Relay restart: every in-memory structure is new; only the database stays.
+    registry = new Registry({ pcs: db.pcs, mobiles: db.mobiles });
+    store = new RoomStore<Socket>();
+    absence = makeLocalPcAbsenceRecorder(db.pcs);
     expect(askPresence(pc.mobileToken).body).toEqual({
-      ok: true,
-      pc_id: pc.pcId,
-      pc_online: false,
-      pc_absent_reason: 'auth_expired',
+      ok: true, pc_id: pc.pcId, pc_online: false, pc_absent_reason: 'auth_expired',
     });
   });
 
-  it('table-level: unresolved noteByDeviceToken is a no-op (does not claim a slot)', () => {
-    const t = new PcAbsenceReasons(() => 1_000, 3);
-    t.noteByDeviceToken('real-tok', 'auth_expired', true);
-    expect(t.size).toBe(1);
-    for (let i = 0; i < 20; i++) {
-      t.noteByDeviceToken(`junk-${i}`, 'auth_expired', false);
-    }
-    expect(t.size).toBe(1);
-    expect(t.reasonFor({ room_uuid: 'x', device_token: 'real-tok' })).toBe('auth_expired');
+  it('there is no 24 h limit: a reason written two days ago still answers', () => {
+    const pc = makePc('u1', 'PC-A', PC_INSTANCE);
+    makeLocalPcAbsenceRecorder(db.pcs, () => Date.now() - 48 * 60 * 60 * 1000).note(pc.pcId, 'auth_expired');
+    expect(askPresence(pc.mobileToken).body.pc_absent_reason).toBe('auth_expired');
   });
 
-  it('table-level: resolved writes still evict oldest among themselves at the cap', () => {
-    // Grading must not freeze the cap into 「first 512 forever」 — re-stamping
-    // and oldest-first among RESOLVED entries remain the bound.
-    const t = new PcAbsenceReasons(() => 1_000, 3);
-    for (let i = 0; i < 5; i++) t.noteByDeviceToken(`tok-${i}`, 'auth_expired', true);
-    expect(t.size).toBe(3);
-    expect(t.reasonFor({ room_uuid: 'x', device_token: 'tok-0' })).toBeNull();
-    expect(t.reasonFor({ room_uuid: 'x', device_token: 'tok-4' })).toBe('auth_expired');
+  it('a replica writes its own row AND forwards the fact; the writer applies it', () => {
+    const pc = makePc('u1', 'PC-A', PC_INSTANCE);
+    const queued: { kind: string; body: unknown }[] = [];
+    const replica = makeForwardingPcAbsenceRecorder({
+      pcs: db.pcs, outbox: { enqueue: (r) => { queued.push(r); } }, nodeId: 'srvjp',
+      log: { error: () => {} }, now: () => 2_000, newId: () => 'rec-1',
+    });
+    replica.note(pc.pcId, 'auth_expired');
+    expect(askPresence(pc.mobileToken).body.pc_absent_reason).toBe('auth_expired');
+    expect(queued).toEqual([{ id: 'rec-1', kind: 'pc_absence', node: 'srvjp',
+      body: { kind: 'pc.absence', pc_id: pc.pcId, reason: 'auth_expired', at: 2_000 } }]);
+
+    // The writer: a second database, the same row, applying the forwarded body.
+    const writer = createDbConnection({ dbPath: ':memory:', encryptionKey: deriveKey('test-secret-32-bytes-or-more-xx') });
+    try {
+      writer.users.insert({ id: 'u1', display_name: 'U1', plan: 'free' });
+      const row = db.pcs.findById(pc.pcId)!;
+      writer.pcs.upsertReplicated(row);
+      const targets = {
+        setPcAbsence: (id: string, reason: string | null, at: number) =>
+          writer.pcs.setAbsentReasonIfNewer(id, reason, new Date(at).toISOString()),
+      } as unknown as ForwardTargets;
+      applyForwardedWrite(parseForwardedWrite(queued[0]!.body), targets);
+      expect(absentReasonOf(writer.pcs.findById(pc.pcId)!)).toBe('auth_expired');
+    } finally {
+      writer.close();
+    }
+  });
+
+  it('an erase cannot be undone by an OLDER note arriving late (cross-node order)', () => {
+    const pc = makePc('u1', 'PC-A', PC_INSTANCE);
+    makeLocalPcAbsenceRecorder(db.pcs, () => 5_000).clear(pc.pcId);
+    makeLocalPcAbsenceRecorder(db.pcs, () => 4_000).note(pc.pcId, 'auth_expired');
+    expect(rowsWithAReason()).toBe(0);
+    makeLocalPcAbsenceRecorder(db.pcs, () => 6_000).note(pc.pcId, 'auth_expired');
+    expect(rowsWithAReason()).toBe(1);
+  });
+
+  it('the writer refuses a forwarded body with a reason outside the set', () => {
+    expect(() => parseForwardedWrite({ kind: 'pc.absence', pc_id: 'p', reason: 'signed_out', at: 1 })).toThrow();
+    expect(parseForwardedWrite({ kind: 'pc.absence', pc_id: 'p', reason: null, at: 1 }))
+      .toEqual({ kind: 'pc.absence', pc_id: 'p', reason: null, at: 1 });
   });
 });

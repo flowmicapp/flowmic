@@ -149,10 +149,19 @@ describe('NR-121 provider context on the real anonymous route', () => {
     });
   }
 
-  it.each(['try', 'home-try', '', undefined])('accepts the supported or legacy action %s', async (action) => {
+  it.each(['try', 'home-try'])('accepts the supported action %s', async (action) => {
     anonDeps = makeAnonDeps({ captcha: provider({ success: true, hostname: 'flowmic.app', action }) });
     expect((await mint()).status).toBe(200);
     expect(db.users.listAll()).toHaveLength(1);
+  });
+
+  // NR-121: a token rendered with no action (a card from before 0.3.102) mints nothing.
+  it.each(['', undefined])('rejects the legacy empty action %j', async (action) => {
+    anonDeps = makeAnonDeps({ captcha: provider({ success: true, hostname: 'flowmic.app', action }) });
+    const result = await mint();
+    expect(result.status).toBe(400);
+    expect(result.json.error).toBe('WEB_ROOM_TURNSTILE_FAILED');
+    expect(db.users.listAll()).toHaveLength(0);
   });
 
   it.each([

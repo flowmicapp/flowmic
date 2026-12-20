@@ -20,12 +20,20 @@
 //
 // Run: node scripts/it19-windows-signature-gate.test.mjs
 
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  AUTOLOGIN_PROBLEMS,
+  SIMPLYSIGN_AUTOLOGIN,
   WINDOWS_SIGNING,
+  appendSigningAudit,
+  describeAutologin,
+  readAutologinResult,
+  runAutologinTask,
+  signFile,
+  signingAuditEntry,
   classifySignFailure,
   classifySignature,
   isFlowMicSignTarget,
@@ -264,8 +272,10 @@ console.log('§5 signer configuration, opt-out and preflight branches');
   assertTrue(signingConfig({}).timestampUrls[0] === 'http://time.certum.pl', 'Certum\'s RFC 3161 authority is tried first');
   threw = false; try { signingConfig({ FLOWMIC_SIGN_TIMESTAMP_URLS: ' , ' }); } catch { threw = true; }
   assertTrue(threw, 'an empty timestamp list is refused — there is no sign-without-timestamp path');
+  // A certificate that is still valid against the REAL clock (preflightSigner compares notAfter with Date.now()): a literal date here would start failing the day it passes.
+  const CERT_NOT_AFTER = new Date(Date.now() + 365 * 86400000).toISOString();
   const cfg = signingConfig({});
-  const probe = (o) => ({ signtool: () => ({ path: 'st', how: 'x' }), keyHost: () => true, cert: () => ({ state: 'present', hasPrivateKey: true, notAfter: '2027-10-21T05:27:33Z' }), key: () => ({ state: 'ok', keySpec: '1', ms: 12 }), ...o });
+  const probe = (o) => ({ signtool: () => ({ path: 'st', how: 'x' }), keyHost: () => true, cert: () => ({ state: 'present', hasPrivateKey: true, notAfter: CERT_NOT_AFTER }), key: () => ({ state: 'ok', keySpec: '1', ms: 12 }), ...o });
   const pf = (o) => preflightSigner(cfg, { platform: 'win32', probe: probe(o) });
   assertTrue(pf({}).ok, 'all present ⇒ ready');
   assertTrue(pf({ signtool: () => null }).problem === 'no-signtool', 'no signtool ⇒ named');
@@ -280,7 +290,7 @@ console.log('§5 signer configuration, opt-out and preflight branches');
   // is exactly what certificateState read), and the old preflight said "signer
   // ready". Opening the key never answered within 20 s (180 s tried). The bare
   // CryptAcquireContext answered 0x80090001 after ~60 s. Both shapes must refuse.
-  const stale = { keyHost: () => true, cert: () => ({ state: 'present', hasPrivateKey: true, notAfter: '2027-10-21T05:27:33Z' }) };
+  const stale = { keyHost: () => true, cert: () => ({ state: 'present', hasPrivateKey: true, notAfter: CERT_NOT_AFTER }) };
   const timedOut = pf({ ...stale, key: () => ({ state: 'timeout', ms: 20000 }) });
   assertTrue(timedOut.ok === false && timedOut.problem === 'key-unreachable' && /log in/.test(timedOut.message) && /FLOWMIC_WINDOWS_SIGN=off/.test(timedOut.message),
     'REVERSE: cert listed with HasPrivateKey but the key does not answer ⇒ refused (key-unreachable), says log in, names the opt-out');
@@ -304,6 +314,168 @@ console.log('§5 signer configuration, opt-out and preflight branches');
     'the product exe and the MSIs are signable');
   assertTrue(!isFlowMicSignTarget('target\\release\\wix\\x64\\wix\\WixUIExtension.dll') && !isFlowMicSignTarget('wix/WixUtilExtension.dll'),
     'REVERSE: the two WiX build-tool copies Tauri hands to signCommand are declined');
+}
+
+console.log('§5b automatic SimplySign login (CERTUM-AUTOLOGIN-1): off = today, on = task then the same probe again');
+{
+  // The refusal texts exactly as preflightSigner produced them on main at
+  // c0a308d9f, before the automatic login existed (captured with the probes
+  // below, cert notAfter 2099). Without FLOWMIC_SIGN_AUTOLOGIN=1 they must not
+  // change by one byte: they are what the owner and RELEASE-IRONRULES §1-30
+  // teach people to recognise.
+  const FROZEN = {
+    "key-host-not-running": {
+      "problem": "key-host-not-running",
+      "message": "SimplySign Desktop is not running (SimplySignDesktop.exe), so the code-signing private key is unreachable.\n  Open SimplySign Desktop (C:\\Program Files\\Certum\\SimplySign Desktop), log in with the\n  owner's SimplySign account, wait until it says the card is connected, then re-run the build.\n  Building unsigned on purpose (local testing only)? set FLOWMIC_WINDOWS_SIGN=off — publish will refuse the result."
+    },
+    "cert-missing": {
+      "problem": "cert-missing",
+      "message": "the code-signing certificate F90EBF76A64D423F6CBFEC4AC020D7FC78224879 is not in CurrentUser\\My.\n  SimplySign Desktop is what registers it there; if it is logged in and this still fails, the thumbprint\n  in scripts/windows-signing.mjs (or FLOWMIC_SIGN_THUMBPRINT) is not the installed certificate. Open SimplySign Desktop (C:\\Program Files\\Certum\\SimplySign Desktop), log in with the\n  owner's SimplySign account, wait until it says the card is connected, then re-run the build.\n  Building unsigned on purpose (local testing only)? set FLOWMIC_WINDOWS_SIGN=off — publish will refuse the result."
+    },
+    "no-private-key": {
+      "problem": "no-private-key",
+      "message": "certificate F90EBF76A64D423F6CBFEC4AC020D7FC78224879 is present but has no reachable private key.\n  Open SimplySign Desktop (C:\\Program Files\\Certum\\SimplySign Desktop), log in with the\n  owner's SimplySign account, wait until it says the card is connected, then re-run the build.\n  Building unsigned on purpose (local testing only)? set FLOWMIC_WINDOWS_SIGN=off — publish will refuse the result."
+    },
+    "key-unreachable/refused": {
+      "problem": "key-unreachable",
+      "message": "the private key of certificate F90EBF76A64D423F6CBFEC4AC020D7FC78224879 refused to open (0x80090001 after 60.2 s):\n  the certificate is still listed in CurrentUser\\My, but that entry outlives the SimplySign Desktop login session,\n  and signtool would fail with \"No certificates were found that met all the given criteria\" after the compile.\n  Open SimplySign Desktop (C:\\Program Files\\Certum\\SimplySign Desktop), log in with the\n  owner's SimplySign account, wait until it says the card is connected, then re-run the build.\n  Building unsigned on purpose (local testing only)? set FLOWMIC_WINDOWS_SIGN=off — publish will refuse the result."
+    },
+    "key-unreachable/timeout": {
+      "problem": "key-unreachable",
+      "message": "the private key of certificate F90EBF76A64D423F6CBFEC4AC020D7FC78224879 did not answer within 20 s:\n  the certificate is still listed in CurrentUser\\My, but that entry outlives the SimplySign Desktop login session,\n  and signtool would fail with \"No certificates were found that met all the given criteria\" after the compile.\n  Open SimplySign Desktop (C:\\Program Files\\Certum\\SimplySign Desktop), log in with the\n  owner's SimplySign account, wait until it says the card is connected, then re-run the build.\n  Building unsigned on purpose (local testing only)? set FLOWMIC_WINDOWS_SIGN=off — publish will refuse the result.\n  (A logged-in session that is merely slow can be given longer with FLOWMIC_SIGN_KEY_PROBE_TIMEOUT_MS.)"
+    },
+    "cert-missing/absent-at-key": {
+      "problem": "cert-missing",
+      "message": "the code-signing certificate F90EBF76A64D423F6CBFEC4AC020D7FC78224879 disappeared from CurrentUser\\My while its key was being probed. Open SimplySign Desktop (C:\\Program Files\\Certum\\SimplySign Desktop), log in with the\n  owner's SimplySign account, wait until it says the card is connected, then re-run the build.\n  Building unsigned on purpose (local testing only)? set FLOWMIC_WINDOWS_SIGN=off — publish will refuse the result."
+    }
+  };
+  const cfg = signingConfig({});
+  const NA = '2099-01-01T00:00:00.000Z';
+  let autologinCalls = 0;
+  const probe = (o) => ({
+    signtool: () => ({ path: 'st', how: 'x' }), keyHost: () => true,
+    cert: () => ({ state: 'present', hasPrivateKey: true, notAfter: NA }), key: () => ({ state: 'ok', keySpec: '1', ms: 12 }),
+    autologin: () => { autologinCalls += 1; return { started: true, verdict: 'logged-in', waitedMs: 1 }; }, ...o });
+  const CASES = {
+    'key-host-not-running': { keyHost: () => false },
+    'cert-missing': { cert: () => ({ state: 'absent' }) },
+    'no-private-key': { cert: () => ({ state: 'present', hasPrivateKey: false }) },
+    'key-unreachable/refused': { key: () => ({ state: 'refused', code: '0x80090001', ms: 60189 }) },
+    'key-unreachable/timeout': { key: () => ({ state: 'timeout', ms: 20000 }) },
+    'cert-missing/absent-at-key': { key: () => ({ state: 'absent' }) },
+  };
+  for (const env of [{}, { FLOWMIC_SIGN_AUTOLOGIN: '' }, { FLOWMIC_SIGN_AUTOLOGIN: '0' }]) {
+    const label = JSON.stringify(env);
+    for (const [k, o] of Object.entries(CASES)) {
+      const r = preflightSigner(cfg, { platform: 'win32', env, probe: probe(o) });
+      assertTrue(r.ok === false && r.problem === FROZEN[k].problem && r.message === FROZEN[k].message && Object.keys(r).sort().join() === 'message,ok,problem,signtool',
+        `autologin ${label}: ${k} refusal is byte-identical to the text before the automatic login existed`);
+    }
+  }
+  assertTrue(autologinCalls === 0, 'REVERSE: with the variable unset, empty or 0, the login task is never started');
+
+  // On: a login-fixable refusal starts the task once, then the ORIGINAL probes run again.
+  let keyCalls = 0;
+  let loggedIn = false;
+  const live = probe({
+    key: () => { keyCalls += 1; return loggedIn ? { state: 'ok', keySpec: '1', ms: 30 } : { state: 'timeout', ms: 20000 }; },
+    autologin: () => { autologinCalls += 1; loggedIn = true; return { started: true, verdict: 'logged-in', attempts: 1, waitedMs: 70000 }; },
+  });
+  const on = preflightSigner(cfg, { platform: 'win32', env: { FLOWMIC_SIGN_AUTOLOGIN: '1' }, probe: live });
+  assertTrue(on.ok === true && autologinCalls === 1 && keyCalls === 2 && /private key opened/.test(on.message) && /logged SimplySign in/.test(on.message),
+    'on: key-unreachable ⇒ task started once ⇒ the same key probe runs again and its "ok" is what lets the build through');
+  autologinCalls = 0; keyCalls = 0; loggedIn = false;
+  const stillDead = preflightSigner(cfg, { platform: 'win32', env: { FLOWMIC_SIGN_AUTOLOGIN: '1' }, probe: probe({
+    key: () => { keyCalls += 1; return { state: 'timeout', ms: 20000 }; },
+    autologin: () => { autologinCalls += 1; return { started: true, verdict: 'logged-in', waitedMs: 1 }; } }) });
+  assertTrue(stillDead.ok === false && stillDead.problem === 'key-unreachable' && keyCalls === 2 && /automatic login: the login task logged SimplySign in/.test(stillDead.message),
+    'REVERSE: the task SAYS it logged in but the key still does not open ⇒ still refused (the probe decides, not the task)');
+  autologinCalls = 0;
+  const breaker = preflightSigner(cfg, { platform: 'win32', env: { FLOWMIC_SIGN_AUTOLOGIN: '1' }, probe: probe({ keyHost: () => false,
+    autologin: () => { autologinCalls += 1; return { started: true, verdict: 'breaker-open', detail: '3 failed logins today (UTC)', waitedMs: 1 }; } }) });
+  assertTrue(breaker.problem === 'key-host-not-running' && autologinCalls === 1 && /too many failed logins/.test(breaker.message) && breaker.message.startsWith(FROZEN['key-host-not-running'].message),
+    'on: a refusing task keeps the original refusal text and adds why the login did not happen');
+  for (const [problem, o] of [['no-signtool', { signtool: () => null }], ['cert-expired', { cert: () => ({ state: 'present', hasPrivateKey: true, notAfter: '2020-01-01T00:00:00Z' }) }],
+    ['key-probe-unknown', { key: () => ({ state: 'unknown', detail: 'x' }) }], ['cert-unknown', { cert: () => ({ state: 'unknown', detail: 'x' }) }]]) {
+    autologinCalls = 0;
+    const r = preflightSigner(cfg, { platform: 'win32', env: { FLOWMIC_SIGN_AUTOLOGIN: '1' }, probe: probe(o) });
+    assertTrue(r.problem === problem && autologinCalls === 0, `on: ${problem} is not something a login fixes ⇒ no task`);
+  }
+  autologinCalls = 0;
+  assertTrue(preflightSigner(cfg, { platform: 'win32', env: { FLOWMIC_SIGN_AUTOLOGIN: '1' }, probe: probe({}) }).ok && autologinCalls === 0, 'on: a ready signer never starts the task');
+  autologinCalls = 0;
+  const typo = preflightSigner(cfg, { platform: 'win32', env: { FLOWMIC_SIGN_AUTOLOGIN: 'yes' }, probe: probe({ keyHost: () => false }) });
+  assertTrue(typo.ok === false && autologinCalls === 0 && /FLOWMIC_SIGN_AUTOLOGIN=yes is not understood/.test(typo.message),
+    'a value other than 1/0/empty is refused by name, not read as either answer');
+  assertTrue([...AUTOLOGIN_PROBLEMS].sort().join() === 'cert-missing,key-host-not-running,key-unreachable,no-private-key', 'exactly the four "not logged in" problems start the task');
+
+  // runAutologinTask with injected schtasks / clock / file.
+  let t = 1_800_000_000_000;
+  const clock = () => t;
+  const sleep = (ms) => { t += ms; };
+  const stamp = (ms) => new Date(ms).toISOString();
+  let spawned = null;
+  const okSpawn = (cmd, args) => { spawned = [cmd, ...args]; return { status: 0 }; };
+  let file = null;
+  const read = () => { if (file === null) throw new Error('ENOENT'); return file; };
+  file = JSON.stringify({ verdict: 'logged-in', attempts: 1, finishedUtc: stamp(t - 5000) });
+  let fresh = null;
+  const r1 = runAutologinTask({}, { now: clock, sleep: (ms) => { sleep(ms); if (t - 1_800_000_000_000 > 9000 && !fresh) { fresh = true; file = '\uFEFF' + JSON.stringify({ verdict: 'logged-in', attempts: 1, finishedUtc: stamp(t) }); } }, spawn: okSpawn, read });
+  assertTrue(spawned.join(' ') === 'schtasks /run /tn FlowMic-SimplySign-Login', 'starts exactly: schtasks /run /tn FlowMic-SimplySign-Login');
+  assertTrue(r1.verdict === 'logged-in' && r1.waitedMs >= 9000, 'REVERSE: a result file older than the start is ignored; the fresh one (BOM tolerated) is read');
+  t = 1_800_000_000_000; file = null;
+  const r2 = runAutologinTask({}, { now: clock, sleep, spawn: okSpawn, read });
+  assertTrue(r2.verdict === 'no-result' && r2.waitedMs >= SIMPLYSIGN_AUTOLOGIN.waitMs && r2.waitedMs < SIMPLYSIGN_AUTOLOGIN.waitMs + 5000, 'no result ⇒ gives up after the bounded wait');
+  const r3 = runAutologinTask({}, { now: clock, sleep, spawn: () => ({ status: 1 }), read });
+  assertTrue(r3.started === false && r3.verdict === 'task-not-started' && /could not be started/.test(describeAutologin(r3)), 'schtasks failing (task not registered) ⇒ task-not-started, said in words');
+  assertTrue(!/today/.test(describeAutologin({ verdict: 'breaker-open' })), 'breaker-open does not claim a daily limit (the breaker never resets by itself; a latch also shows as breaker-open)');
+  assertTrue(readAutologinResult('x', () => '{"verdict":') === null && readAutologinResult('x', () => '{"x":1}') === null, 'a torn or foreign result file is not a result');
+}
+
+console.log('§5c per-file signing audit (CERTUM-AUTOLOGIN-1 A5)');
+{
+  const entry = signingAuditEntry({ utc: '2026-12-16T03:00:00.000Z', env: { SSH_CLIENT: '192.0.2.10 50122 22' }, commit: 'abc', path: 'C:\\b\\x.exe',
+    sha256Before: 'a'.repeat(64), sha256After: 'b'.repeat(64), thumbprint: WINDOWS_SIGNING.thumbprint, timestampUrl: 'http://time.certum.pl', verify: 'ok', ok: true });
+  assertTrue(Object.keys(entry).join() === 'utc,event,initiator,gitCommit,path,sha256Before,sha256After,certThumbprint,timestampUrl,verify,ok',
+    'the audit line has exactly the agreed fields, in order');
+  assertTrue(entry.initiator === 'ssh:192.0.2.10' && signingAuditEntry({ utc: 'x', env: {} }).initiator === 'local', 'initiator = SSH client address, or "local"');
+  const scratch = mkdtempSync(join(tmpdir(), 'it19-audit-'));
+  try {
+    assertTrue(appendSigningAudit(entry, { platform: 'linux', dir: scratch }) === null && readdirSync(scratch).length === 0, 'off Windows the audit is a no-op (nothing written)');
+    // N5 (CERTUM-AUTOLOGIN-2): a Windows host without the audit directory is
+    // left untouched: nothing is created and nothing is printed per file.
+    const absent = join(scratch, 'no-audit-dir');
+    const errs = [];
+    const origErr = console.error;
+    console.error = (...a) => { errs.push(a.join(' ')); };
+    let rAbsent;
+    try { rAbsent = appendSigningAudit(entry, { platform: 'win32', dir: absent }); } finally { console.error = origErr; }
+    assertTrue(rAbsent === null && !existsSync(absent) && errs.length === 0, 'on Windows without the audit directory: no-op, the directory is NOT created, no warning');
+    const f = appendSigningAudit(entry, { platform: 'win32', dir: scratch });
+    appendSigningAudit(entry, { platform: 'win32', dir: scratch });
+    const lines = readFileSync(f, 'utf8').trim().split('\n');
+    assertTrue(f.endsWith('2026-12.jsonl') && lines.length === 2 && JSON.parse(lines[0]).sha256After === 'b'.repeat(64), 'on Windows: one appended JSON line per call, in <dir>/YYYY-MM.jsonl');
+    if (process.platform !== 'win32') {
+      // Wiring: signFile itself writes the line, with real before/after hashes.
+      // A shell script stands in for signtool: `sign` appends bytes, `verify`
+      // prints the real captured OURS_TS output.
+      const target = join(scratch, 'x.exe');
+      writeFileSync(target, 'MZ-unsigned');
+      const fixture = join(scratch, 'verify.txt');
+      writeFileSync(fixture, OURS_TS);
+      const fake = join(scratch, 'signtool');
+      writeFileSync(fake, `#!/bin/sh\nif [ "$1" = sign ]; then for a; do last="$a"; done; printf SIGNED >> "$last"; exit 0; fi\ncat '${fixture}'; exit 0\n`, { mode: 0o755 });
+      const auditDir = join(scratch, 'audit');
+      mkdirSync(auditDir);
+      const r = signFile(fake, target, signingConfig({}), { audit: { platform: 'win32', env: { SSH_CLIENT: '192.0.2.10 1 22' }, dir: auditDir, commit: 'c0ffee' } });
+      const line = JSON.parse(readFileSync(join(auditDir, `${new Date().toISOString().slice(0, 7)}.jsonl`), 'utf8').trim());
+      assertTrue(r.ok && line.event === 'sign' && line.ok === true && line.verify === 'ok' && line.timestampUrl === 'http://time.certum.pl' && line.gitCommit === 'c0ffee' && line.initiator === 'ssh:192.0.2.10',
+        'signFile writes the audit line itself (verdict, timestamp URL, commit, initiator)');
+      assertTrue(line.sha256Before !== line.sha256After && /^[0-9a-f]{64}$/.test(line.sha256Before) && line.path === target, 'the line carries the file\'s hash before and after signing');
+    }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 }
 
 console.log('§6 wiring: tauri.windows.conf.json');
@@ -353,11 +525,13 @@ console.log('§7 wiring: publish.mjs (as text) and adopt-artifact.mjs');
     let refused = '';
     try {
       adoptArtifact({ sourcePath: src9, attestedSha256: hash, version: '9.9.9', outDir: join(scratch, 'out'), dryRun: true,
+        hostPlatform: 'win32',
         verifyWindowsZip: ({ fail }) => { fail('FlowMic.exe — it has no Authenticode signature'); return false; } });
     } catch (e) { refused = e.message; }
     assertTrue(/not a fully signed Windows bundle/.test(refused) && /no Authenticode signature/.test(refused), 'REVERSE: adopt refuses a Windows zip the signature gate rejects, quoting why');
     let calls = 0;
     const r = adoptArtifact({ sourcePath: src9, attestedSha256: hash, version: '9.9.9', outDir: join(scratch, 'out'), dryRun: true,
+      hostPlatform: 'win32',
       verifyWindowsZip: () => { calls += 1; return true; } });
     assertTrue(r.dryRun && calls === 1, 'adopt asks the gate exactly once and proceeds when it passes');
     const mac = join(scratch, 'FlowMic-9.9.9-portable-macos-arm64.zip');

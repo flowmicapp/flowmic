@@ -21,6 +21,10 @@ enum PolishBadge {
     if (f.polish != SttPolish.skipped) return null;
     if (f.polishReason == 'empty_output' && f.text.trim().isEmpty) return null;
     return switch (f.polishReason) {
+      // LAT-3: server judged the line clean under polish_when:'needed' and
+      // intentionally skipped the model wait; render identically to applied
+      // (no mark, no extra words, needsUserFix == false).
+      kSttPolishReasonNotNeeded => null,
       'guard_reject' || 'empty_output' => PolishBadge.notApplied,
       'timeout' => PolishBadge.timedOut,
       'llm_error' => PolishBadge.unavailable,

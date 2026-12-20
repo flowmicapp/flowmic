@@ -169,7 +169,10 @@ try {
     const gateNode = nodes.find((n) => n.name === 'GATE');
     assertTrue(gateNode.args.includes('--dist-ready'), `and the gate is invoked with --dist-ready, which is what makes that overlap safe rather than lucky (args: ${gateNode.args.join(' ')})`);
     const distNode = nodes.find((n) => n.name === 'DIST');
-    assertTrue(distNode.args.join(' ') === 'verify:protocol-dist' && distNode.heavy === false, `DIST is the protocol dist build and is not heavy (it must not take a slot from the builds beside it) — got \`${distNode.args.join(' ')}\`, heavy=${distNode.heavy}`);
+    assertTrue(distNode.args.join(' ') === 'ship:dist' && distNode.heavy === false, `DIST is the dist build and is not heavy (it must not take a slot from the builds beside it) — got \`${distNode.args.join(' ')}\`, heavy=${distNode.heavy}`);
+    const shipDist = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).scripts['ship:dist'] ?? '';
+    assertTrue(/^pnpm verify:protocol-dist && pnpm --filter @flowmic\/stt-cloud\b.* build$/.test(shipDist),
+      `ship:dist builds and stamps protocol first, then stt-cloud (NR-189: the relay deploy refuses a stale stt-cloud bundle) — got \`${shipDist}\``);
     assertTrue([...need('PUBLISH')].sort().join() === 'BUILD_APK,BUILD_DESKTOP,GATE', 'PUBLISH waits for the gate and both client builds');
     // 🔴 MANIFEST MOVED UPSTREAM OF THE RELAY DEPLOYS on 2026-09-18, and the
     // assertion it replaces read `MANIFEST needs DEPLOY_JP,DEPLOY_NY` with the

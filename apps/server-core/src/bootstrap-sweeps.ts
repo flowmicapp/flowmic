@@ -80,6 +80,7 @@ import { startServiceRefundSweeper, type ServiceSweeper } from './billing/servic
 import { PROMISED_DEADLINES } from './billing/guided-setup';
 import type { RefundOrigin, ServiceRefundOutcome } from './billing/service-refund';
 import { startGrowthReaper, type GrowthReaper } from './db/reaper';
+import type { SessionCloser } from './socket/session-close';
 import { pruneVisitorDays } from './billing/integrator-session-caps';
 import { FORWARD_LEDGER_PRUNE_INTERVAL_MS, type ForwardLedger } from './node/forward-ledger';
 import { RECOVERY_PRUNE_INTERVAL_MS } from './db/schema-recovery';
@@ -111,6 +112,11 @@ export interface SweepWiring {
    *  than like a mistake (book 13 §7 F1 ②). There is one production caller, so
    *  「required」 costs one argument and buys a compile error. */
   nodeRole: NodeRole;
+  /** NR-233 — the reaper and the anonymous cleanup delete rows live sessions may
+   *  have been admitted under; this closes those sessions afterwards. REQUIRED for
+   *  the reason `nodeRole` is: one production caller, and a forgotten wiring would
+   *  silently leave them up. */
+  sessions: Pick<SessionCloser, 'closeDead'>;
   now?: () => number;
   setIntervalFn?: (fn: () => void, ms: number) => unknown;
   clearIntervalFn?: (handle: unknown) => void;
@@ -237,6 +243,7 @@ export function startBackgroundSweeps(w: SweepWiring): BackgroundSweeps {
     billing: db.billing,
     // card EMB-15 — per-visitor daily totals leave with the day, not on the next admission.
     visitorDays: { prune: (beforeDay, dryRun) => pruneVisitorDays(db.raw, beforeDay, dryRun) },
+    afterRemoval: () => { w.sessions.closeDead('reaper'); }, // NR-233
     ...(now ? { nowMs: now } : {}),
     setIntervalFn,
     clearIntervalFn,
@@ -305,6 +312,7 @@ export function startBackgroundSweeps(w: SweepWiring): BackgroundSweeps {
     usageArchive: db.usageArchive,
     tx: db.transact,
     apply: anonCleanupApplyFromEnv(),
+    afterRemoval: () => { w.sessions.closeDead('anon_cleanup'); }, // NR-233
     ...(now ? { nowMs: now } : {}),
     setIntervalFn,
     clearIntervalFn,
@@ -339,12 +347,14 @@ export function startSweepsForBootstrap(args: {
    *  SAME `nodeRuntime.nodeConfig` the caller already reads to decide whether to
    *  build `forwardLedger`, so 「is this a writer」 has one answer in one place. */
   nodeRole: NodeRole;
+  /** NR-233 — threaded straight through to `SweepWiring.sessions`. */
+  sessions: Pick<SessionCloser, 'closeDead'>;
 }): BackgroundSweeps {
-  const { config, db, billing, overrides, forwardLedger, nodeRole } = args;
+  const { config, db, billing, overrides, forwardLedger, nodeRole, sessions } = args;
   const now = overrides.now ? { now: overrides.now } : {};
   const refund = serviceRefunder({ config, db, billing, ...now });
   return startBackgroundSweeps({
-    config, db, billing, nodeRole,
+    config, db, billing, nodeRole, sessions,
     ...(refund === undefined ? {} : { refund }),
     ...(forwardLedger ? { forwardLedger } : {}),
     ...now,

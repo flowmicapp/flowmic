@@ -288,6 +288,11 @@ Future<void> disposeRouted(ChatController c) async {
   c.session.audio.retainedAudio?.owedTailReady
       .removeListener(c._onOwedTailReady);
   c.session.engineReconnect.engineDownListenable.removeListener(c.notifyUi);
+  c.session.scope.removeListener(c.imageSend.checkActiveBatchEnvironment);
+  c.session.serverChannel.removeListener(
+    c.imageSend.checkActiveBatchEnvironment,
+  );
+  c.destination.removeListener(c.imageSend.checkActiveBatchEnvironment);
   // AUD-D F6 / P1-6 (card B2-O) — mirrors the constructor's addListener; a
   // torn-down controller must not go on writing into a field nobody reads.
   c.session.audio.retainedAudio?.store.lastNotice

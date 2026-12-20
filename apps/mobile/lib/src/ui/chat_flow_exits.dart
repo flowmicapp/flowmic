@@ -51,7 +51,7 @@ part of 'chat_flow_page.dart';
 /// see [AppStrings.sessionLostToast].
 void _maybeLeaveOnSessionLostRouted(_ChatFlowPageState s) {
   if (!s.controller.sessionLost || s._sessionLostHandled) return;
-  if (_exitWouldOrphanARecordingRouted(s)) return;
+  if (_exitMustDeferForWatchedLinkRouted(s)) return;
   // 🔴 D-1b — WHEN A PC-INITIATED RELEASE IS ALREADY LATCHED, IT OWNS THE
   // SENTENCE. Both exits are deferred while a microphone is open, so for the
   // first time they can come due on the SAME edge, and this one runs first.
@@ -61,7 +61,13 @@ void _maybeLeaveOnSessionLostRouted(_ChatFlowPageState s) {
   // Yielding cannot strand the user: the release exit is re-pulled by the same
   // capture-ended edge (`PcReleaseCooldown.repoll`), and once it has run its
   // latch is set so this one is free to proceed.
-  if (!s._pcReleasedHandled &&
+  // (2026-12-19: `ChatController.setFloatBubbleActive` can end deferral and
+  // call `notifyUi` before the queued post-frame pop runs, so yielding after
+  // either `_capsuleTakenHandled` or `_pcReleasedHandled` suppresses a spurious
+  // `sessionLostToast`; neither strands anyone because both exits always
+  // schedule `popUntil` when latching — lines 139–145 and 187–212 below.)
+  if (s._capsuleTakenHandled ||
+      s._pcReleasedHandled ||
       s.controller.session.releaseCooldown
           .isOnScreen(s.controller.session.scope.key)) {
     return;
@@ -256,6 +262,9 @@ void _maybeLeaveOnPcReleasedRouted(_ChatFlowPageState s) {
 /// is precisely the thing that stops answering this question.
 bool _exitWouldOrphanARecordingRouted(_ChatFlowPageState s) =>
     s.controller.session.continuousStillCapturing;
+
+bool _exitMustDeferForWatchedLinkRouted(_ChatFlowPageState s) =>
+    s.controller.isLinkWatched;
 
 /// Registered from `chat_flow_page.initState`; see the paragraph above.
 void _wirePcReleasedExitRouted(_ChatFlowPageState s) {

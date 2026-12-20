@@ -159,6 +159,7 @@ const spyTargets = (): { t: ForwardTargets; calls: string[] } => {
       setHomeNode: (pc, n) => { calls.push(`home:${pc}:${n}`); },
       setPresence: (pc, on) => { calls.push(`presence:${pc}:${on}`); },
       setPcIdentity: (w) => { calls.push(`identity:${w.pc_id}`); },
+      setPcAbsence: (pc, reason) => { calls.push(`absence:${pc}:${reason}`); },
     },
   };
 };
@@ -399,7 +400,7 @@ describe('a forwarded record bills in ITS OWN month, not the delivery month', ()
           recordLlmUsage: () => {},
           recordQuotaRefusal: () => {},
         },
-        setHomeNode: () => {}, setPresence: () => {}, setPcIdentity: () => {},
+        setHomeNode: () => {}, setPresence: () => {}, setPcIdentity: () => {}, setPcAbsence: () => {},
       },
     });
     recv([{ ...sttRecord('late'), at: AUG_31_2359 }], 'srvjp');
@@ -421,7 +422,7 @@ describe('a forwarded record bills in ITS OWN month, not the delivery month', ()
           recordSttUsage: () => { throw new Error('disk full'); },
           recordLlmUsage: () => {}, recordQuotaRefusal: () => {},
         },
-        setHomeNode: () => {}, setPresence: () => {}, setPcIdentity: () => {},
+        setHomeNode: () => {}, setPresence: () => {}, setPcIdentity: () => {}, setPcAbsence: () => {},
       },
     });
     recv([{ ...sttRecord('boom'), at: AUG_31_2359 }], 'srvjp');
@@ -511,7 +512,7 @@ describe('REPL-TIER 1a — presence bypasses the exactly-once ledger, monotonica
         }),
         setHomeNode: (pc, n) => db.pcs.setHomeNode(pc, n),
         setPresence: makeForwardedPresenceApplier(db.pcs),
-        setPcIdentity: () => {},
+        setPcIdentity: () => {}, setPcAbsence: () => {},
       },
     });
     const ledgerRows = (): number =>

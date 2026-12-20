@@ -69,6 +69,14 @@ class _PendingRecoveryEntryState extends State<PendingRecoveryEntry> {
   int _waiting = 0;
   int _kept = 0;
 
+  /// Card KL-4 — re-reads when a recording the list held back for a live
+  /// settle stops being held back ([PendingRecoverySource.nextListChangeAtMs]).
+  /// Before it, only a progress publish or a return from the page re-read the
+  /// list, so a press whose settle never came (process killed, or settled
+  /// unverified after the read) left this row absent or stale until something
+  /// unrelated happened.
+  Timer? _relist;
+
   @override
   void initState() {
     super.initState();
@@ -79,6 +87,7 @@ class _PendingRecoveryEntryState extends State<PendingRecoveryEntry> {
   @override
   void dispose() {
     widget.backfill?.removeListener(_onProgress);
+    _relist?.cancel();
     super.dispose();
   }
 
@@ -87,6 +96,7 @@ class _PendingRecoveryEntryState extends State<PendingRecoveryEntry> {
   Future<void> _read() async {
     final List<PendingRecoveryItem> rows = await widget.source.list();
     if (!mounted) return;
+    _armRelist(widget.source.nextListChangeAtMs);
     final int waiting = rows
         .where((PendingRecoveryItem e) => e.awaitingTranscription)
         .length;
@@ -99,12 +109,23 @@ class _PendingRecoveryEntryState extends State<PendingRecoveryEntry> {
     }
   }
 
+  void _armRelist(int? atMs) {
+    _relist?.cancel();
+    _relist = null;
+    if (atMs == null) return;
+    final int ms = atMs - DateTime.now().millisecondsSinceEpoch;
+    // A small margin past the bound, so the scan reads the stamp as expired.
+    _relist = Timer(Duration(milliseconds: (ms < 0 ? 0 : ms) + 50),
+        () => unawaited(_read()));
+  }
+
   Future<void> _open() async {
     await Navigator.of(context, rootNavigator: true).push<void>(
       MaterialPageRoute<void>(
         builder: (_) => PendingRecoveryPage(
           source: widget.source,
           strings: widget.strings,
+          backfill: widget.backfill,
         ),
       ),
     );

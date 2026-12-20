@@ -23,7 +23,7 @@
 import path from 'node:path';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { DatabaseSync } from 'node:sqlite';
+import { openServerDb } from './server-db.mjs';
 import { answeringPool, setEngineFailing, engineRequests, ANSWERED_TEXT } from './stt-answering-engine.mjs';
 import {
   startSaasServer, connect, ack, recordAll, saasJwt,
@@ -84,7 +84,7 @@ export const G35 = {
       }
       saas.child.stderr.on('data', (d) => { stderr += d; });
       const url = `http://127.0.0.1:${saas.port}`;
-      db = new DatabaseSync(dbPath);
+      db = openServerDb(dbPath);
 
       const jwt = await saasJwt(url, EMAIL);
       await verifyRegisteredEmail(url, jwt, mailDir, EMAIL);

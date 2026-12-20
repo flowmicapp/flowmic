@@ -409,6 +409,7 @@ class ReconnectCoordinator {
   void kickNow({required String reason}) {
     final SocketStatus status = transport.currentStatus;
     final bool act = _running &&
+        _shouldReconnect() &&
         status != SocketStatus.connected &&
         status != SocketStatus.connecting &&
         status != SocketStatus.reconnecting;
@@ -644,6 +645,11 @@ class ReconnectCoordinator {
     _timer = Timer(delay, () {
       _timer = null;
       if (!_running) return;
+      if (!_shouldReconnect()) {
+        _running = false;
+        reconnecting.value = false;
+        return;
+      }
       // B4-15: re-read `_url` rather than closing over it — `configure` may have
       // moved it while the backoff timer was pending.
       final String? target = _url;
@@ -707,6 +713,11 @@ class ReconnectCoordinator {
       // address we already had is exactly the pre-B4-15 behaviour.
     }
     if (!_running) return; // the resolver awaited; a stop() may have landed
+    if (!_shouldReconnect()) {
+      _running = false;
+      reconnecting.value = false;
+      return;
+    }
     _dial(dial);
   }
 

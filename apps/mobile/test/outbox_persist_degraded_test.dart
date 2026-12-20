@@ -141,6 +141,7 @@ void main() {
       blobs: InMemoryOutboxBlobStore(),
       host: host,
       retryLinkUp: () => false,
+      pcAway: (known: () => false, writeRows: (_) {}),
     );
   });
 

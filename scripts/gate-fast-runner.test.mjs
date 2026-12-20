@@ -127,6 +127,37 @@ const green = await runLanes(laneTable(GREEN), { logDir: path.join(TMP, 'logs-gr
 check(green.exitCode === 0, 'the same table with the red step made green exits 0');
 check(green.failed.length === 0, 'no lane is reported red when none is');
 
+// TL-2 item 6: a lane that never ends. Each lane carries one time limit; past
+// it the step's process tree is stopped, the lane is red and named as timed
+// out, and the other lanes are unaffected. The hung step leaves a grandchild
+// behind on purpose (a test runner's worker): it must be stopped too.
+const grandPid = path.join(TMP, 'grandchild.pid');
+const HANG = script('hang.cjs', [
+  "const { spawn } = require('node:child_process');",
+  "const g = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { stdio: 'ignore' });",
+  `require('node:fs').writeFileSync(${JSON.stringify(grandPid)}, String(g.pid));`,
+  'setTimeout(() => {}, 20000);',
+  '',
+].join('\n'));
+const hangT0 = Date.now();
+const hung = await Promise.race([
+  runLanes([{ name: 'H', limitS: 1, steps: [HANG, GREEN] }, { name: 'C', steps: [GREEN] }], { logDir: path.join(TMP, 'logs-hang') }),
+  new Promise((res) => setTimeout(() => res(null), 10_000)),
+]);
+check(hung !== null && Date.now() - hangT0 < 10_000, `a hung lane ends at its limit, not when the step does (${Date.now() - hangT0} ms)`);
+check(hung?.failed.length === 1 && hung.failed[0].lane === 'H' && hung.failed[0].timedOut === true && hung.failed[0].code !== 0,
+  'the hung lane is red, by name, marked timed out');
+check(hung?.results.find((r) => r.lane === 'C')?.code === 0, 'the other lanes are unaffected');
+check(/TIMED OUT/.test(readFileSync(path.join(TMP, 'logs-hang', 'H.log'), 'utf8') || ''), "the lane's log says it timed out");
+check(mod.redLaneName(hung?.failed[0] ?? { lane: 'H' }).includes('timed out'), 'the summary name says timed out');
+await new Promise((res) => setTimeout(res, 500));
+const gp = existsSync(grandPid) ? Number(readFileSync(grandPid, 'utf8')) : null;
+let gpAlive = false;
+if (gp) { try { process.kill(gp, 0); gpAlive = true; } catch { /* gone */ } }
+check(gp != null && !gpAlive, `the hung step's grandchild is stopped too (pid ${gp})`);
+check(LANES.every((l) => Number.isFinite(l.limitS) && l.limitS > 0 && typeof l.limitBasis === 'string'),
+  'every lane of the real table has a time limit and says what measurement it is built on');
+
 // ---------------------------------------------------------------------------
 section('2 the gate receipt is neither written nor deleted');
 
@@ -385,6 +416,14 @@ const relBefore = snapshot();
   );
   check(/NO RECEIPT WRITTEN/.test(redRun.out), '  ...and says so where the operator will read it');
 
+  // A red lane that is green when re-run alone after every lane ended is
+  // reported as such, and STILL writes no receipt (verify/rerun-alone.mjs).
+  const once = path.join(TMP, 'flaky-once');
+  const FLAKY = { ...script('flaky.mjs', `import { existsSync, writeFileSync } from 'node:fs';\nif (!existsSync(${JSON.stringify(once)})) { writeFileSync(${JSON.stringify(once)}, 'x'); process.exit(3); }\n`), rerun: { kind: 'step' } };
+  const flakyRun = await run([{ name: 'A', steps: [GREEN] }, { name: 'B', steps: [FLAKY] }]);
+  check(/red under load, green alone/.test(flakyRun.out), 'a lane red in the run and green alone is reported in its own block');
+  check(flakyRun.code !== 0 && flakyRun.receipt === null, '  ...and the RELEASE gate still fails and writes no receipt');
+
   // A STANDING RECEIPT IS INVALIDATED BY A RUN THAT THEN GOES RED. The hazard is
   // not the red run; it is the proof from ten minutes ago still sitting on disk,
   // valid by all four conditions, next to a tree somebody has just re-proved
@@ -447,6 +486,50 @@ const relBefore = snapshot();
   rmSync(sentinel, { force: true });
   const okRun = await run([{ name: 'A', steps: [TOUCH] }]);
   check(okRun.code === 0 && existsSync(sentinel), 'POSITIVE CONTROL: with clean preconditions the lane DOES run');
+
+  // NR-238: a LIVE test process of another tree is listed, not refused; the
+  // same live process working in THIS tree is refused. `sid` set and its
+  // session leader present = a live session (verify/process-table.mjs).
+  const liveTable = (cwd) => ({
+    dirty: () => [],
+    processes: () => ({
+      ok: true,
+      procs: [
+        { pid: 700, ppid: 1, sid: 700, name: 'bash', cmd: 'bash', cwd: '/', out: null },
+        { pid: 701, ppid: 700, sid: 700, name: 'node', cmd: 'node verify/run-delivery-fast.mjs', cwd, out: null },
+        { pid: 702, ppid: 701, sid: 700, name: 'flutter_tester', cmd: 'flutter_tester', cwd: `${cwd}/apps/mobile`, out: null },
+      ],
+    }),
+  });
+  rmSync(sentinel, { force: true });
+  const otherTree = await run([{ name: 'A', steps: [TOUCH] }], liveTable(`${repo}-other-slot`));
+  check(otherTree.code === 0 && existsSync(sentinel), 'a live gate in ANOTHER tree does not refuse the run (NR-238)');
+  check(/OTHER trees or projects/.test(otherTree.out) && /pid 702/.test(otherTree.out), '  ...but it is listed, by pid');
+  rmSync(sentinel, { force: true });
+  const sameTree = await run([{ name: 'A', steps: [TOUCH] }], liveTable(repo));
+  check(sameTree.code === 1 && !existsSync(sentinel), 'REVERSE CONTROL: the same live gate working in THIS tree is refused');
+  check(/works in THIS tree/.test(sameTree.out), '  ...and the refusal says why');
+
+  // TL-2 item 5: an ORPHAN of another project (its session is gone) is listed,
+  // not refused: it is not ours to stop. An orphan beside this repo (one of
+  // our slots or sibling repos) is still refused.
+  const orphanAt = (cwd) => ({
+    dirty: () => [],
+    processes: () => ({ ok: true, procs: [{ pid: 4343, ppid: 1, sid: 9999, name: 'cargo', cmd: 'cargo test', cwd, out: null }] }),
+  });
+  rmSync(sentinel, { force: true });
+  const foreignOrphan = await run([{ name: 'A', steps: [TOUCH] }], orphanAt('/var/tmp/local-build/another-project'));
+  check(foreignOrphan.code === 0 && existsSync(sentinel) && /pid 4343/.test(foreignOrphan.out),
+    `an orphan of another project is listed, not refused (exit ${foreignOrphan.code})`);
+  rmSync(sentinel, { force: true });
+  const ourOrphan = await run([{ name: 'A', steps: [TOUCH] }], orphanAt(`${repo}-worktrees/lane-x`));
+  check(ourOrphan.code === 1 && !existsSync(sentinel) && /orphan/.test(ourOrphan.out), 'REVERSE CONTROL: an orphan in one of our slots is refused');
+
+  // TL-2 item 6, through the release gate: the timed-out lane is named as such
+  // in the red summary, and no receipt is written.
+  const hungRelease = await run([{ name: 'H', limitS: 1, steps: [HANG] }, { name: 'A', steps: [GREEN] }]);
+  check(hungRelease.code === 1 && hungRelease.receipt === null && /lane\(s\) red: H \(timed out after 00:01\)/.test(hungRelease.out),
+    'the release gate names a hung lane as timed out, and writes no receipt');
 
   // -- 5.4 --dist-ready: the only stage this gate will not run ---------------
   //

@@ -5,8 +5,12 @@
 // (pairing.rs is still `*** HUMAN-AUDIT SENSITIVE (pairing/auth) ***`, and
 // this sibling inherits that scope).
 
+use std::sync::Arc;
+
+use rust_socketio::RawClient;
 use serde_json::Value;
 
+use crate::events;
 use crate::forensic;
 use crate::socket::pairing::Pairing;
 use crate::socket::reconcile::Reconciler;
@@ -76,16 +80,14 @@ pub(super) fn on_reconnect_ack(obj: &Value, p: &Pairing, rec: &Reconciler) -> Re
         rec.reset();
         return ReconnectAckVerdict::DeadToken;
     }
-    // RV-34: the reconnect leg gets the same "the server recognized me" stamp as register —
-    // which is what finally puts this leg under the pump's register watchdog.
-    p.mark_handshake_acked("pc:reconnect");
     // 0.2.66: a token reconnect mints NO code, so this is the ONLY ack a restarted
     // desktop gets — without it the PCID row would exist only for the session that
     // first registered.
     p.adopt_pcid(obj);
-    // Success: reconcile the mobile presence count (07 §6). An empty snapshot within
-    // 2 s of a fresh join is SUPPRESSED so a mobile that joined during the handshake
-    // is not zeroed.
+    // Success: reconcile the mobile presence count (07 §6) before flipping
+    // `handshake_acked` so callers waiting on `is_registered()` see the recorded
+    // roster immediately. An empty snapshot within 2 s of a fresh join is
+    // SUPPRESSED so a mobile that joined during the handshake is not zeroed.
     apply_connected_mobiles("pc:reconnect", obj, p, rec);
     let (_t, pc_id, room) = wire::parse_register_ack(obj);
     if pc_id.is_some() || room.is_some() {
@@ -99,5 +101,46 @@ pub(super) fn on_reconnect_ack(obj: &Value, p: &Pairing, rec: &Reconciler) -> Re
             let _ = c.save(&p.path);
         }
     }
+    // RV-34: the reconnect leg gets the same "the server recognized me" stamp as register —
+    // which is what finally puts this leg under the pump's register watchdog.
+    p.mark_handshake_acked("pc:reconnect");
     ReconnectAckVerdict::Accepted
+}
+
+/// v0.2.1 — re-assert THIS machine's name on the channel that just came up.
+///
+/// owner 2026-07-28 ruling: "The name on the PC side should be unique. Whether the
+/// connection is established through the local LAN or the cloud relay, it should get the same name."
+///
+/// `pc_rename` writes every channel that is RESIDENT at the moment of the rename.
+/// A channel that was down then would otherwise keep the old label forever:
+/// `pc:reconnect` carries only a token, and the server's `registerPc` re-register
+/// branch deliberately keeps the existing row (rotating the token, not the name),
+/// so neither path ever revisits it. The result is the exact split owner hit —
+/// renamed on one server, factory default on the other, and the phone shows
+/// whichever one it happened to pair through.
+///
+/// The desktop's credential file is the authority on its own name (04 §3.7: the
+/// name is the PC's to set, and the server refuses a mobile-originated write), so
+/// stating it once per connection is idempotent housekeeping, not a user action.
+/// It is fire-and-forget on purpose: this is convergence, not a command anyone is
+/// waiting on, and the next connection retries it anyway. It is still RECORDED —
+/// unattended does not mean invisible.
+pub fn reassert_pc_name(socket: &RawClient, pairing: &Arc<Pairing>) {
+    let name = {
+        let c = pairing.creds.lock().unwrap();
+        c.device_name.clone()
+    };
+    if name.trim().is_empty() {
+        return;
+    }
+    let sent = socket.emit(events::SETTINGS_UPDATE, wire::build_pc_name_update(&name));
+    forensic::record(
+        "rename",
+        &format!(
+            "re-asserted pc name on connect: {:?} ({})",
+            name,
+            if sent.is_ok() { "sent" } else { "socket refused the frame" }
+        ),
+    );
 }

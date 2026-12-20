@@ -190,6 +190,27 @@ export function isStoreMsiName(name) {
   return /_store\.msi$/i.test(String(name));
 }
 
+/** Canonical filename for a direct (non-Store) Windows MSI produced by Tauri
+ *  (`FlowMic_<version>_x64_<locale>.msi`). One spelling shared across
+ *  windows-stage.mjs, adopt-artifact.mjs, and publish-adopted-artifact-gate.mjs. */
+const DIRECT_MSI_RE = /^FlowMic_(\d+\.\d+\.\d+)_x64_([A-Za-z-]+)\.msi$/;
+
+export function directMsiName(version, lang) {
+  return `FlowMic_${version}_x64_${lang}.msi`;
+}
+
+export function parseDirectMsiName(name) {
+  if (isStoreMsiName(name)) return null;
+  const m = DIRECT_MSI_RE.exec(String(name));
+  return m ? { version: m[1], platform: 'windows-x64', locale: m[2] } : null;
+}
+
+export function isDirectMsiName(name) {
+  return parseDirectMsiName(name) !== null;
+}
+
+export const WINDOWS_ATTESTATION_SCHEMA = 'flowmic-windows-attestation/1';
+
 /** The sidecar format is a CONTRACT, not a convenience: scripts/publish.mjs
  *  `stage()` writes it and three other places parse it back with
  *  `.trim().split(/\s+/)[0]` (publish-download-center.mjs `collectArtifacts`,

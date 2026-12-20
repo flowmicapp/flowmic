@@ -30,7 +30,7 @@ import { PC_PRESENCE_PATH, tryHandlePresenceRoutes } from '../src/http/presence-
 import { MACHINE_REASSIGNED_REASON } from '../src/room/machine-reassigned';
 import { Registry } from '../src/room/registry';
 import { RoomStore } from '../src/room/store';
-import { pcAbsenceReasons } from '../src/room/pc-absence';
+import { makeLocalPcAbsenceRecorder } from '../src/room/pc-absence';
 import { createDbConnection } from '../src/db/connection';
 import { deriveKey } from '../src/auth/crypto';
 
@@ -77,7 +77,6 @@ function world() {
   db.users.insert({ id: 'u2', display_name: 'Account Two', plan: 'free' });
   const registry = new Registry({ pcs: db.pcs, mobiles: db.mobiles });
   const store = new RoomStore<{ id: string }>();
-  pcAbsenceReasons.drainForTests();
 
   /** Register ONE physical machine under `userId` and pair a phone to it.
    *
@@ -184,7 +183,7 @@ describe('a pairing whose machine now serves a different account', () => {
     const current = w.register('u2', 'inst-account-two-000');
     // Both facts are true at once, and this is the ordinary sequence: the old
     // account's sign-in lapsed, THEN the machine was signed into a new one.
-    pcAbsenceReasons.noteByRoom(abandoned.pc.room_uuid, 'auth_expired');
+    makeLocalPcAbsenceRecorder(w.db.pcs).note(abandoned.pc.id, 'auth_expired');
     w.store.joinPc(current.pc.room_uuid, { id: 'sock-desktop' });
 
     expect(askPresence(w, abandoned.token).body.pc_absent_reason).toBe(MACHINE_REASSIGNED_REASON);

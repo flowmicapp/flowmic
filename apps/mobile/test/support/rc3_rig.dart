@@ -67,6 +67,17 @@ class Rc3Relay extends FakeSocketTransport {
   /// How the relay answers each `audio:stop`. Default: nothing.
   void Function(Rc3Stop stop) onStop = (_) {};
 
+  /// KL-3 — the engine the relay names on a recovery's `audio:start`, as a
+  /// real relay does before any audio reaches it (server-core
+  /// `stt/orchestrator-core.ts` `status: 'ready'`). Null: no frame.
+  String? recoveryEngine = 'soniox';
+
+  /// PH-5 — the relay refuses a recovery's `audio:start` with this terminal
+  /// `stt:error` instead of naming an engine, as server-core does when the
+  /// session cannot be built (`stt/engine-router.ts` `SttConfigMissingError`,
+  /// thrown synchronously out of `deps.build`). Null: no refusal.
+  String? refuseRecoveryStartWith;
+
   /// Follow-up (yield) — the relay receiving a discarding `audio:stop` sent
   /// with an ack: what it had already produced for that session is pushed
   /// here, BEFORE the ack resolves (the socket is ordered).
@@ -113,6 +124,15 @@ class Rc3Relay extends FakeSocketTransport {
       starts.add(payload);
       events.add(isRecovery(payload) ? 'recovery-start' : 'live-start');
       chunks = 0;
+      final String? engine = recoveryEngine;
+      final String? refusal = refuseRecoveryStartWith;
+      if (isRecovery(payload) && refusal != null) {
+        Future<void>.microtask(() => pushIncoming(FlowMicEvents.sttError,
+            <String, Object?>{'code': refusal, 'message': 'refused', 'retryable': false}));
+      } else if (isRecovery(payload) && engine != null) {
+        Future<void>.microtask(() => pushIncoming(FlowMicEvents.sttEngineStatus,
+            <String, Object?>{'provider': engine, 'status': 'ready'}));
+      }
     }
     if (event == FlowMicEvents.audioStop && starts.isNotEmpty) {
       onStop(Rc3Stop(starts.last, chunks));
@@ -230,8 +250,10 @@ class Rc3Rig {
     relay.pushStatus(SocketStatus.connected);
   }
 
-  Future<void> feedMs(int ms) async {
-    recorder.feed(makePcm(ms * kRc3BytesPerMs));
+  /// [amplitude] — the sawtooth's peak; the default is ~-17 dBFS RMS, 20 is
+  /// ~-69 dBFS (below the relay gate's floor, KL-2).
+  Future<void> feedMs(int ms, {int amplitude = 8000}) async {
+    recorder.feed(makePcm(ms * kRc3BytesPerMs, amplitude: amplitude));
     await pumpEventQueue();
   }
 

@@ -46,6 +46,9 @@
 import { clientIpFromHandshake, type HandshakeLike } from '../http/trusted-proxy';
 import { ipBucketOf, ipPrefix } from '../billing/trial-ip-bucket';
 import { getAuth } from './wire';
+import {
+  EVENT_NAMES_KEPT, eventNameForLog, handshakeClientFacts, type ClientHandshakeLike,
+} from './handshake-client';
 import { log } from '../log';
 import type { Socket } from 'socket.io';
 
@@ -133,10 +136,18 @@ export const IP_CEILING_REFUSAL_CODE = 'REGISTER_RATE_LIMITED';
 /** The bits of a socket this guard touches. Structural so the tests drive it
  *  without a socket.io server — the same reason `HandshakeLike` is structural. */
 export interface GuardableSocket {
-  handshake?: HandshakeLike;
+  handshake?: HandshakeLike & ClientHandshakeLike;
   data?: Record<string, unknown>;
   on(event: 'disconnect', listener: () => void): unknown;
+  /** socket.io's catch-all listener; optional so a test double may omit it. */
+  onAny?(listener: (event: string, ...args: unknown[]) => void): unknown;
   disconnect(close?: boolean): unknown;
+}
+
+/** What the socket did before an `unauth_ttl` cut (NR-207). */
+interface EventsSeen {
+  count: number;
+  names: string[];
 }
 
 type Next = (err?: Error) => void;
@@ -223,7 +234,7 @@ export class SocketConnectionGuard {
     const key = ipPrefix(ip);
     const held = this.open.get(key) ?? 0;
     if (held >= this.opts.maxPerIp) {
-      this.refuse('ip_ceiling', ip, held);
+      this.refuse('ip_ceiling', ip, held, socket, null);
       next(new Error(IP_CEILING_REFUSAL_CODE));
       return;
     }
@@ -245,6 +256,14 @@ export class SocketConnectionGuard {
       if (timer !== null) clearTimeoutFn(timer);
     };
     socket.on('disconnect', release);
+    // NR-207: what an unidentified socket sent before the cut, for the log line only.
+    const seen: EventsSeen = { count: 0, names: [] };
+    socket.onAny?.((event: string) => {
+      if (getAuth(socket as unknown as Socket) !== null) return;
+      seen.count += 1;
+      const name = eventNameForLog(event);
+      if (seen.names.length < EVENT_NAMES_KEPT && !seen.names.includes(name)) seen.names.push(name);
+    });
 
     timer = setTimeoutFn(() => {
       timer = null;
@@ -256,7 +275,7 @@ export class SocketConnectionGuard {
       // that rule here would agree with the real one only until somebody edited
       // one of them.
       if (getAuth(socket as unknown as Socket) !== null) return;
-      this.refuse('unauth_ttl', ip, this.open.get(key) ?? 0);
+      this.refuse('unauth_ttl', ip, this.open.get(key) ?? 0, socket, seen);
       // Close, then release: the close is what frees the slot in the real
       // world, and `release` is idempotent, so the `disconnect` this triggers
       // costs nothing.
@@ -271,8 +290,13 @@ export class SocketConnectionGuard {
   /** One structured line per refusal — the only way anybody will ever learn
    *  that this guard fired. The IP is HASHED (`ipBucketOf`, the same digest the
    *  site-demo ledger stores) and never logged raw: the privacy policy says the
-   *  service does not keep visitor addresses, and a log line is keeping one. */
-  private refuse(reason: 'ip_ceiling' | 'unauth_ttl', ip: string, held: number): void {
+   *  service does not keep visitor addresses, and a log line is keeping one.
+   *  NR-207: the client facts are closed values (`handshake-client.ts`), never
+   *  the token, the JWT or the raw User-Agent. */
+  private refuse(
+    reason: 'ip_ceiling' | 'unauth_ttl', ip: string, held: number,
+    socket: GuardableSocket, seen: EventsSeen | null,
+  ): void {
     log.warn('socket-guard: refused a connection', {
       reason,
       ip_bucket: ipBucketOf(ip, this.opts.ipSalt),
@@ -280,6 +304,8 @@ export class SocketConnectionGuard {
       max_per_ip: this.opts.maxPerIp,
       unauth_ttl_ms: this.opts.unauthTtlMs,
       node: this.opts.nodeId ?? 'unknown',
+      ...handshakeClientFacts(socket.handshake),
+      ...(seen !== null ? { events_before_cut: seen.count, event_names: seen.names } : {}),
       ...(reason === 'ip_ceiling' ? { code: IP_CEILING_REFUSAL_CODE } : {}),
     });
   }

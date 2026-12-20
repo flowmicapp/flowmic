@@ -50,7 +50,11 @@ const SUB_ID = 'sub_e2e_live';
 const CUSTOMER = 'cust_e2e';
 /** Real dates against the real clock: the server uses `Date.now()` and the whole
  *  point of the last act is that a period end in the PAST stops granting. */
-const PERIOD_END_FUTURE = '2026-12-01T00:00:00.000Z';
+// Derived from the clock, not a literal: a hard-coded date here went stale on
+// 2026-12-01 and turned the paid period into a past one. Midnight UTC, 30 days out.
+const PERIOD_END_FUTURE = new Date(
+  Math.floor((Date.now() + 30 * 86_400_000) / 86_400_000) * 86_400_000,
+).toISOString();
 const PAST = '2026-08-04T00:00:00.000Z';
 
 let handle: BootstrapHandle;

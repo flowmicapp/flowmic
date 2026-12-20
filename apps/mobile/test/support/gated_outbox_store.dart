@@ -26,11 +26,15 @@ class GatedOutboxStore extends InMemoryOutboxStore {
 
   @override
   Future<void> upsert(OutboxItem item) async {
+    await _maybeHold(item);
+    await super.upsert(item);
+  }
+
+  Future<void> _maybeHold(OutboxItem item) async {
     final bool Function(OutboxItem)? hold = holdWhere;
     if (hold != null && hold(item) && !_gate.isCompleted) {
       if (!_held.isCompleted) _held.complete(item);
       await _gate.future;
     }
-    await super.upsert(item);
   }
 }

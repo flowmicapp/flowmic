@@ -38,6 +38,9 @@ fn is_no_space_script(c: char) -> bool {
         | 0x0E00..=0x0E7F | 0x0E80..=0x0EFF // Thai / Lao
         | 0x1780..=0x17FF | 0x19E0..=0x19FF // Khmer
         | 0x1000..=0x109F | 0xA9E0..=0xA9FF | 0xAA60..=0xAA7F // Myanmar
+        // NR-265: fullwidth digits and Latin letters live inside CJK text
+        // (「会議は３時から」), so they take no space after them either.
+        | 0xFF10..=0xFF19 | 0xFF21..=0xFF3A | 0xFF41..=0xFF5A
     )
 }
 
@@ -97,7 +100,7 @@ mod tests {
             ("\u{D7B0}", true), ("\u{FFA1}", true),
             ("你好", false), ("\u{20000}", false), ("かな", false),
             ("カナ", false), ("ｶﾅ", false), ("\u{1B001}", false),
-            ("hello！", true), ("中文。", false), ("Ａ", true),
+            ("hello！", true), ("中文。", false), ("Ａ", false), ("３", false), ("ｚ", false),
             ("hello ", false), ("hello\n", false), ("x\t", false),
             ("x\u{a0}", false), ("", false), (" \t\n", false),
             ("😀", true), ("ภาษาไทย", false), ("ไทย่", false),

@@ -163,6 +163,7 @@ class _Host implements ManualDeliveryHost, OutboxDrainHost {
     blobs: newTestOutboxBlobs(),
     host: this,
     retryLinkUp: () => false,
+    pcAway: (known: () => false, writeRows: (_) {}),
   );
 
   late final ComposeGate compose;
@@ -228,8 +229,14 @@ class _Host implements ManualDeliveryHost, OutboxDrainHost {
   FlowMode get mode => FlowMode.realtime;
   @override
   String? get pcDisplayName => 'RV-97 PC';
+  /// PH-5 — makes the picture send throw after its enqueue (the frame build
+  /// reads this), the shape of an exception nobody planned for.
+  bool targetPcIdThrows = false;
   @override
-  String? get targetPcId => 'pc-rv97';
+  String? get targetPcId {
+    if (targetPcIdThrows) throw StateError('frame build blew up');
+    return 'pc-rv97';
+  }
   @override
   void deliveryNotify() {}
   @override
@@ -434,6 +441,20 @@ void main() {
       expect(r.host.outbox.queuedEntryIds, isEmpty);
       expect(r.imageSend.failure, isNull,
           reason: '🔴 THE CARD: the picture arrived, it was injected, the UI must not still say 「图片没有发出」');
+    });
+
+    test('🔴 PH-5 — a picture send that throws after its enqueue releases its '
+        'first-frame claim: the next drain sends the picture', () async {
+      final _Rig r = _Rig(poster: _wsSchemeThrows());
+      r.host.targetPcIdThrows = true;
+      await r.imageSend.pickAndSend();
+      r.host.targetPcIdThrows = false;
+      expect(r.host.outbox.queuedEntryIds, isNotEmpty,
+          reason: 'premise: the throw came after the enqueue');
+      expect(r.transport.emittedNames, isNot(contains(FlowMicEvents.injectRequest)),
+          reason: 'premise: the send itself put no frame out');
+      final OutboxDrainReport report = await r.host.outbox.drain();
+      expect(report.sent, 1, reason: 'a claim left behind would make every drain skip it');
     });
 
     test('POSITIVE CONTROL — when there is no deliverable draft, the red banner must still be there', () async {

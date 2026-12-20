@@ -45,16 +45,16 @@
 
     #[test]
     fn http_get_against_a_dead_port_errors_not_panics() {
-        // A port that was just released: bind an ephemeral port, read it, drop the
-        // listener. A fixed port is not dead on every machine (port 1 was measured
-        // listening, owned by the IDE, on 2026-10-11), and a live port made this
-        // test fail while the code under test was fine.
-        let port = {
-            let l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
-            l.local_addr().expect("local addr").port()
-        };
+        // Hold the port with a connected client socket (not listening) so parallel
+        // tests cannot bind it before http_get connects and gets ConnectionRefused.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let addr = listener.local_addr().expect("listener local addr");
+        let client = std::net::TcpStream::connect(addr).expect("connect client");
+        let server = listener.accept().expect("accept client");
+        let port = client.local_addr().expect("client local addr").port();
         let r = http_get("127.0.0.1", port, "/api/health", Duration::from_millis(200));
         assert!(r.is_err());
+        drop((client, server, listener));
     }
 
     #[test]

@@ -554,4 +554,33 @@ describe('InjectPendingRegistry', () => {
     expect(p.answerFor('a-0')).toBeUndefined();
     expect(p.answerFor('a-299')).toBeDefined();
   });
+
+  it('forwards user_resend:true over HTTP and clears only cached refusals, never ok:true', async () => {
+    const h = harness();
+    const first = post(h.deps, { item: validItem(), request: validRequest('i1-ur') }, 'good-token');
+    await vi.waitFor(() => expect(h.pcEmits.some((e) => e.event === 'inject:request')).toBe(true));
+    h.pending.resolve({ ok: false, mode: 'cached', error: 'INJECT_TARGET_ELEVATED', request_id: 'i1-ur' });
+    expect((await first).body).toMatchObject({ ok: false, error: 'INJECT_TARGET_ELEVATED' });
+
+    // Resend carries user_resend:true -> forwarded to PC and re-tried once.
+    const resend = post(
+      h.deps,
+      { item: validItem(), request: { ...validRequest('i1-ur'), user_resend: true } },
+      'good-token',
+    );
+    await vi.waitFor(() => expect(h.pcEmits.filter((e) => e.event === 'inject:request')).toHaveLength(2));
+    const forwarded = h.pcEmits.filter((e) => e.event === 'inject:request')[1]!.payload as Record<string, unknown>;
+    expect(forwarded.user_resend).toBe(true);
+    h.pending.resolve({ ok: true, mode: 'clipboard', request_id: 'i1-ur' });
+    expect((await resend).body).toMatchObject({ ok: true, mode: 'clipboard' });
+
+    // Once pasted (ok:true), even user_resend:true replays ok:true without re-relaying.
+    const afterTyped = await post(
+      h.deps,
+      { item: validItem(), request: { ...validRequest('i1-ur'), user_resend: true } },
+      'good-token',
+    );
+    expect(afterTyped.body).toMatchObject({ ok: true, mode: 'clipboard', replayed: true });
+    expect(h.pcEmits.filter((e) => e.event === 'inject:request')).toHaveLength(2);
+  });
 });

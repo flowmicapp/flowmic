@@ -362,3 +362,29 @@ bool timelineApplyInjectResult(
   store._replace(entry, updated);
   return true;
 }
+
+extension TimelineStoreZoneMaskExtension on TimelineStore {
+  /// Registers [zoneKey] to be masked when [notifyListeners] runs so
+  /// synchronous listeners keep enclosing zone values without internal guards.
+  void addNotifyZoneMaskKey(Object zoneKey) => _notifyZoneMaskKeys.add(zoneKey);
+
+  /// Removes one registration of [zoneKey] added via [addNotifyZoneMaskKey].
+  void removeNotifyZoneMaskKey(Object zoneKey) =>
+      _notifyZoneMaskKeys.remove(zoneKey);
+
+  void _notifyListenersWithMask(void Function() notify) {
+    if (_notifyZoneMaskKeys.isEmpty) {
+      notify();
+      return;
+    }
+    final Map<Object?, Object?> masked = <Object?, Object?>{
+      for (final Object key in _notifyZoneMaskKeys)
+        if (Zone.current[key] != null) key: null,
+    };
+    if (masked.isEmpty) {
+      notify();
+      return;
+    }
+    runZoned<void>(notify, zoneValues: masked);
+  }
+}

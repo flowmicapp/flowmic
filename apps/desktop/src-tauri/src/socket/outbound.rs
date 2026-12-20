@@ -509,6 +509,14 @@ impl DesktopSocket {
     /// (routinely fixed by the generic handoff a moment later, WP-6) into a
     /// permanently-pending edit the retry queue can never clear.
     pub fn emit_settings_update(&self, key: &str, value: Value, updated_at: Option<&str>) -> bool {
+        self.outbound_handles()
+            .emit_settings_update(key, value, updated_at)
+    }
+}
+
+impl OutboundHandles {
+    /// Emit `settings:update` outside the `SocketState` lock (see [`DesktopSocket::emit_settings_update`]).
+    pub(crate) fn emit_settings_update(&self, key: &str, value: Value, updated_at: Option<&str>) -> bool {
         let pairing = self.pairing.clone();
         self.client
             .emit_with_ack(
@@ -522,9 +530,6 @@ impl DesktopSocket {
             )
             .is_ok()
     }
-}
-
-impl OutboundHandles {
     /// settings:list — pull the server-authoritative settings snapshot (WP-R3.5;
     /// 07 §8). Unlike the fire-and-forget verbs above this AWAITS the ack (like
     /// refresh_pairing_code): the ack carries `{ items: [{key,value}] }` and we

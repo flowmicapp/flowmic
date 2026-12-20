@@ -62,3 +62,13 @@ export const NEEDS_INSTALL = new Map([
 /** The only libraries the portable launcher itself may link against: it has to
  *  start on a machine that is missing everything else, or it cannot say so. */
 export const LAUNCHER_ALLOWED_NEEDED = new Set(['libc.so.6', 'ld-linux-x86-64.so.2']);
+
+/** Ubuntu 22.04 LTS (Jammy Jellyfish) ships glibc 2.35, libstdc++6 12.3.0, and
+ *  libgcc-s1 12.3.0, which is the oldest desktop Linux release FlowMic supports.
+ *  Any shipped ELF requiring a symbol version above these ceilings fails at load
+ *  time on Ubuntu 22.04 (e.g. `libc.so.6: version 'GLIBC_2.39' not found` or
+ *  `libstdc++.so.6: version 'GLIBCXX_3.4.32' not found`). */
+export const UBUNTU_2204_GLIBC_CEILING = '2.35';
+export const UBUNTU_2204_GLIBCXX_CEILING = '3.4.30';
+export const UBUNTU_2204_CXXABI_CEILING = '1.3.13';
+export const UBUNTU_2204_GCC_CEILING = '12.0.0';

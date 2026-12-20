@@ -8,7 +8,9 @@
 use serde_json::Value;
 
 use crate::forensic;
+use crate::socket::admission::RoomTrigger;
 use crate::socket::pairing::Pairing;
+use crate::socket::presence::log_room_outcome;
 use crate::socket::reconcile::{ReconcileOutcome, Reconciler};
 use crate::socket::wire;
 
@@ -52,41 +54,30 @@ pub(super) fn apply_connected_mobiles(ctx: &str, obj: &Value, p: &Pairing, rec: 
             &format!("{ctx} ack — {dropped} unusable connectedMobiles entr(y/ies) ignored"),
         );
     }
-    match rec.reconcile(&ids) {
+    let Some((outcome, applied_outcome)) = rec.record_reconcile(
+        &ids,
+        || !p.is_closing(),
+        |outcome, snap| match outcome {
+            ReconcileOutcome::Applied(_) => p.admission.as_ref().and_then(|a| {
+                a.apply_room(p.channel, Some(p.session_id()), snap, RoomTrigger::AckRoster)
+            }),
+            ReconcileOutcome::Suppressed(_) => None,
+        },
+    ) else {
+        return;
+    };
+    match outcome {
         ReconcileOutcome::Applied(n) => {
             forensic::record("reconcile", &format!("{ctx} ack — mobiles := {n} {ids:?}"));
-            // RV-新C: the roster was TRUSTED for presence, so it may also speak about
-            // which channel carries the runtime. A phone already in the room when this
-            // process started announces nothing, and this ack is the only evidence of
-            // it that will ever arrive (see Admission::observe_roster).
-            if let Some(adm) = &p.admission {
-                // B4 (iOS-2 §2-1): the SAME trusted roster also settles a third
-                // question — "is the capsule holder pinned to this channel still there". A holder this
-                // channel's own confirmed roster no longer lists is a ghost (its
-                // pc:mobile-left was lost on a socket flap, and the link watchdog
-                // cannot fire while the SOCKET is healthy over an empty room), so
-                // it is released here rather than pinning the capsule to a phone
-                // that already went home. Suppressed rosters never reach this
-                // line — see Admission::reconcile_holder for the whole argument.
-                if let Some(evicted) = adm.reconcile_holder(p.channel, &ids) {
-                    forensic::record(
-                        "admission",
-                        &format!(
-                            "capsule holder reconciled away — {} on {} is absent from its own channel's confirmed roster ({} phone(s))",
-                            evicted.mobile_id,
-                            evicted.channel.tag(),
-                            ids.len()
-                        ),
-                    );
-                }
-                let inferred = adm.observe_roster(p.channel, &ids);
+            if let Some(out) = applied_outcome {
+                log_room_outcome(p.channel, None, &out);
                 forensic::record(
                     "admission",
                     &format!(
                         "{ctx} ack roster on {} — {} phone(s) ⇒ current channel {}",
                         p.channel.tag(),
                         ids.len(),
-                        match inferred {
+                        match out.inferred {
                             Some(c) => c.tag(),
                             None => "(no single channel — the process default stands)",
                         }
@@ -100,9 +91,6 @@ pub(super) fn apply_connected_mobiles(ctx: &str, obj: &Value, p: &Pairing, rec: 
                 "reconcile",
                 &format!("empty {ctx} ack within JOINED_SUPPRESS — kept {n}"),
             );
-            // Deliberately NOT observed: this ack's empty roster was judged stale for
-            // presence, so trusting it to RETRACT the channel evidence would be the
-            // same snapshot being believed and disbelieved in the same breath.
         }
     }
 }

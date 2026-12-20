@@ -16,7 +16,7 @@ import type { EngineState, FinalResult, InterimResult, SttEngine, SttEngineConfi
 import { SttEngineError, unexpectedCloseError } from './base';
 
 const DEFAULT_MODEL = 'gpt-4o-realtime-preview-2024-10-01';
-const REALTIME_BASE_URL = 'wss://api.openai.com/v1/realtime';
+export const REALTIME_BASE_URL = 'wss://api.openai.com/v1/realtime';
 
 interface RealtimeFrame {
   type?: string;

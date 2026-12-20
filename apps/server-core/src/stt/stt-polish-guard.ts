@@ -26,21 +26,28 @@ import {
   CLOSED_CLASS_TERMS,
   WORD_BOUNDARY_TERMS,
 } from './stt-polish-guard-terms';
-import { lexicalDrift, numberDrift } from './stt-polish-guard-numbers';
-import { closedClassSurface } from './stt-polish-guard-words';
+import { lexicalDrift, numberDrift, readNumbers } from './stt-polish-guard-numbers';
+import { checkMeaningPreserved as mainMeaning } from './main-guard/stt-polish-guard';
+import { boundaryRe, closedClassMultiset } from './stt-polish-guard-closed-count';
 import { closedWordDrift, negationScopeDrift } from './stt-polish-guard-closed-words';
 import { numberSubjectSwap } from './stt-polish-guard-numctx';
 import { contentDrift, introducedTermSpans, pluralDrift } from './stt-polish-guard-content';
 import { numberWordChars, numberWordCount } from './stt-polish-guard-numwords';
-import { lemmaDrift, replacedByLemma } from './stt-polish-guard-lemmas';
+import { lemmaClasses, lemmaCount, replacedByLemma } from './stt-polish-guard-lemmas';
 import { droppedClause, negationClauseDrift, registerDrift } from './stt-polish-guard-structure';
 import { categoryDefaultTerms } from './coding-terms';
-import type { AppCategory } from '../compose/app-category';
 import { repairReadings, repairSurvives } from './stt-polish-guard-repair';
 import { baseLanguage, languageDrift } from './stt-polish-guard-lang';
 import { dictationEdits, maskCommands, type SpanHunk } from './stt-polish-guard-dictation';
 import { scriptContentDrift } from './stt-polish-guard-cjk';
 import { nameSwap } from './stt-polish-guard-names';
+import { termHoldsNumber } from './stt-polish-guard-licence';
+import {
+  blankSpans, cleanDeclaredForms, cleanDeclaredTerms, declaredTermUnits, hasIntroducedTerm, lemmaDriftOutsideUnits,
+  NO_TERM_UNITS, stripUnitTerms, TERM_UNITS_MAX_TEXT, TERM_UNITS_TOO_LONG, termMatches, termView,
+  validUnitCopies, type TermUnit,
+} from './stt-polish-guard-termunits';
+import type { GuardOpts } from './stt-polish-guard-opts';
 
 export {
   CLOSED_CLASS_ADDED,
@@ -49,55 +56,8 @@ export {
   WORD_BOUNDARY_TERMS,
   isClosedClassGuarded,
 } from './stt-polish-guard-terms';
-
-// ─── §3.2 closed-class matching (K-independent hard gate) ───────────
-//
-// Term tables live in stt-polish-guard-terms.ts (WP8 P1-2). Two strategies,
-// same as the legacy guard: substring (zh/ja/digits/`n't`) and Unicode
-// letter-boundary (en/fr/es/de/ko/ru). `\b` was ASCII-only, so it could not
-// see Cyrillic or Hangul; the lookaround is the same strategy, not a third.
-// English hits are unchanged — pinned by stt-polish-guard-langs.test.ts.
-
-function escapeRegExp(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-/** Count occurrences of every closed-class term in `text`. zh/ja terms +
- *  digits are counted as plain substrings (no word boundaries);
- *  space-separated terms use a case-insensitive Unicode letter-boundary;
- *  `n't` is a boundary-less suffix substring.
- *  QP-1: counted on [[closedClassSurface]] — lexicalized compounds (会议,
- *  觉得, 特别, 非常 …) masked and apostrophe-less negative contractions
- *  (dont, cant …) normalized — see stt-polish-guard-words.ts. */
-// ML-1: compiled once per term, not once per call (the repair readings run
-// the whole check once per reading). Same pattern, same flags.
-const BOUNDARY_RE = new Map<string, RegExp>();
-function boundaryRe(term: string): RegExp {
-  let re = BOUNDARY_RE.get(term);
-  if (re === undefined) {
-    re = new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegExp(term)}(?![\\p{L}\\p{N}_])`, 'giu');
-    BOUNDARY_RE.set(term, re);
-  }
-  return re;
-}
-
-export function closedClassMultiset(input: string): Map<string, number> {
-  const out = new Map<string, number>();
-  const text = closedClassSurface(input);
-  const lower = text.toLowerCase();
-  for (const term of CLOSED_CLASS_TERMS) {
-    let count: number;
-    if (term === "n't") {
-      count = lower.split("n't").length - 1;
-    } else if (WORD_BOUNDARY_TERMS.has(term)) {
-      count = (text.match(boundaryRe(term)) ?? []).length;
-    } else {
-      count = text.split(term).length - 1;
-    }
-    out.set(term, count);
-  }
-  return out;
-}
+export { closedClassMultiset } from './stt-polish-guard-closed-count';
+export type { GuardOpts } from './stt-polish-guard-opts';
 
 // ─── §3.1 cardinality bound (necessary, not sufficient) ──────────────
 
@@ -235,10 +195,30 @@ export function openClassLimit(bounds: GuardBounds, rawLen: number): number {
 /** Numeral characters and digits are compared as numbers by the numbers gate
  *  (stt-polish-guard-numbers.ts), not as characters (QP-1). */
 const NUMBER_TERMS: ReadonlySet<string> = new Set([...CLOSED_CLASS_CATEGORIES.numeral, ...CLOSED_CLASS_CATEGORIES.digit]);
-const PUNCT_RE = /[，。,.\s！？!?、；;：:""''「」『』()（）~～…·\-—_]/gu;
+// R1 (Solo round): curly quotes too; a model that writes “词库” for "磁库"
+// changed the quote style, not two words.
+const PUNCT_RE = /[“”‘’，。,.\s！？!?、；;：:""''「」『』()（）~～…·\-—_]/gu;
+/** R1: counted inside a declared-term unit only when they are negations or numbers. */
+const UNIT_EXEMPT: ReadonlySet<string> = new Set([...CLOSED_CLASS_CATEGORIES.quantifier, ...CLOSED_CLASS_CATEGORIES.modal]
+  .filter((t) => !(CLOSED_CLASS_CATEGORIES.negation as readonly string[]).includes(t)));
 
 interface DiffHunk { rawText: string; polText: string }
 interface DiffResult { distance: number; hunks: DiffHunk[] }
+interface DiffSpans extends DiffResult { polStarts: number[]; spans: SpanHunk[] }
+
+/** diffChars plus each hunk's offsets (UTF-16), as the checks below read them. */
+function diffSpans(a: string, b: string): DiffSpans {
+  const polStarts: number[] = [];
+  const spans: SpanHunk[] = [];
+  const r = diffChars(a, b, (h, rawStart, polStart) => {
+    polStarts.push(polStart);
+    spans.push({ rawStart, rawEnd: rawStart + h.rawText.length, polStart, polEnd: polStart + h.polText.length });
+  });
+  return { ...r, polStarts, spans };
+}
+
+/** Cells of the Levenshtein table filled so far: the cost test counts work, not time. */
+export const diffWork = { cells: 0 };
 
 /** Classic Levenshtein DP with backtrace, operating on Unicode codepoints
  *  (not UTF-16 code units) so CJK / astral characters diff correctly.
@@ -250,15 +230,34 @@ interface DiffResult { distance: number; hunks: DiffHunk[] }
 export function diffChars(a: string, b: string, onHunk?: (h: DiffHunk, rawStart: number, polStart: number) => void): DiffResult {
   const A = [...a];
   const B = [...b];
-  const n = A.length;
-  const m = B.length;
-  const dp: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0));
-  for (let i = 0; i <= n; i++) dp[i]![0] = i;
-  for (let j = 0; j <= m; j++) dp[0]![j] = j;
+  let pre = 0;
+  let preRawU16 = 0;
+  let prePolU16 = 0;
+  while (pre < A.length && pre < B.length && A[pre] === B[pre]) {
+    preRawU16 += A[pre]!.length;
+    prePolU16 += B[pre]!.length;
+    pre += 1;
+  }
+  let suf = 0;
+  while (suf < A.length - pre && suf < B.length - pre && A[A.length - 1 - suf] === B[B.length - 1 - suf]) {
+    suf += 1;
+  }
+  const n = A.length - pre - suf;
+  const m = B.length - pre - suf;
+  diffWork.cells += (n + 1) * (m + 1);
+  if (n === 0 && m === 0) return { distance: 0, hunks: [] };
+
+  const w = m + 1;
+  const dp = new Int32Array((n + 1) * w);
+  for (let i = 0; i <= n; i++) dp[i * w] = i;
+  for (let j = 0; j <= m; j++) dp[j] = j;
   for (let i = 1; i <= n; i++) {
+    const ai = A[pre + i - 1]!;
+    const row = i * w;
+    const prev = row - w;
     for (let j = 1; j <= m; j++) {
-      if (A[i - 1] === B[j - 1]) dp[i]![j] = dp[i - 1]![j - 1]!;
-      else dp[i]![j] = 1 + Math.min(dp[i - 1]![j - 1]!, dp[i - 1]![j]!, dp[i]![j - 1]!);
+      if (ai === B[pre + j - 1]) dp[row + j] = dp[prev + j - 1]!;
+      else dp[row + j] = 1 + Math.min(dp[prev + j - 1]!, dp[prev + j]!, dp[row + j - 1]!);
     }
   }
 
@@ -267,14 +266,15 @@ export function diffChars(a: string, b: string, onHunk?: (h: DiffHunk, rawStart:
   let i = n;
   let j = m;
   while (i > 0 || j > 0) {
-    if (i > 0 && j > 0 && A[i - 1] === B[j - 1] && dp[i]![j] === dp[i - 1]![j - 1]) {
-      ops.push({ op: 'eq', a: A[i - 1], b: B[j - 1] }); i -= 1; j -= 1;
-    } else if (i > 0 && j > 0 && dp[i]![j] === dp[i - 1]![j - 1]! + 1) {
-      ops.push({ op: 'sub', a: A[i - 1], b: B[j - 1] }); i -= 1; j -= 1;
-    } else if (i > 0 && dp[i]![j] === dp[i - 1]![j]! + 1) {
-      ops.push({ op: 'del', a: A[i - 1] }); i -= 1;
+    const cur = dp[i * w + j]!;
+    if (i > 0 && j > 0 && A[pre + i - 1] === B[pre + j - 1] && cur === dp[(i - 1) * w + j - 1]) {
+      ops.push({ op: 'eq', a: A[pre + i - 1], b: B[pre + j - 1] }); i -= 1; j -= 1;
+    } else if (i > 0 && j > 0 && cur === dp[(i - 1) * w + j - 1]! + 1) {
+      ops.push({ op: 'sub', a: A[pre + i - 1], b: B[pre + j - 1] }); i -= 1; j -= 1;
+    } else if (i > 0 && cur === dp[(i - 1) * w + j]! + 1) {
+      ops.push({ op: 'del', a: A[pre + i - 1] }); i -= 1;
     } else {
-      ops.push({ op: 'ins', b: B[j - 1] }); j -= 1;
+      ops.push({ op: 'ins', b: B[pre + j - 1] }); j -= 1;
     }
   }
   ops.reverse();
@@ -283,7 +283,10 @@ export function diffChars(a: string, b: string, onHunk?: (h: DiffHunk, rawStart:
   let curRaw = '';
   let curPol = '';
   let inHunk = false;
-  let rawPos = 0, polPos = 0, rawStart = 0, polStart = 0;
+  let rawPos = preRawU16;
+  let polPos = prePolU16;
+  let rawStart = 0;
+  let polStart = 0;
   for (const o of ops) {
     if (o.op === 'eq') {
       if (inHunk) { hunks.push({ rawText: curRaw, polText: curPol }); onHunk?.(hunks[hunks.length - 1]!, rawStart, polStart); curRaw = ''; curPol = ''; inHunk = false; }
@@ -299,7 +302,7 @@ export function diffChars(a: string, b: string, onHunk?: (h: DiffHunk, rawStart:
   }
   if (inHunk) { hunks.push({ rawText: curRaw, polText: curPol }); onHunk?.(hunks[hunks.length - 1]!, rawStart, polStart); }
 
-  return { distance: dp[n]![m]!, hunks };
+  return { distance: dp[n * w + m]!, hunks };
 }
 
 /**
@@ -431,65 +434,6 @@ export interface GuardResult {
   selfCorrection?: true;
 }
 
-export interface GuardOpts {
-  /** Card C8. Absent ⇒ `strict` ⇒ the verbatim legacy calibration, so every
-   *  existing caller and every ported vector is unaffected by the parameter's
-   *  existence. */
-  strength?: PolishStrength;
-  /**
-   * The terms the USER declared (scenario card + dictionary packs + personal
-   * dictionary). An edit that introduces one of these does not count against the
-   * §3.1 cardinality budget.
-   *
-   * 🔴 WHY THIS EXISTS — measured 2026-08-24 against the production DeepSeek
-   * line (report: .local/pipeline-probe/polish-context-eval.json). With the
-   * scenario block carrying the user's own term list, the model answered
-   * 「这批数据都存在洛克斯托里面」 with 「…存在Rockstore里面」 — exactly the
-   * correction the whole terminology feature exists to produce — AND THE GUARD
-   * THREW IT AWAY as `edit-distance-exceeded`. It had to: four Han characters
-   * became nine Latin ones, which IS a large character-level edit. The same run
-   * refused 「打开FlowMic…」 as `length-ratio-exceeded`.
-   *
-   * So the budget was not wrong about the DISTANCE, it was wrong about what the
-   * distance MEANT. Substituting a span with a term the user themselves typed
-   * into their settings is the intended behaviour; counting it as drift makes
-   * the guard refuse the product's differentiator, and refusing correct work is
-   * how a guard gets loosened until it never fires (this file's own history).
-   *
-   * ⚠️ DELIBERATELY NOT A WIDER BOUND. The measured calibration above does not
-   * move by a single digit — a blanket loosening would buy this case by paying
-   * for every other case too. The allowance is capped by the declared terms'
-   * OWN LENGTHS and applies only to terms present in the output and absent from
-   * the input, so a model cannot use it to smuggle content: the most it can add
-   * for free is the words the user already asked for.
-   *
-   * ⚠️ §3.2 (closed-class multiset) is NOT touched by this and must never be. A
-   * declared term cannot license a negation flip.
-   */
-  declaredTerms?: readonly string[];
-  /**
-   * NR-245: the target PC's focused-app category, snapshotted at audio:start
-   * (engine/stt-factory.ts appCategoryFor). 'coding' adds the coding default
-   * list (coding-terms.ts) to the KNOWN terms the content check and the
-   * open-class count accept as replacements. Absent ⇒ declared terms only.
-   */
-  appCategory?: AppCategory;
-  /**
-   * ML-1: the session's spoken language (PolishDeps.language). Turns on the
-   * per-language rules (stt-polish-guard-ml.ts) and the language-drift
-   * refusal (stt-polish-guard-lang.ts). Absent or unknown ⇒ both are silent
-   * and the verdict is exactly what it was without this field.
-   */
-  language?: string;
-  /**
-   * ML-2: may the output carry line breaks the input did not? `false` when the
-   * utterance is typed into a PC (delivery 'inject', PolishDeps.lineBreaks): the desktop types a line
-   * break as Enter (desktop inject/sendinput.rs NL-1), and Enter sends in a
-   * chat box. Absent ⇒ no opinion (callers with no delivery, e.g. fixtures).
-   */
-  lineBreaks?: boolean;
-}
-
 /**
  * How many characters of divergence are explained by the user's own vocabulary.
  *
@@ -499,9 +443,11 @@ export interface GuardOpts {
  * did.
  */
 export function declaredTermAllowance(raw: string, polished: string, terms: readonly string[]): number {
+  if (!Array.isArray(terms)) return 0;
   let allowance = 0;
   const seen = new Set<string>();
   for (const raw_term of terms) {
+    if (typeof raw_term !== 'string') continue;
     const term = raw_term.trim();
     if (term.length === 0 || seen.has(term)) continue;
     seen.add(term);
@@ -523,166 +469,204 @@ export const REPAIR_MAX_CHARS = 400;
  * guard — so the repair's own numbers, negations, terms and content words
  * must all survive. Strict never takes this path: it keeps both values.
  */
-export function checkMeaningPreserved(
-  rawText: string,
-  polishedText: string,
-  opts: GuardOpts = {},
-): GuardResult {
-  const verdict = checkReading(rawText, polishedText, opts);
-  if (verdict.ok || (opts.strength ?? DEFAULT_POLISH_STRENGTH) !== 'smooth') return verdict;
-  // Each reading costs one more full check (a character diff of both texts).
-  // The refine pass (stt-refine-llm.ts) runs this guard on long recordings,
-  // so the search is bounded by length rather than left to the marker count.
-  if ([...rawText].length > REPAIR_MAX_CHARS) return verdict;
-  // A dropped marker and reparandum can only cause a meaning refusal (a
-  // negation, number, closed-class or content word gone). A refusal on the
-  // §3.1 bounds is not one, and must not pay for the search.
-  if (!(verdict.reason ?? '').startsWith('closed-class-drift:')) return verdict;
-  for (const reading of repairReadings(rawText, baseLanguage(opts.language))) {
-    if (!repairSurvives(reading, polishedText)) continue;
-    // Cheap and verdict-preserving: checkReading refuses a lemma-class
-    // difference anyway (ML-1, bounds the per-reading cost).
-    if (lemmaDrift(reading.text, polishedText, baseLanguage(opts.language)) !== null) continue;
-    // The input-vs-output language check already passed (a drift refusal is
-    // not a closed-class one, so it never reaches this loop): not re-run.
-    const r = checkReading(reading.text, polishedText, opts, true);
-    if (r.ok) return { ...r, selfCorrection: true };
+interface BranchOutcome { result: GuardResult; units: TermUnit[]; view: string }
+
+const EN_NUM_PART_RE = /(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion)/iu;
+
+function safeMainMeaning(rawText: string, polishedText: string, opts: GuardOpts): GuardResult {
+  try {
+    return mainMeaning(rawText, polishedText, opts);
+  } catch {
+    return { ok: false, reason: 'guard-error' };
   }
-  return verdict;
 }
 
-/**
- * §3 meaning-preservation guard. Accepts only when BOTH the §3.1 cardinality
- * bound AND the §3.2 closed-class invariant hold; §3.2 is checked FIRST and is
- * K-independent — ANY closed-class multiset drift rejects regardless of how small
- * the edit otherwise is. Pure, deterministic, no network/clock dependency.
- *
- * Card C8 adds a STRENGTH parameter. It moves the §3.1 bounds only; §3.2 is
- * identical at every strength. See the calibration block above for which axes
- * move, which do not, and the measurement that set the numbers.
- */
+function lemmaDriftNonExempt(raw: string, pol: string, lang: string | undefined): string | null {
+  for (const cls of lemmaClasses(lang)) {
+    if (cls.cat === 'quantifier' || cls.cat === 'modal') continue;
+    if (lemmaCount(cls, raw) !== lemmaCount(cls, pol)) return cls.key;
+  }
+  return null;
+}
+
+export function checkMeaningPreserved(rawText: string, polishedText: string, opts: GuardOpts = {}): GuardResult {
+  if (rawText === polishedText) return { ok: true };
+  const safeOpts: GuardOpts = opts.declaredTerms !== undefined || opts.declaredForms !== undefined
+    ? {
+        ...opts,
+        ...(opts.declaredTerms !== undefined ? { declaredTerms: cleanDeclaredTerms(opts.declaredTerms) } : {}),
+        ...(opts.declaredForms !== undefined ? { declaredForms: cleanDeclaredForms(opts.declaredForms) } : {}),
+      }
+    : opts;
+  // Past TERM_UNITS_MAX_TEXT main's verdict stands anyway, so skip branchMeaning and its quadratic diff.
+  if (rawText.length > TERM_UNITS_MAX_TEXT || polishedText.length > TERM_UNITS_MAX_TEXT) {
+    return safeMainMeaning(rawText, polishedText, safeOpts);
+  }
+  const declared = safeOpts.declaredTerms ?? [];
+  const known = [...declared, ...categoryDefaultTerms(safeOpts.appCategory)];
+  // R6(a): with no introduced known term, no unit exists — return mainMeaning without running a second diff,
+  // checking only the branch's cheap number readers.
+  if (known.length === 0 || !hasIntroducedTerm(rawText, polishedText, known)) {
+    const m = safeMainMeaning(rawText, polishedText, safeOpts);
+    if (!m.ok) return m;
+    if (m.selfCorrection === true) {
+      const b = branchMeaning(rawText, polishedText, safeOpts);
+      return b.result.ok ? m : b.result;
+    }
+    const lang = baseLanguage(safeOpts.language);
+    const rawNum = maskCommands(rawText, lang);
+    const polNum = maskCommands(polishedText, lang);
+    if (numberDrift(rawNum, polNum, lang, [])) return { ok: false, reason: 'closed-class-drift:number' };
+    if (numberSubjectSwap(rawNum, polNum, lang)) return { ok: false, reason: 'closed-class-drift:number-subject' };
+    if (lang !== undefined && (
+      numberWordChars(rawNum, lang, false) !== numberWordChars(rawNum, lang, true)
+      || numberWordChars(polNum, lang, false) !== numberWordChars(polNum, lang, true)
+      || numberWordCount(rawNum, lang, false) !== numberWordCount(rawNum, lang, true)
+      || numberWordCount(polNum, lang, false) !== numberWordCount(polNum, lang, true)
+    )) {
+      const b = branchMeaning(rawText, polishedText, safeOpts);
+      return b.result.ok ? m : b.result;
+    }
+    return m;
+  }
+
+  // R1: new check accepts only when main accepts the output, OR there is at least one L1/L2 unit
+  // with exact copy count and main accepts the view with unit terms stripped.
+  const out = branchMeaning(rawText, polishedText, safeOpts);
+  if (!out.result.ok) return out.result;
+  if (out.units.length > 0 && validUnitCopies(rawText, polishedText, out.units)) {
+    const vm = safeMainMeaning(rawText, out.view, stripUnitTerms(safeOpts, out.units));
+    if (vm.ok) return out.result;
+    const pm = safeMainMeaning(rawText, polishedText, safeOpts);
+    return pm.ok ? out.result : vm;
+  }
+  const pm = safeMainMeaning(rawText, polishedText, safeOpts);
+  return pm.ok ? out.result : pm;
+}
+
+function branchMeaning(rawText: string, polishedText: string, opts: GuardOpts): BranchOutcome {
+  const out = checkReading(rawText, polishedText, opts);
+  if (out.result.ok || (opts.strength ?? DEFAULT_POLISH_STRENGTH) !== 'smooth') return out;
+  if ([...rawText].length > REPAIR_MAX_CHARS || [...polishedText].length > REPAIR_MAX_CHARS) return out;
+  if (!(out.result.reason ?? '').startsWith('closed-class-drift:')) return out;
+  for (const reading of repairReadings(rawText, baseLanguage(opts.language))) {
+    if (!repairSurvives(reading, polishedText)) continue;
+    if (lemmaDriftNonExempt(reading.text, polishedText, baseLanguage(opts.language)) !== null) continue;
+    const r = checkReading(reading.text, polishedText, opts, true);
+    if (r.result.ok) return { ...r, result: { ...r.result, selfCorrection: true } };
+  }
+  return out;
+}
+
 function checkReading(
   rawText: string,
   polishedText: string,
   opts: GuardOpts = {},
   languageChecked = false,
-): GuardResult {
-  if (rawText === polishedText) return { ok: true };
+): BranchOutcome {
+  const fail = (reason: string, metrics?: GuardMetrics): BranchOutcome => ({
+    result: { ok: false, reason, ...(metrics ? { metrics } : {}) }, units: [], view: polishedText,
+  });
+  if (rawText === polishedText) return { result: { ok: true }, units: [], view: polishedText };
 
   const bounds = boundsFor(opts.strength ?? DEFAULT_POLISH_STRENGTH);
-
-  // ML-1: a polish never translates, at either strength. First, so that a
-  // translated output is reported as what it is, not as whichever closed-class
-  // word happened to disappear with it.
   const into = languageChecked ? null : languageDrift(rawText, polishedText, opts.language);
-  if (into !== null) return { ok: false, reason: `language-drift:${into}` };
+  if (into !== null) return fail(`language-drift:${into}`);
 
-  // §3.2 — hard gate, K-independent, and STRENGTH-independent. A smoothing pass
-  // may delete a filler; it may not change a negation, a number, or a modal.
-  // QP-1: numbers are compared by VALUE (numberDrift), the rest word-level.
   const lang = baseLanguage(opts.language);
+  const declared = opts.declaredTerms ?? [];
+  const known = [...declared, ...categoryDefaultTerms(opts.appCategory)];
+  const declaredKeys = new Set(declared.map((t) => t.trim().toLowerCase()));
+  const codingOnly = categoryDefaultTerms(opts.appCategory).filter((t) => !declaredKeys.has(t.trim().toLowerCase()));
+
+  // R6(c): run cheap unit-invariant closed-class, word, scope, plural, and number checks BEFORE diff/sound work.
   const rawClosed = closedClassMultiset(rawText);
   const polClosed = closedClassMultiset(polishedText);
   for (const term of CLOSED_CLASS_TERMS) {
-    if (NUMBER_TERMS.has(term)) continue;
-    // ML-1: in a known fr/es/de/ru/ko session these terms are compared by
-    // lemma class just below (every inflected form, one count per class).
-    if (replacedByLemma(term, lang)) continue;
-    if ((rawClosed.get(term) ?? 0) !== (polClosed.get(term) ?? 0)) {
-      return { ok: false, reason: `closed-class-drift:${term}` };
-    }
+    if (NUMBER_TERMS.has(term) || replacedByLemma(term, lang) || UNIT_EXEMPT.has(term)) continue;
+    if ((rawClosed.get(term) ?? 0) !== (polClosed.get(term) ?? 0)) return fail(`closed-class-drift:${term}`);
   }
-  const lemma = lemmaDrift(rawText, polishedText, lang);
-  if (lemma !== null) return { ok: false, reason: `closed-class-drift:${lemma}` };
-  // The meaning-bearing 一-words (一直, 一起, 唯一, 十分 …) are not numbers,
-  // but they are closed-class words: compared by count (QP-1 review).
+  const nonExemptLemma = lemmaDriftNonExempt(rawText, polishedText, lang);
+  if (nonExemptLemma !== null) return fail(`closed-class-drift:${nonExemptLemma}`);
   const lexical = lexicalDrift(rawText, polishedText);
-  if (lexical !== null) return { ok: false, reason: `closed-class-drift:${lexical}` };
-  // ML-2: numbers (and, below, clauses) are read with dictated commands
-  // blanked: "deux points" is a colon, not the number 2.
+  if (lexical !== null) return fail(`closed-class-drift:${lexical}`);
+  const word = closedWordDrift(rawText, polishedText);
+  if (word !== null) return fail(`closed-class-drift:${word}`);
+  const scope = negationScopeDrift(rawText, polishedText);
+  if (scope !== null) return fail(`closed-class-drift:scope:${scope}`);
+  if (pluralDrift(rawText, polishedText) !== null) return fail('closed-class-drift:plural');
+
   const rawNum = maskCommands(rawText, lang);
   const polNum = maskCommands(polishedText, lang);
-  if (numberDrift(rawNum, polNum, lang)) return { ok: false, reason: 'closed-class-drift:number' };
-  // NR-245: same values in the same order, but counting each other's nouns.
-  if (numberSubjectSwap(rawNum, polNum, lang)) return { ok: false, reason: 'closed-class-drift:number-subject' };
-  // NR-245: modality / frequency / multiplier / ordinal / half / conjunct words
-  // that need a context rule (stt-polish-guard-closed-words.ts).
-  const word = closedWordDrift(rawText, polishedText);
-  if (word !== null) return { ok: false, reason: `closed-class-drift:${word}` };
-  // NR-245: 不是很好 -> 很不好 keeps every count; the negation changed scope.
-  const scope = negationScopeDrift(rawText, polishedText);
-  if (scope !== null) return { ok: false, reason: `closed-class-drift:scope:${scope}` };
-  // NR-245: files -> file. The reason names no word: reasons reach telemetry,
-  // and an open-class word is the user's content (the family stays closed_class).
-  if (pluralDrift(rawText, polishedText) !== null) return { ok: false, reason: 'closed-class-drift:plural' };
-  // NR-245: a dropped Latin content word (a whole English clause cost one
-  // open-class token). Excused when corrected in place, joined/split, or
-  // replaced by a known term: the user's declared terms plus the coding
-  // default list (card CTX-1). No word in the reason, same as above.
-  // The coding default list counts only in a code editor or terminal — the
-  // same gate as the recognizer (coding-terms.ts categoryDefaultTerms).
-  const known = [...(opts.declaredTerms ?? []), ...categoryDefaultTerms(opts.appCategory)];
-  // ML-2: a dictated command ("comma", "virgule", "줄바꿈") may become its
-  // symbol at its own place, never vanish without it; no line break may be
-  // added to a PC-bound utterance (stt-polish-guard-dictation.ts). The diff
-  // is the one §3.1 reads below. Judged here, refused at its old place below:
-  // NR-262 R1 — the content check excuses exactly the command words this
-  // found converted to their symbol at their own place, nothing else.
-  const polStarts: number[] = [];
-  const diffSpans: SpanHunk[] = [];
-  const { distance, hunks } = diffChars(rawText, polishedText, (h, rawStart, polStart) => {
-    polStarts.push(polStart);
-    diffSpans.push({ rawStart, rawEnd: rawStart + h.rawText.length, polStart, polEnd: polStart + h.polText.length });
-  });
-  const dictation = dictationEdits(rawText, polishedText, lang, diffSpans, opts.lineBreaks);
-  const excused = dictation.refused === null ? dictation.excused : dictation.commands;
-  if (contentDrift(rawText, polishedText, known, lang, excused) !== null) return { ok: false, reason: 'closed-class-drift:content' };
-  // GUARD-CJK: Han / kana / Hangul / Cyrillic content words (read with
-  // dictated commands blanked) and a name swapped for another name.
-  // The command words the content check excuses are excused here too.
-  const script = scriptContentDrift(rawNum, polNum, lang, excused);
-  if (script !== null) return { ok: false, reason: `closed-class-drift:${script}` };
-  if (nameSwap(rawText, polishedText, known, lang, excused)) return { ok: false, reason: 'closed-class-drift:name' };
-  // ML-1: per-clause structure in fr/es/de/ja/ko/ru (stt-polish-guard-structure.ts).
-  if (negationClauseDrift(rawText, polishedText, lang)) return { ok: false, reason: 'closed-class-drift:negation-clause' };
-  if (registerDrift(rawText, polishedText, lang)) return { ok: false, reason: 'closed-class-drift:register' };
-  // ML-2: a clause that was only dictated commands (はてな、改行、) is not a lost clause.
-  if (droppedClause(rawNum, polNum, lang)) return { ok: false, reason: 'closed-class-drift:clause' };
-  if (dictation.refused !== null) return { ok: false, reason: `closed-class-drift:${dictation.refused}` };
+  const tooLong = rawText.length > TERM_UNITS_MAX_TEXT || polishedText.length > TERM_UNITS_MAX_TEXT;
+  const mayAffectNumbers = known.length > 0 && declared.some((t) =>
+    termMatches(polishedText, t.trim()).length > 0 && (termHoldsNumber(t, lang) || EN_NUM_PART_RE.test(t)));
+  if (!mayAffectNumbers) {
+    if (numberDrift(rawNum, polNum, lang, declared)) return fail('closed-class-drift:number');
+    if (numberSubjectSwap(rawNum, polNum, lang)) return fail('closed-class-drift:number-subject');
+  }
 
-  // §3.1 — cardinality bound (necessary, not sufficient).
+  let diff: DiffSpans | undefined;
+  const getDiff = (): DiffSpans => (diff ??= diffSpans(rawText, polishedText));
+  const termUnits = known.length > 0 && hasIntroducedTerm(rawText, polishedText, known)
+    ? (tooLong ? TERM_UNITS_TOO_LONG : declaredTermUnits(rawText, polishedText, known, declared, opts.declaredForms, getDiff().spans, lang))
+    : NO_TERM_UNITS;
+  if (termUnits.refused) return fail('closed-class-drift:term-not-sound-alike');
+  if (termUnits.overEverydayWord === true) return fail('closed-class-drift:term-over-everyday-word');
+  const inUnits = termUnits.units.length > 0;
+  const rawOutside = inUnits ? blankSpans(rawText, termUnits.units.map((u) => u.raw)) : rawText;
+  const polOutside = inUnits ? blankSpans(polishedText, termUnits.units.map((u) => u.pol)) : polishedText;
+  const rawClosedOut = inUnits ? closedClassMultiset(rawOutside) : rawClosed;
+  const polClosedOut = inUnits ? closedClassMultiset(polOutside) : polClosed;
+  for (const term of CLOSED_CLASS_TERMS) {
+    if (NUMBER_TERMS.has(term) || replacedByLemma(term, lang) || !UNIT_EXEMPT.has(term)) continue;
+    if ((rawClosedOut.get(term) ?? 0) !== (polClosedOut.get(term) ?? 0)) return fail(`closed-class-drift:${term}`);
+  }
+  const lemma = lemmaDriftOutsideUnits(rawText, polishedText, rawOutside, polOutside, lang);
+  if (lemma !== null) return fail(`closed-class-drift:${lemma}`);
+
+  if (mayAffectNumbers) {
+    const spelledUnits = termUnits.units.filter((u) => u.spelled === true);
+    const takeOut = (t: string, at: readonly (readonly [number, number])[]): string =>
+      at.reduce((x, [a, b]) => x.slice(0, a) + '·'.repeat(b - a) + x.slice(b), t);
+    const unitRawSpans = termUnits.units.map((u) => u.raw);
+    if (numberDrift(takeOut(rawNum, spelledUnits.map((u) => u.raw)), takeOut(polNum, spelledUnits.map((u) => u.pol)), lang, tooLong ? [] : declared, unitRawSpans)) {
+      return fail('closed-class-drift:number');
+    }
+    if (numberSubjectSwap(rawNum, polNum, lang)) return fail('closed-class-drift:number-subject');
+  }
+
+  const { distance, spans: hunkSpans } = getDiff();
+  const dictation = dictationEdits(rawText, polishedText, lang, hunkSpans, opts.lineBreaks);
+  const excused = dictation.refused === null ? dictation.excused : dictation.commands;
+  const tv = termView(rawText, polishedText, termUnits, codingOnly, known, hunkSpans, diffChars);
+  const viewDiff = tv.diff ?? getDiff();
+  const viewNum = tv.view === polishedText ? polNum : tv.view === rawText ? rawNum : maskCommands(tv.view, lang);
+  if (tv.view !== rawText && contentDrift(rawText, tv.view, tv.contentTerms, lang, excused) !== null) return fail('closed-class-drift:content');
+  const script = scriptContentDrift(rawNum, polNum, lang, excused)
+    ?? (viewNum === polNum || viewNum === rawNum ? null : scriptContentDrift(rawNum, viewNum, lang, excused));
+  if (script !== null) return fail(`closed-class-drift:${script}`);
+  if (nameSwap(rawText, polishedText, tv.nameTerms, lang, excused)) return fail('closed-class-drift:name');
+  if (negationClauseDrift(rawText, polishedText, lang)) return fail('closed-class-drift:negation-clause');
+  if (registerDrift(rawText, polishedText, lang)) return fail('closed-class-drift:register');
+  if (droppedClause(rawNum, polNum, lang) || (viewNum !== polNum && viewNum !== rawNum && droppedClause(rawNum, viewNum, lang))) {
+    return fail('closed-class-drift:clause');
+  }
+  if (dictation.refused !== null) return fail(`closed-class-drift:${dictation.refused}`);
+
   const rawLen = [...rawText].length;
   const polLen = [...polishedText].length;
-  // The user's own vocabulary, discounted from the budget rather than added to
-  // the bound — see GuardOpts.declaredTerms. `allowance` is 0 for every caller
-  // that passes no terms, so the legacy calibration is bit-for-bit unchanged
-  // wherever this feature is not in play.
-  const allowance = opts.declaredTerms && opts.declaredTerms.length > 0
-    ? declaredTermAllowance(rawText, polishedText, opts.declaredTerms)
-    : 0;
-  // ML-1: number words rewritten as digits (quinientos -> 500, vingt-cinq ->
-  // 25) are a large character edit whose VALUES the numbers gate has already
-  // compared, in order, above. Discounted like the declared terms: by the
-  // spelled length the output dropped, never by a wider bound. 0 without a
-  // language, so en/zh are unchanged.
-  const numberAllowance = lang === undefined ? 0 : Math.max(0, numberWordChars(rawNum, lang) - numberWordChars(polNum, lang));
-  // ML-2: command words turned into their symbols, discounted the same way.
+  const legacyAllowance = tv.legacy ? declaredTermAllowance(rawText, polishedText, declared) : 0;
+  const allowance = legacyAllowance + Math.max(0, distance - viewDiff.distance);
+  const spelled = (m: boolean): number => Math.max(0, numberWordChars(rawNum, lang, m) - numberWordChars(viewNum, lang, m));
+  const numberAllowance = lang === undefined ? 0 : Math.min(spelled(false), spelled(true));
   const editBound = Math.max(bounds.editFloor, bounds.editRatio * rawLen) + allowance + numberAllowance + dictation.chars;
 
-  // Computed BEFORE the first early return so that every verdict carries the
-  // full picture. A rejection that only reports the axis it tripped on cannot
-  // answer "was it close on the others too", which is the question calibration
-  // actually needs.
-  // NR-245: a known term the output introduced counts as ONE open-class token
-  // however many character hunks its spelling produced ("cube control" ->
-  // kubectl is three hunks). This is what GuardOpts.declaredTerms always said
-  // ("does not count against the §3.1 cardinality budget"); the distance and
-  // length bounds already honoured it, the open-class count did not.
-  const spans = introducedTermSpans(rawText, polishedText, known);
+  const spans = introducedTermSpans(rawText, tv.view, tv.tokenTerms);
   const termsUsed = new Set<number>();
-  let openClassDelta = 0;
-  hunks.forEach((h, k) => {
-    const start = polStarts[k] ?? -1;
+  let openClassDelta = termUnits.units.length;
+  viewDiff.hunks.forEach((h, k) => {
+    const start = viewDiff.polStarts[k] ?? -1;
     const span = spans.findIndex(([s, e]) => start >= s && start + h.polText.length <= e);
     if (span >= 0) { termsUsed.add(span); return; }
     openClassDelta += openClassTokenDelta(
@@ -691,9 +675,8 @@ function checkReading(
     );
   });
   openClassDelta += termsUsed.size;
-  // ML-1 review F4: the same discount on the open-class count — number words
-  // rewritten as digits, whose values were compared above, are not new words.
-  if (numberAllowance > 0) openClassDelta = Math.max(0, openClassDelta - Math.max(0, numberWordCount(rawNum, lang) - numberWordCount(polNum, lang)));
+  const words = (m: boolean): number => Math.max(0, numberWordCount(rawNum, lang, m) - numberWordCount(viewNum, lang, m));
+  if (numberAllowance > 0) openClassDelta = Math.max(0, openClassDelta - Math.min(words(false), words(true)));
   if (dictation.words > 0) openClassDelta = Math.max(0, openClassDelta - dictation.words);
   const metrics: GuardMetrics = {
     distance,
@@ -703,29 +686,23 @@ function checkReading(
     openClassK: openClassLimit(bounds, rawLen),
   };
 
-  if (distance > editBound) return { ok: false, reason: 'edit-distance-exceeded', metrics };
+  if (distance > editBound) return fail('edit-distance-exceeded', metrics);
 
   if (rawLen >= RATIO_MIN_LEN) {
-    // The same allowance applies here, and for the same reason: 「打开飞麦克…」
-    // -> 「打开FlowMic…」 grows the string because the declared term is longer
-    // than what was misheard. Measured on the production line 2026-08-24 — that
-    // exact pair was refused as `length-ratio-exceeded` while being correct.
-    // The ratio is judged against a length that already accounts for the term
-    // the user asked for; `lengthRatio` in `metrics` stays the RAW measurement,
-    // because a metric that quietly reports an adjusted number would make every
-    // future calibration read from a value that is not the thing it names.
-    const adjustedPolLen = Math.max(1, polLen - allowance + numberAllowance + dictation.chars);
-    const adjustedRatio = adjustedPolLen / Math.max(1, rawLen);
-    if (adjustedRatio > bounds.lengthRatioMax || adjustedRatio < bounds.lengthRatioMin) {
-      return { ok: false, reason: 'length-ratio-exceeded', metrics };
+    const ratio = (cut: number): number => Math.max(1, polLen - cut + numberAllowance + dictation.chars) / Math.max(1, rawLen);
+    const out = (r: number): boolean => r > bounds.lengthRatioMax || r < bounds.lengthRatioMin;
+    const mainCut = !inUnits && !tv.legacy && declared.length > 0 && (readNumbers(rawNum, lang).nonArabic.length === 0 || readNumbers(rawNum, lang, true).nonArabic.length === 0)
+      ? declaredTermAllowance(rawText, polishedText, declared) : 0;
+    if (out(ratio(tv.legacy ? legacyAllowance : polLen - [...tv.view].length)) || (mainCut > 0 && ratio(mainCut) < bounds.lengthRatioMin)) {
+      return fail('length-ratio-exceeded', metrics);
     }
   }
 
   const hanRaw = countHan(rawText);
-  const hanPol = countHan(polishedText);
-  if (Math.abs(hanRaw - hanPol) > editBound) return { ok: false, reason: 'han-count-exceeded', metrics };
+  const hanPol = countHan(tv.view);
+  if (Math.abs(hanRaw - hanPol) > editBound) return fail('han-count-exceeded', metrics);
 
-  if (openClassDelta > metrics.openClassK) return { ok: false, reason: 'open-class-delta-exceeded', metrics };
+  if (openClassDelta > metrics.openClassK) return fail('open-class-delta-exceeded', metrics);
 
-  return { ok: true, metrics };
+  return { result: { ok: true, metrics }, units: termUnits.units, view: tv.view };
 }

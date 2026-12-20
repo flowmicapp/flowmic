@@ -96,9 +96,12 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { availableParallelism, cpus } from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { LANES, ROOT, STAGE0, mmss, planCommands, runLanes, tailOf } from './run-delivery-fast.mjs';
+import { LANES, ROOT, STAGE0, mmss, planCommands, redLaneName, runLanes, spawnStep, tailOf } from './run-delivery-fast.mjs';
+import { formatRerunReport, rerunRedsAlone } from './rerun-alone.mjs';
+import { classify, listProcesses, treesBeside } from './process-table.mjs';
+import { relockUnderSharedCtl } from './fullgate-lock.mjs';
 import { STAMP_PATH, checkStamp } from '../scripts/protocol-dist-stamp.mjs';
 import {
   ACCEPTED_GATE_NAMES,
@@ -151,9 +154,15 @@ export const TIMINGS_PATH = path.join(LOG_DIR, 'last-run.json');
  *  normally has 60+ of them (measured 2026-09-17: 84 node processes, none of
  *  them a test).
  *
- *  Not scoped to THIS checkout on purpose: a sibling worktree's `flutter test`
- *  is the known cross-talk hazard (CLAUDE.md 「并行 flutter 测试互踩」), so
- *  "it belongs to another tree" is a reason to refuse, not a reason to allow. */
+ *  What a match leads to is decided by `classify` (verify/process-table.mjs,
+ *  NR-238): REFUSED when it is a true orphan (its parent is gone and it is not
+ *  under a live session), when it works in THIS tree, or when its tree cannot
+ *  be read. A live process of another worktree or project is LISTED, not
+ *  refused, and so is an orphan of another project (TL-2: not ours to stop;
+ *  `ours` = treesBeside(root)). Until 2026-12-16 every match refused, which was right on one
+ *  machine with one session and made the gate unusable on the shared VM (27
+ *  live matches from five lanes, none an orphan). Cross-talk between full
+ *  gates is now prevented by the heavy-run lock (verify/fullgate-lock.mjs). */
 export const ORPHAN_RULES = [
   {
     id: 'flutter_tester',
@@ -190,51 +199,9 @@ export const ORPHAN_RULES = [
   },
 ];
 
-/** Read the process table. Returns `{ ok, procs, reason }` — never throws, and
- *  never reports an empty list as success when the read itself failed. */
-export function listProcesses() {
-  if (process.platform === 'win32') {
-    const r = spawnSync(
-      'powershell',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress -Depth 2',
-      ],
-      { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }
-    );
-    if (r.error || r.status !== 0) {
-      return { ok: false, procs: [], reason: `powershell could not list processes (${r.error?.message ?? `exit ${r.status}`})` };
-    }
-    let raw;
-    try {
-      raw = JSON.parse(r.stdout);
-    } catch (e) {
-      return { ok: false, procs: [], reason: `the process list did not parse as JSON (${e.message})` };
-    }
-    const rows = Array.isArray(raw) ? raw : [raw];
-    return {
-      ok: true,
-      procs: rows.map((p) => ({
-        pid: Number(p.ProcessId),
-        ppid: Number(p.ParentProcessId),
-        name: String(p.Name ?? ''),
-        cmd: String(p.CommandLine ?? ''),
-      })),
-    };
-  }
-  const r = spawnSync('ps', ['-eo', 'pid=,ppid=,comm=,args='], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-  if (r.error || r.status !== 0) {
-    return { ok: false, procs: [], reason: `ps could not list processes (${r.error?.message ?? `exit ${r.status}`})` };
-  }
-  const procs = [];
-  for (const line of r.stdout.split('\n')) {
-    const m = /^\s*(\d+)\s+(\d+)\s+(\S+)\s*(.*)$/.exec(line);
-    if (m) procs.push({ pid: Number(m[1]), ppid: Number(m[2]), name: m[3], cmd: m[4] });
-  }
-  return { ok: true, procs };
-}
+/** Read the process table: verify/process-table.mjs (shared with ship's
+ *  preflight). Re-exported under the old name for existing importers. */
+export { listProcesses };
 
 /** Our own process and everything that spawned it (pnpm, the shell, the editor).
  *  Without this the runner refuses ITSELF: its own command line matches the
@@ -298,14 +265,35 @@ export function invocationPids(procs, { pid = process.pid, anchorPid = null, anc
   return out;
 }
 
-export function orphanFindings(procs, { selfPids = new Set() } = {}) {
+const matchesRule = (p) => p != null && ORPHAN_RULES.some((r) => r.match(p));
+
+/** Every process matching ORPHAN_RULES outside this invocation, each with the
+ *  `classify` verdict: `refuse` true for orphans, this tree and unknown trees;
+ *  false for live processes of other trees (listed only). */
+export function orphanFindings(procs, { selfPids = new Set(), root = ROOT, platform = process.platform } = {}) {
+  const byPid = new Map(procs.map((p) => [p.pid, p]));
   const out = [];
   for (const p of procs) {
     if (selfPids.has(p.pid)) continue;
     const rule = ORPHAN_RULES.find((r) => r.match(p));
-    if (rule) out.push({ pid: p.pid, name: p.name, rule: rule.id, why: rule.why, cmd: p.cmd });
+    if (!rule) continue;
+    const c = classify(p, procs, { root, platform, byPid, isGateProc: matchesRule, ours: treesBeside(root) });
+    out.push({ pid: p.pid, name: p.name, rule: rule.id, why: rule.why, cmd: p.cmd, cwd: p.cwd ?? null, ...c });
   }
   return out;
+}
+
+const REASON = {
+  orphan: 'orphan: its parent is gone and no live session holds it',
+  this: 'works in THIS tree',
+  unknown: 'its tree cannot be read, so it may be this one',
+};
+const reasonOf = (o) => (o.orphan ? REASON.orphan : REASON[o.tree] ?? REASON.unknown);
+
+/** The live processes of other trees: printed, never refused. */
+export function listedOthers(orphans) {
+  return orphans.filter((o) => o.refuse === false)
+    .map((o) => `      pid ${o.pid}  ${o.name}  [${o.rule}]  in ${o.cwd ?? '(cwd unknown)'}${o.orphan ? '  (an orphan of another project: not ours to stop)' : ''}`);
 }
 
 /**
@@ -335,10 +323,13 @@ export function precheckRefusals({ dirty = [], orphans = [], processProbe = { ok
         + '    different answers, and a release gate may not treat the second as the first.'
     );
   }
-  if (orphans.length > 0) {
-    const lines = orphans.map((o) => `      pid ${o.pid}  ${o.name}  [${o.rule}] — ${o.why}`);
+  // A finding without a `refuse` verdict (hand-built fixtures, older callers)
+  // refuses: the narrowing has to be computed, never assumed.
+  const refusing = orphans.filter((o) => o.refuse !== false);
+  if (refusing.length > 0) {
+    const lines = refusing.map((o) => `      pid ${o.pid}  ${o.name}  [${o.rule}] — ${o.why}${o.refuse ? ` (${reasonOf(o)}; in ${o.cwd ?? 'cwd unknown'})` : ''}`);
     refusals.push(
-      `${orphans.length} leftover test process(es) are running:\n${lines.join('\n')}\n`
+      `${refusing.length} leftover test process(es) are running:\n${lines.join('\n')}\n`
         + '    Six lanes already share this machine. A red lane produced next to these is a\n'
         + '    question about the machine, not about the product — and it costs minutes to ask.\n'
         + '    Stop them (or wait for them), then re-run.'
@@ -405,6 +396,7 @@ export async function runRelease({
   write = (s) => process.stdout.write(s),
   distReady = false,
   checkDist = checkStamp,
+  runStep = spawnStep,
 } = {}) {
   write(
     '\n'
@@ -421,8 +413,13 @@ export async function runRelease({
   const orphans = probeResult.ok
     ? orphanFindings(probeResult.procs, {
       selfPids: invocationPids(probeResult.procs, { anchorPid: process.env.FLOWMIC_SHIP_RUN_PID }),
+      root,
     })
     : [];
+  const others = listedOthers(orphans);
+  if (others.length > 0) {
+    write(`  ${others.length} test process(es) of OTHER trees or projects are running (listed, not refused):\n${others.join('\n')}\n\n`);
+  }
   const dirty = probe.dirty(root);
   const distStamp = distReady ? checkDist(root) : null;
   const refusals = precheckRefusals({ dirty, orphans, processProbe: probeResult, distStamp });
@@ -431,7 +428,7 @@ export async function runRelease({
     for (const r of refusals) write(`  - ${r}\n\n`);
     return 1;
   }
-  write(`  preconditions: clean tree, no leftover test processes (${probeResult.procs.length} processes scanned)\n\n`);
+  write(`  preconditions: clean tree, no orphan or same-tree test processes (${probeResult.procs.length} processes scanned)\n\n`);
 
   // -- open the proof --------------------------------------------------------
   // `begin()` fingerprints the tree ABOUT TO BE TESTED and unlinks any standing
@@ -477,7 +474,7 @@ export async function runRelease({
       totalMs: finishedAt - t0,
       stage0: s0.results.map((r) => ({ name: r.lane, ms: r.ms, code: r.code })),
       distReady: distStamp?.ok ? { skipped: 'protocol-dist', proof: distStamp.reason } : null,
-      lanes: laneResults.map((r) => ({ lane: r.lane, ms: r.ms, code: r.code, ran: r.ran, failedStep: r.failedStep })),
+      lanes: laneResults.map((r) => ({ lane: r.lane, ms: r.ms, code: r.code, ran: r.ran, failedStep: r.failedStep, timedOut: r.timedOut === true })),
       machine: {
         platform: process.platform,
         cores: (typeof availableParallelism === 'function' ? availableParallelism() : cpus().length) || 0,
@@ -505,6 +502,7 @@ export async function runRelease({
     onDone: (r) =>
       write(
         `  ${r.code === 0 ? 'ok  ' : 'FAIL'} ${r.lane.padEnd(8)} ${mmss(r.ms)}  exit ${r.code}`
+          + `${r.timedOut ? `  TIMED OUT (limit ${mmss(r.limitMs)})` : ''}`
           + `${r.failedStep ? `  <- \`${r.failedStep}\`` : ''}\n`
       ),
   });
@@ -522,9 +520,13 @@ export async function runRelease({
     // FAIL CLOSED, and in both directions: no receipt is written, AND the
     // pending marker is dropped so nothing can close this run later.
     abandon({ dir: receiptDir });
+    // Re-run each red file alone for the diagnosis; in THIS gate the verdict
+    // stays a failure either way (a receipt needs every lane green in the run).
+    const rerun = await rerunRedsAlone({ failed, lanes, runStep, logDir });
+    write(formatRerunReport(rerun, { rel: (p) => path.relative(root, p) }));
     const t = finish(1, results, `${failed.length} lane(s) red`);
     write(
-      `\nx ${failed.length}/${lanes.length} lane(s) red: ${failed.map((r) => r.lane).join(', ')} — NO RECEIPT WRITTEN.\n`
+      `\nx ${failed.length}/${lanes.length} lane(s) red: ${failed.map(redLaneName).join(', ')} — NO RECEIPT WRITTEN.\n`
         + `   total wall: ${mmss(t.totalMs)}   timings: ${path.relative(root, timingsPath)}\n`
         + '   A red lane is not yet a verdict about the product: six lanes share one machine\n'
         + '   and two of them contain assertions that race a wall clock. Re-run the lane by\n'
@@ -593,20 +595,26 @@ export async function main(argv = process.argv.slice(2)) {
     const probeResult = listProcesses();
     const orphans = probeResult.ok
       ? orphanFindings(probeResult.procs, {
-      selfPids: invocationPids(probeResult.procs, { anchorPid: process.env.FLOWMIC_SHIP_RUN_PID }),
-    })
+        selfPids: invocationPids(probeResult.procs, { anchorPid: process.env.FLOWMIC_SHIP_RUN_PID }),
+      })
       : [];
+    const others = listedOthers(orphans);
+    if (others.length > 0) {
+      process.stdout.write(`\n${others.length} test process(es) of OTHER trees or projects (listed, not refused):\n${others.join('\n')}\n`);
+    }
     const refusals = precheckRefusals({
       dirty: dirtyPaths(ROOT), orphans, processProbe: probeResult, distStamp: distReady ? checkStamp(ROOT) : null,
     });
     process.stdout.write(
       refusals.length === 0
-        ? '\npreconditions: OK (clean tree, no leftover test processes)\n'
+        ? '\npreconditions: OK (clean tree, no orphan or same-tree test processes)\n'
         : `\npreconditions would REFUSE this run:\n${refusals.map((r) => `  - ${r}\n`).join('\n')}`
     );
     process.stdout.write('\n(dry run - nothing was executed, no receipt touched)\n');
     return 0;
   }
+  const locked = await relockUnderSharedCtl({ script: fileURLToPath(import.meta.url), argv });
+  if (locked !== null) return locked;
   return runRelease({ distReady });
 }
 

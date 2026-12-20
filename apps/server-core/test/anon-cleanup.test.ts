@@ -99,6 +99,20 @@ describe('a dry run', () => {
   });
 });
 
+describe('NR-233 — live sessions of the deleted identities', () => {
+  it('an armed run that deleted something asks for a close; a dry run and an empty run do not', () => {
+    let asked = 0;
+    const afterRemoval = (): void => { asked += 1; };
+    runAnonCleanup({ trials: rows, users, trialArchive, usageArchive, tx, apply: true, afterRemoval }, NOW);
+    expect(asked).toBe(0);
+    demo(ANON_ROW_RETENTION_MS + HOUR);
+    runAnonCleanup({ trials: rows, users, trialArchive, usageArchive, tx, apply: false, afterRemoval }, NOW);
+    expect(asked).toBe(0);
+    expect(runAnonCleanup({ trials: rows, users, trialArchive, usageArchive, tx, apply: true, afterRemoval }, NOW).deleted).toBe(1);
+    expect(asked).toBe(1);
+  });
+});
+
 describe('an armed run', () => {
   it('🔴 deletes ONLY the expired anonymous rows', () => {
     const expired = demo(ANON_ROW_RETENTION_MS + HOUR);

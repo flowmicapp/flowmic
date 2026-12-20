@@ -59,6 +59,8 @@ use crate::socket::wire;
 
 pub type SharedCreds = Arc<Mutex<Credentials>>;
 
+static NEXT_SESSION_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 // `ShortCodeState` / `SharedCode` moved VERBATIM to `socket::short_code` at this
 // file's 800-line cap (2026-09-02). Re-exported here (unlike `RefusalAuthority`'s
 // move, which had one path with no external callers to preserve) because
@@ -103,6 +105,7 @@ pub struct Pairing {
     /// byte-for-byte as before: no roster ever reaches a latch that does not exist.
     /// (`pub(super)` for `roster_apply.rs`, same note as [`Self::channel`].)
     pub(super) admission: Option<Arc<Admission>>,
+    session_id: u64,
     /// RV-34 — "did the server recognize me on **this** connection". See [`Pairing::handshake_acked`];
     /// private so the only ways to move it are the two verbs below, which are the
     /// only two events that can legitimately answer that question.
@@ -111,11 +114,15 @@ pub struct Pairing {
     /// See [`Pairing::begin_closing`] for what it is defending against and why the
     /// flag has to live on the auth surface rather than on the socket handle.
     closing: AtomicBool,
+    /// DN-3 — true once a `session_stop` handler ended this session's polling thread.
+    polling_ended: AtomicBool,
+    auth_refused: AtomicBool,
     /// W8-2 — the shared per-channel construction counter and THIS session's
     /// number in it (0 until [`Pairing::mark_constructed`]). Together they answer
     /// the one question the closing latch could not: "has anyone taken over for me".
     generations: Arc<SessionGenerations>,
     generation: AtomicU64,
+    withdrawn_at_build: u64,
     /// W8-2 — when [`Pairing::begin_closing`] first ran, so a close that never
     /// completed can be recognised as STALE from a live handler.
     closing_since: Mutex<Option<Instant>>,
@@ -150,10 +157,14 @@ impl Pairing {
             auth_failure,
             channel,
             admission,
+            session_id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed),
             // A fresh session has NOT been confirmed by anyone yet — not even when a
             // token was just loaded off disk. That is the whole point (RV-34).
             handshake_acked: AtomicBool::new(false),
             closing: AtomicBool::new(false),
+            polling_ended: AtomicBool::new(false),
+            auth_refused: AtomicBool::new(false),
+            withdrawn_at_build: generations.withdrawn_gen(channel),
             generations,
             generation: AtomicU64::new(0),
             closing_since: Mutex::new(None),
@@ -230,11 +241,39 @@ impl Pairing {
                 "session CLOSING — pc:register / pc:reconnect are suppressed from here on (F-3 Fix#1)",
             );
         }
+        self.mark_unusable_in_admission();
     }
 
     /// Whether [`begin_closing`](Self::begin_closing) has been called.
     pub(super) fn is_closing(&self) -> bool {
         self.closing.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn mark_unusable_in_admission(&self) {
+        if let Some(ref adm) = self.admission {
+            adm.mark_session_ended(self.channel, self.session_id);
+        }
+    }
+
+    pub(super) fn mark_polling_ended(&self) {
+        self.polling_ended.store(true, Ordering::SeqCst);
+        self.mark_unusable_in_admission();
+    }
+
+    pub(crate) fn session_id(&self) -> u64 {
+        self.session_id
+    }
+
+    pub(super) fn is_polling_ended(&self) -> bool {
+        self.polling_ended.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn is_auth_refused(&self) -> bool {
+        self.auth_refused.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn is_withdrawn(&self) -> bool {
+        self.generations.withdrawn_gen(self.channel) > self.withdrawn_at_build
     }
 
     /// D-MKT-21 — closing, and never going to speak again. Read fresh on every
@@ -454,6 +493,10 @@ impl Pairing {
     fn report(&self, ctx: &str, code: &str, authority: RefusalAuthority) {
         eprintln!("[flowmic] {ctx} REFUSED: {code}");
         forensic::record("socket", &format!("{ctx} refused: {code} (authority={authority:?})"));
+        if self.auth_failure.is_some() && authority == RefusalAuthority::IdentityHandshake {
+            self.auth_refused.store(true, Ordering::SeqCst);
+            self.mark_unusable_in_admission();
+        }
         if let Some(hook) = &self.auth_failure {
             hook(code, authority);
         }
@@ -522,11 +565,12 @@ pub(super) fn on_register_ack(obj: &Value, p: &Pairing, rec: &Reconciler) -> Reg
     }
     eprintln!("[flowmic] pc:register ack — token acquired");
     forensic::record("socket", "pc:register ack — token acquired");
+    // RV-08: record the ack's roster before flipping `handshake_acked`, so any
+    // reader observing `is_registered() == true` sees the initial roster too.
+    apply_connected_mobiles("pc:register", obj, p, rec);
     // RV-34: THIS is the moment the server admitted us on this connection — the
     // token now on disk is evidence of that moment, not of the current one.
     p.mark_handshake_acked("pc:register");
-    // RV-08: the register leg seeds the roster too (see apply_connected_mobiles).
-    apply_connected_mobiles("pc:register", obj, p, rec);
     RegisterAckVerdict::Accepted
 }
 
@@ -535,7 +579,7 @@ pub(super) fn on_register_ack(obj: &Value, p: &Pairing, rec: &Reconciler) -> Reg
 // `refusal.rs` / `roster_apply.rs` above). Re-exported here so every existing
 // call site (this file's `emit_reconnect`, `pairing_tests.rs`'s `use
 // super::*`) is untouched.
-pub(super) use crate::socket::reconnect_ack::{on_reconnect_ack, ReconnectAckVerdict};
+pub(super) use crate::socket::reconnect_ack::{on_reconnect_ack, reassert_pc_name, ReconnectAckVerdict};
 
 /// How long the register ack is waited for before rust_socketio drops the
 /// callback. Named because RV-26's watchdog has to stay OUTSIDE it: a re-emit
@@ -648,44 +692,6 @@ pub fn emit_register<E: AckEmitter + ?Sized>(
         // difference between "it went out but nobody answered" and "it never went out at all".
         forensic::record("socket", "pc:register was NOT sent (transport refused the frame)");
     }
-}
-
-/// v0.2.1 — re-assert THIS machine's name on the channel that just came up.
-///
-/// owner 2026-07-28 ruling: "The name on the PC side should be unique. Whether the
-/// connection is established through the local LAN or the cloud relay, it should get the same name."
-///
-/// `pc_rename` writes every channel that is RESIDENT at the moment of the rename.
-/// A channel that was down then would otherwise keep the old label forever:
-/// `pc:reconnect` carries only a token, and the server's `registerPc` re-register
-/// branch deliberately keeps the existing row (rotating the token, not the name),
-/// so neither path ever revisits it. The result is the exact split owner hit —
-/// renamed on one server, factory default on the other, and the phone shows
-/// whichever one it happened to pair through.
-///
-/// The desktop's credential file is the authority on its own name (04 §3.7: the
-/// name is the PC's to set, and the server refuses a mobile-originated write), so
-/// stating it once per connection is idempotent housekeeping, not a user action.
-/// It is fire-and-forget on purpose: this is convergence, not a command anyone is
-/// waiting on, and the next connection retries it anyway. It is still RECORDED —
-/// unattended does not mean invisible.
-pub fn reassert_pc_name(socket: &RawClient, pairing: &Arc<Pairing>) {
-    let name = {
-        let c = pairing.creds.lock().unwrap();
-        c.device_name.clone()
-    };
-    if name.trim().is_empty() {
-        return;
-    }
-    let sent = socket.emit(events::SETTINGS_UPDATE, wire::build_pc_name_update(&name));
-    forensic::record(
-        "rename",
-        &format!(
-            "re-asserted pc name on connect: {:?} ({})",
-            name,
-            if sent.is_ok() { "sent" } else { "socket refused the frame" }
-        ),
-    );
 }
 
 /// Emit pc:reconnect. On a dead-token ack (`{error}`) clear the token and fall

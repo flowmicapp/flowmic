@@ -297,21 +297,13 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         })
         .build(app)?;
 
-    // U6 — re-render the tray in place on a locale switch. The three action
-    // items are static text and repaint HERE, immediately; the status row +
-    // tooltip belong to the pump ("never a second source" above), which
-    // repaints them on its next ≤500 ms tick because `ui_locale_set` cleared
-    // the change-only memo. The one exception: when NO pump has ever forwarded
-    // (`tray_showing_snapshot()` is None — e.g. sidecar bring-up failed and no
-    // cloud session exists), the tray still shows its boot strings, which are
-    // by construction the disconnected pair — so repaint those directly rather
-    // than wait for a tick that may never come.
+    // U6 — re-render the tray menu action items in place on a locale switch;
+    // `status` row and `tooltip` belong strictly to `publish_ui` (`UiPublisher`),
+    // which `locale_sync::ui_locale_set` runs after seeding the prior boot locale.
     {
         let show_main_c = show_main_i.clone();
         let show_capsule_c = show_capsule_i.clone();
         let quit_c = quit_i.clone();
-        let status_c = status_i.clone();
-        let tray_c = tray.clone();
         let offline_c = offline_i.clone();
         let app_c = app.clone();
         app.listen(crate::socket::bridge::channel::UI_LOCALE_CHANGED, move |_event| {
@@ -329,10 +321,6 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             } else {
                 Msg::TrayGoOffline
             }));
-            if crate::socket::pump::tray_showing_snapshot().is_none() {
-                let _ = status_c.set_text(tr(Msg::TrayStatusDisconnected));
-                let _ = tray_c.set_tooltip(Some(tr(Msg::TrayTooltipDisconnected)));
-            }
         });
     }
 
@@ -383,5 +371,26 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             }
         }
     });
+    super::channel_session::init_ui_publisher();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a3_b7_locale_listener_never_overwrites_tray_status_with_disconnected() {
+        let src = include_str!("tray.rs");
+        let prod = src.split("#[cfg(test)]").next().unwrap_or(src);
+        let start = prod
+            .find("app.listen(crate::socket::bridge::channel::UI_LOCALE_CHANGED")
+            .expect("UI_LOCALE_CHANGED listener in tray.rs");
+        let handler_end = prod[start..].find("});").map(|i| start + i).expect("listener closure end");
+        let handler = &prod[start..handler_end];
+        assert!(
+            !handler.contains("tray_showing_snapshot")
+                && !handler.contains("TrayStatusDisconnected")
+                && !handler.contains("TrayTooltipDisconnected"),
+            "A3/B7: UI_LOCALE_CHANGED must leave tray status/tooltip to UiPublisher (`publish_ui`), never overwrite with Disconnected: {handler}"
+        );
+    }
 }

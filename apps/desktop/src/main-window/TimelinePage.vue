@@ -18,7 +18,7 @@ import {
   timelineRetention,
   timelineStorageFailed,
 } from './store';
-import { INJECT_FAIL_REASON, MODE_BADGE, S } from '../lib/strings';
+import { INJECT_FAIL_REASON, INJECT_FAIL_REASON_FULL, MODE_BADGE, S } from '../lib/strings';
 import { TL_BATCH_MSG, TL_METRICS_MSG, TL_RETENTION_MSG } from '../lib/strings/timeline';
 import { planBatchCopy, preCopyHint, resultMessage, selectedInOrder, type BatchCopyPlan } from './batch-copy';
 import { canCopyRow, performRowCopy, planRowCopy } from './timeline-copy';
@@ -171,10 +171,13 @@ function senderLabel(e: TimelineRow): string | null {
  *  "where did it get injected" (injected) or 🔴 "why didn't it get injected" (cached, owner 2026-08-02 F1a —
  *  book 15 §2.5e-4 requires cached's three causes to be distinguishable, and the badge
  *  alone shows one word for all three). `INJECT_FAIL_REASON` is the SAME table the
- *  capsule reads, so the two PC surfaces cannot drift (§2.5c). */
+ *  capsule reads, so the two PC surfaces cannot drift (§2.5c).
+ *  NR-80 (DW-1): this row now reads the FULL sentence for the same code
+ *  (`INJECT_FAIL_REASON_FULL`); the capsule keeps the short one. Same cause,
+ *  two lengths (15-UI-STATE-COPY.md §2.5c addendum). */
 function provenanceTip(e: TimelineRow): string | null {
   return injectProvenanceTooltip(e.status, e.target, S.injected_into)
-    ?? cachedCauseTooltip(e.status, e.cached_cause, INJECT_FAIL_REASON);
+    ?? cachedCauseTooltip(e.status, e.cached_cause, INJECT_FAIL_REASON_FULL);
 }
 
 /** 🔴 T-7: a row with a non-empty source_text that differs from its face can
@@ -636,7 +639,7 @@ const view = ref<'rows' | 'data'>('rows');
             class="st-tag"
             :class="statusBadge(e.status, e.focus_evidence, e.control_outcome === 'submission_uncertain' ? 'INJECT_SUBMISSION_UNCERTAIN' : e.cached_cause).cls"
             :title="provenanceTip(e) ?? undefined"
-          >{{ statusLine(e.status, targetLabel(e), e.focus_evidence, failedCauseInline(e.status, e.cached_cause, INJECT_FAIL_REASON), e.control_outcome === 'submission_uncertain' ? 'INJECT_SUBMISSION_UNCERTAIN' : e.cached_cause) }}</span>
+          >{{ statusLine(e.status, targetLabel(e), e.focus_evidence, failedCauseInline(e.status, e.cached_cause, INJECT_FAIL_REASON_FULL), e.control_outcome === 'submission_uncertain' ? 'INJECT_SUBMISSION_UNCERTAIN' : e.cached_cause) }}</span>
           <!-- owner 2026-07-30 ①: WHICH CHANNEL delivered this row. The page lists
                both servers now, and a row whose channel is invisible cannot be told
                apart from the other server's — the same address every op travels.

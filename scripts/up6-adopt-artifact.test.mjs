@@ -22,7 +22,7 @@ import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { AdoptError, adoptArtifact, checkVersionAgreement, choosePlatform } from './adopt-artifact.mjs';
@@ -206,19 +206,27 @@ section('§7 CLI refusals, and the adopted artifact flowing into the manifest');
   const root = mkdtempSync(join(tmpdir(), 'up6-e2e-'));
   writeFileSync(join(root, 'package.json'), JSON.stringify({ version: '9.9.9' }));
   mkdirSync(join(root, 'scripts'), { recursive: true });
-  // verify-remote-artifact.mjs rides along because build-update-manifest.mjs
-  // imports it since UP-10 (same note as up1's fixture builder).
-  // update-manifest-lib.mjs + module-entrypoint-guard.mjs joined with ruling ①
-  // (2026-08-10) — the builder's static imports and this list must move together.
-  // linux-dev-copy-gate.mjs + release-portable-cjk-scan.mjs joined with NR-107
-  // (adopt-artifact refuses DEV: copy in a Linux portable zip).
-  // windows-signature-gate.mjs + windows-signing.mjs joined with IT-19
-  // (adopt-artifact refuses an unsigned Windows portable zip).
-  // msi-webview2-offline.mjs joined with MSI-OFFLINE-WEBVIEW2 (imported by
-  // windows-signature-gate.mjs).
-  for (const f of ['build-update-manifest.mjs', 'pack-portable.mjs', 'linux-portable-modes.mjs', 'adopt-artifact.mjs', 'verify-remote-artifact.mjs', 'update-manifest-lib.mjs', 'module-entrypoint-guard.mjs', 'linux-dev-copy-gate.mjs', 'release-portable-cjk-scan.mjs', 'windows-signature-gate.mjs', 'windows-signing.mjs', 'msi-webview2-offline.mjs']) {
-    writeFileSync(join(root, 'scripts', f), readFileSync(join(ROOT, 'scripts', f)));
+  // Copy adopt-artifact.mjs, build-update-manifest.mjs, and their transitive
+  // local ./ imports into root/scripts/ (including nested vendor/build-stamp).
+  const copied = new Set();
+  const srcScripts = join(ROOT, 'scripts');
+  const dstScripts = join(root, 'scripts');
+  function copyScriptWithImports(relPath) {
+    if (copied.has(relPath)) return;
+    copied.add(relPath);
+    const srcFile = join(srcScripts, relPath);
+    const dstFile = join(dstScripts, relPath);
+    const text = readFileSync(srcFile, 'utf8');
+    mkdirSync(dirname(dstFile), { recursive: true });
+    writeFileSync(dstFile, text);
+    for (const m of text.matchAll(/(?:from|import\s*\()\s*['"](\.[^'"]+)['"]/g)) {
+      const targetAbs = resolve(dirname(srcFile), m[1]);
+      if (!targetAbs.startsWith(`${srcScripts}/`)) continue;
+      copyScriptWithImports(targetAbs.slice(srcScripts.length + 1));
+    }
   }
+  copyScriptWithImports('build-update-manifest.mjs');
+  copyScriptWithImports('adopt-artifact.mjs');
   const outDir = join(root, 'publish');
   mkdirSync(outDir, { recursive: true });
   // a locally-built msi so the manifest has a windows platform too

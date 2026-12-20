@@ -343,6 +343,11 @@ export function tryHandleInjectRoutes(
     // Ahead of the hold-out gate deliberately: the gate decides whether a NEW
     // delivery may start, and telling the phone "the server refused it" about a picture the
     // PC has already pasted would be a fresh lie.
+    // Explicit user_resend clears only a prior cached refusal where nothing was
+    // pasted (`ok: false, mode: 'cached'`), never an already-pasted answer.
+    if (request.data.user_resend === true) {
+      deps.pending.forgetCachedRefusal(requestId);
+    }
     const alreadyAnswered = deps.pending.answerFor(requestId);
     if (alreadyAnswered !== undefined) {
       log.info('inject upload: replaying the answer this request_id already had', { request_id: requestId });

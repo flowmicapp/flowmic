@@ -409,4 +409,5 @@ export const JA: WebMessages = {
   "pcAdmissionRefusalNote_INJECT_TARGET_NOT_READY": "送信先の準備がまだ整っていません。この項目は待機列に残り、自動で再試行されます。",
   "sttStallIntegratorQuotaExceeded": "このサイトは音声文字起こしの利用枠を使い切ったため、この録音は文字起こしされませんでした",
   "integratorVoiceUnavailable": "このページでは音声入力を使えません。",
+  "recordingStoppedLinkLoss": "接続が切断されたため録音を停止しました",
 };

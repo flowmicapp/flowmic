@@ -139,6 +139,7 @@ function makeCluster(): Cluster {
     setHomeNode: (pcId, node) => wdb.pcs.setHomeNode(pcId, node),
     setPresence: () => {},
     setPcIdentity: makePcIdentityApplier({ pcs: wdb.pcs, clock, log: silent }),
+    setPcAbsence: () => {},
   };
   const receive = makeForwardReceiver({ ledger: makeForwardLedger(wdb.raw), targets });
   const client = makeWriterClient({
@@ -186,7 +187,7 @@ async function legacyPcOnBothNodes(opts: { machine_uid?: string } = {}): Promise
  *  without it, which is the build that shipped before NR-131. */
 function pcSocketOnReplica(forward: boolean): FakeSocket {
   const socket = new FakeSocket('sock-pc');
-  registerPcHandlers(socket as unknown as Socket, {
+  registerPcHandlers(socket as unknown as Socket, { sessions: { closeRotated: () => ({ evicted: 0, pairings: [], pcs: [] }) }, pcAbsence: { note: () => {}, clear: () => {} },
     io: {} as Server,
     registry: c.replica.registry,
     store: new RoomStore() as RoomStore<Socket>,
@@ -202,7 +203,7 @@ async function phoneAckOnReplica(pcId: string): Promise<Record<string, unknown>>
   const { token } = c.writer.registry.pairMobile({ short_code: pc.short_code, mobile_name: 'TB335', device_uid: 'mb-0123456789abcdef' });
   await c.pull();
   const socket = new FakeSocket('sock-mobile');
-  registerMobileHandlers(socket as unknown as Socket, {
+  registerMobileHandlers(socket as unknown as Socket, { sessions: { closeRotated: () => ({ evicted: 0, pairings: [], pcs: [] }) },
     io: {} as Server,
     registry: c.replica.registry,
     store: new RoomStore() as RoomStore<Socket>,

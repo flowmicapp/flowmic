@@ -2018,6 +2018,118 @@
       "params": []
     },
     {
+      "key": "imageBatchFocusLostBody",
+      "leaf": "_lfImageBatchFocusLostBody",
+      "params": [
+        "remaining",
+        "total"
+      ]
+    },
+    {
+      "key": "imageBatchFocusLostBodyOne",
+      "leaf": "_lfImageBatchFocusLostBodyOne",
+      "params": [
+        "total"
+      ]
+    },
+    {
+      "key": "imageBatchFocusLostContinue",
+      "leaf": "_lfImageBatchFocusLostContinue",
+      "params": []
+    },
+    {
+      "key": "imageBatchFocusLostLeave",
+      "leaf": "_lfImageBatchFocusLostLeave",
+      "params": []
+    },
+    {
+      "key": "imageBatchFocusLostTitle",
+      "leaf": "_lfImageBatchFocusLostTitle",
+      "params": []
+    },
+    {
+      "key": "imageBatchProgressLabel",
+      "leaf": "_lfImageBatchProgressLabel",
+      "params": [
+        "index",
+        "total",
+        "stage"
+      ]
+    },
+    {
+      "key": "imageBatchSummaryAccountChanged",
+      "leaf": "_lfImageBatchSummaryAccountChanged",
+      "params": [
+        "unstarted"
+      ]
+    },
+    {
+      "key": "imageBatchSummaryFailed",
+      "leaf": "_lfImageBatchSummaryFailed",
+      "params": [
+        "failed"
+      ]
+    },
+    {
+      "key": "imageBatchSummaryFocusLostLeft",
+      "leaf": "_lfImageBatchSummaryFocusLostLeft",
+      "params": [
+        "unstarted"
+      ]
+    },
+    {
+      "key": "imageBatchSummaryInFlight",
+      "leaf": "_lfImageBatchSummaryInFlight",
+      "params": [
+        "inFlight"
+      ]
+    },
+    {
+      "key": "imageBatchSummarySaved",
+      "leaf": "_lfImageBatchSummarySaved",
+      "params": [
+        "sent",
+        "total"
+      ]
+    },
+    {
+      "key": "imageBatchSummaryScreenClosed",
+      "leaf": "_lfImageBatchSummaryScreenClosed",
+      "params": [
+        "unstarted"
+      ]
+    },
+    {
+      "key": "imageBatchSummarySent",
+      "leaf": "_lfImageBatchSummarySent",
+      "params": [
+        "sent",
+        "total"
+      ]
+    },
+    {
+      "key": "imageBatchSummarySingleAccountChanged",
+      "leaf": "_lfImageBatchSummarySingleAccountChanged",
+      "params": []
+    },
+    {
+      "key": "imageBatchSummarySingleScreenClosed",
+      "leaf": "_lfImageBatchSummarySingleScreenClosed",
+      "params": []
+    },
+    {
+      "key": "imageBatchSummarySingleTargetChanged",
+      "leaf": "_lfImageBatchSummarySingleTargetChanged",
+      "params": []
+    },
+    {
+      "key": "imageBatchSummaryTargetChanged",
+      "leaf": "_lfImageBatchSummaryTargetChanged",
+      "params": [
+        "unstarted"
+      ]
+    },
+    {
       "key": "imageCopyResult__1",
       "leaf": "_lfImageCopyResult__1",
       "params": [
@@ -2127,6 +2239,13 @@
       "params": [
         "why",
         "secs"
+      ]
+    },
+    {
+      "key": "imageSendError__17",
+      "leaf": "_lfImageSendError__17",
+      "params": [
+        "max"
       ]
     },
     {
@@ -5001,6 +5120,11 @@
       "params": []
     },
     {
+      "key": "pendingRecoveryStateEmptyPart",
+      "leaf": "_lfPendingRecoveryStateEmptyPart",
+      "params": []
+    },
+    {
       "key": "pendingRecoveryStateEmptyConfirmed",
       "leaf": "_lfPendingRecoveryStateEmptyConfirmed",
       "params": []
@@ -5038,6 +5162,11 @@
     {
       "key": "pendingRecoveryEngineSetup",
       "leaf": "_lfPendingRecoveryEngineSetup",
+      "params": []
+    },
+    {
+      "key": "pendingRecoveryEngineChanged",
+      "leaf": "_lfPendingRecoveryEngineChanged",
       "params": []
     },
     {
@@ -5083,6 +5212,11 @@
     {
       "key": "pendingRecoveryRetryFailed",
       "leaf": "_lfPendingRecoveryRetryFailed",
+      "params": []
+    },
+    {
+      "key": "pendingRecoveryEngineNoAnswer",
+      "leaf": "_lfPendingRecoveryEngineNoAnswer",
       "params": []
     },
     {
@@ -6003,6 +6137,81 @@
     {
       "key": "dev_retranscribedNoteMarkerUndated",
       "leaf": "_lfDev_retranscribedNoteMarkerUndated",
+      "params": []
+    },
+    {
+      "key": "floatNotificationTitle",
+      "leaf": "_lfFloatNotificationTitle",
+      "params": []
+    },
+    {
+      "key": "floatNotificationText",
+      "leaf": "_lfFloatNotificationText",
+      "params": []
+    },
+    {
+      "key": "floatChannelName",
+      "leaf": "_lfFloatChannelName",
+      "params": []
+    },
+    {
+      "key": "floatOpenAppLabel",
+      "leaf": "_lfFloatOpenAppLabel",
+      "params": []
+    },
+    {
+      "key": "floatCloseLabel",
+      "leaf": "_lfFloatCloseLabel",
+      "params": []
+    },
+    {
+      "key": "floatClosedTitle",
+      "leaf": "_lfFloatClosedTitle",
+      "params": []
+    },
+    {
+      "key": "floatClosedText",
+      "leaf": "_lfFloatClosedText",
+      "params": []
+    },
+    {
+      "key": "floatEntryTooltip",
+      "leaf": "_lfFloatEntryTooltip",
+      "params": []
+    },
+    {
+      "key": "floatExitTooltip",
+      "leaf": "_lfFloatExitTooltip",
+      "params": []
+    },
+    {
+      "key": "floatRefusalUnsupported",
+      "leaf": "_lfFloatRefusalUnsupported",
+      "params": []
+    },
+    {
+      "key": "floatRefusalContinuousRecording",
+      "leaf": "_lfFloatRefusalContinuousRecording",
+      "params": []
+    },
+    {
+      "key": "floatRefusalMic",
+      "leaf": "_lfFloatRefusalMic",
+      "params": []
+    },
+    {
+      "key": "floatRefusalNotifications",
+      "leaf": "_lfFloatRefusalNotifications",
+      "params": []
+    },
+    {
+      "key": "floatRefusalOverlay",
+      "leaf": "_lfFloatRefusalOverlay",
+      "params": []
+    },
+    {
+      "key": "floatRefusalService",
+      "leaf": "_lfFloatRefusalService",
       "params": []
     }
   ]

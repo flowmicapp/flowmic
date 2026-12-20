@@ -31,6 +31,8 @@
 //       `this.kickRefine(…)` → `ctx.kickRefine(…)`;
 //   (4) in polishWireForFinal: `this.deps.` → `deps.` (2 sites).
 // **Any other difference is a bug.**
+// (Added AFTER the move, not part of it: the 04 §3.3-e not-needed branch at the
+// top of runPolishedFinal, 2026-12-16.)
 //
 // 🔴 THE METER, THE EMIT AND THE LATCH ARE HANDED IN, NOT REBUILT.
 // `meterPolish` stays in the class — it is the ONE metering seam, and the census
@@ -45,6 +47,8 @@
 import { observedPolishFinalText } from '../obs/terminal-polish-timing'; import { polishWireSignalFor, type PolishSkipReason, type PolishWireSignal } from '../stt/stt-polish'; import { observePolishSignal } from '../stt/llm-reject-latch';
 import { keepOpenEnd } from '../stt/seam-artifact'; // card SEAM-2
 import { log } from '../log';
+import { DEFAULT_POLISH_STRENGTH } from '@flowmic/protocol';
+import { NOT_NEEDED_REASON, polishNeed } from '../stt/polish-need';
 import type { SttSessionDeps } from './stt-session-deps';
 import type { MeterPolish } from './stt-session-detached-polish';
 import type { PolishClock } from './stt-session-polish-timing';
@@ -69,6 +73,20 @@ export interface PolishedFinalContext {
   kickRefine: (deliveredText: string) => void;
 }
 
+function safeLog(level: 'info' | 'warn' | 'error', msg: string, fields: Record<string, unknown>): void {
+  try { log[level](msg, fields); } catch { /* Logging cannot abort final delivery. */ }
+}
+
+function isDisposed(ctx: Pick<PolishedFinalContext, 'disposed'>): boolean {
+  try { return ctx.disposed(); }
+  catch (err) { safeLog('error', 'stt.polish disposed check threw', { error: err instanceof Error ? err.message : String(err) }); return false; }
+}
+
+function safeKickRefine(ctx: Pick<PolishedFinalContext, 'kickRefine'>, text: string): void {
+  try { ctx.kickRefine(text); }
+  catch (err) { safeLog('error', 'stt.polish kickRefine threw', { error: err instanceof Error ? err.message : String(err) }); }
+}
+
 /**
  * The SHIPPED path: run the bounded polish on the pure two-stage text, then
  * emit `stt:final` with the honest wire signal. `polishFinalText` never throws
@@ -82,7 +100,43 @@ export async function runPolishedFinal(
   base: { confidence: number; language: string; segment_idx: number; is_segment: boolean; duration_ms: number; utterance_id?: string },
   openEnd = false, // card SEAM-2 — this segment row's cut stripped an open mark (`seam_open` on the orchestrator's final)
 ): Promise<void> {
-  const polish = ctx.polish;
+  let polish: PolishedFinalContext['polish'];
+  try {
+    polish = ctx.polish;
+  } catch (err) {
+    safeLog('error', 'stt.polish threw — delivering pure two-stage text', { error: err instanceof Error ? err.message : String(err) });
+    if (isDisposed(ctx)) return;
+    ctx.emitFinal(pureText, { ...base, polish: 'skipped', polish_reason: 'llm_error' });
+    safeKickRefine(ctx, pureText);
+    return;
+  }
+  // 04 §3.3-e — the session opted in (`polish_when:'needed'`) and this line needs
+  // nothing: no model call, so nothing to meter and no latch to feed; the line
+  // leaves at once with the one honest signal. Same exits as the polished path
+  // (the emit, then the second pass on the delivered text).
+  let needGate: PolishedFinalContext['polish']['need'];
+  try { needGate = polish.need; } catch (err) {
+    safeLog('warn', 'stt.polish.need threw — continuing with polish', { segment_idx: base.segment_idx, is_segment: base.is_segment, error: err instanceof Error ? err.message : String(err) });
+  }
+  if (needGate !== undefined) {
+    // Fault tolerance: if polishNeed throws, continue with normal polish so the user's final text is never lost.
+    let need: ReturnType<typeof polishNeed> | undefined;
+    try {
+      need = polishNeed(pureText, { sessionLang: needGate.sessionLang, language: base.language, terms: needGate.terms, strength: polish.deps?.strength ?? DEFAULT_POLISH_STRENGTH, ...(needGate.ear !== undefined ? { ear: needGate.ear } : {}) });
+    } catch (err) {
+      safeLog('warn', 'stt.polish.need threw — continuing with polish', { segment_idx: base.segment_idx, is_segment: base.is_segment, error: err instanceof Error ? err.message : String(err) });
+    }
+    if (need !== undefined) {
+      safeLog('info', 'stt.polish.need', { needed: need.needed, ...(need.needed ? { rule: need.rule } : {}), segment_idx: base.segment_idx, is_segment: base.is_segment, chars: pureText.length });
+      if (!need.needed) {
+        try { if (ctx.clock !== undefined) ctx.clock.notNeeded = true; } catch { /* Observation only. */ }
+        if (isDisposed(ctx)) return;
+        ctx.emitFinal(pureText, { ...base, polish: 'skipped', polish_reason: NOT_NEEDED_REASON });
+        safeKickRefine(ctx, pureText);
+        return;
+      }
+    }
+  }
   let text = pureText;
   // Default to an honest skipped('llm_error') so an unexpected throw below still
   // surfaces as a real failure signal, never a silent 'applied' (red line).
@@ -96,34 +150,47 @@ export async function runPolishedFinal(
     // Card POL-3: true once the stage-1 hold cap already sent this row raw (stt-session-units.ts).
     const afterCap = (): boolean => ctx.clock?.holdCapHit === true;
     const result = assembled?.result ?? await observedPolishFinalText(pureText, polish.llm, polish.deps ?? {}, base.utterance_id, base.is_segment, undefined, ctx.clock?.stage, afterCap); // POL-1: stage
+    // Meter immediately before any latch/signal/strip step that can throw; a meter throw cannot alter text or signal.
+    try {
+      ctx.meter(polish, result);
+    } catch (err) {
+      safeLog('error', 'llm usage NOT recorded — the polish meter threw', {
+        user_id: ctx.userId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
     text = result.text;
     // NR-130: `model_rejected` only for a config the user owns (not our managed key).
     signal = polishWireSignalFor(result, polish.llm.source);
+    // Card SEAM-2 — the polish may not close a row the cut left open, unless the speaker dictated the mark (book 06 §5 SEAM-2 block).
+    if (signal.polish === 'applied') text = keepOpenEnd(pureText, text, openEnd, base.language);
     // NR-130: the desktop's `capability.llm.rejected` fact (stt/llm-reject-latch.ts).
-    observePolishSignal(ctx.userId, polish.llm.cfg, signal);
-    ctx.meter(polish, result);
+    try {
+      observePolishSignal(ctx.userId, polish.llm.cfg, signal);
+    } catch (err) {
+      safeLog('warn', 'stt.polish reject latch failed', { error: err instanceof Error ? err.message : String(err) });
+    }
     if (afterCap()) {
       // POL-3: the row already left raw with skipped/timeout; this answer is never delivered,
       // so the WARN below ("delivering pure text") would describe a delivery that is not this one.
-      log.info('stt.polish late_after_cap — answer not used, the row already left raw', { segment_idx: base.segment_idx, answered: result.reason !== 'cancelled' }); // no `wire`: a cap cancel maps to llm_error there
+      safeLog('info', 'stt.polish late_after_cap — answer not used, the row already left raw', { segment_idx: base.segment_idx, answered: result.reason !== 'cancelled' }); // no `wire`: a cap cancel maps to llm_error there
     } else if (signal.polish === 'skipped') {
       // Forensic (WP-R4-6 ④): the internal fine-grained reason stays here; only
       // the normalized 4-value reason reaches the wire.
-      log.warn('stt.polish skipped — delivering pure two-stage text', { wire: signal.polish_reason });
+      safeLog('warn', 'stt.polish skipped — delivering pure two-stage text', { wire: signal.polish_reason });
     }
   } catch (err) {
     text = pureText;
-    log.error('stt.polish threw — delivering pure two-stage text', { error: err instanceof Error ? err.message : String(err) });
+    signal = { polish: 'skipped', polish_reason: 'llm_error' };
+    safeLog('error', 'stt.polish threw — delivering pure two-stage text', { error: err instanceof Error ? err.message : String(err) });
   }
-  if (ctx.disposed()) return;
-  // Card SEAM-2 — the polish may not close a row the cut left open, unless the speaker dictated the mark (book 06 §5 SEAM-2 block).
-  if (signal.polish === 'applied') text = keepOpenEnd(pureText, text, openEnd, base.language);
+  if (isDisposed(ctx)) return;
   ctx.emitFinal(text, { ...base, ...signal });
   // Delivered — so this is the string the second pass smooths. Kicked AFTER
   // the emit, never before: the pass is an improvement to text the user
   // already has, and nothing about it may reorder itself in front of the
   // frame that gives them that text.
-  ctx.kickRefine(text);
+  safeKickRefine(ctx, text);
 }
 
 /**

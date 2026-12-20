@@ -36,14 +36,14 @@
 // actually ran」 would have two
 // answers. There is one call, and [original] chooses its arguments.
 //
-// PERMISSIONS. On Android 13+ image_picker uses the system Photo Picker, which
-// grants access to the single chosen item and needs no runtime permission at
-// all; on Android 12 and below it falls back to a document/gallery intent
-// covered by the READ_EXTERNAL_STORAGE declaration in AndroidManifest.xml
-// (maxSdkVersion=32). When the OS DOES refuse, the plugin raises a
-// PlatformException whose code we translate into [ImagePickDenied] so the UI
-// can say 「photo library access was denied」 with an actionable instruction —
-// the R6-R5 lock-screen
+// PERMISSIONS & LIMIT. Because `useAndroidPhotoPicker` stays false (see
+// [PlatformImagePicker.pickImages]), `image_picker_android` uses
+// `Intent.ACTION_GET_CONTENT` across all Android versions (including 13+),
+// which is covered by `READ_EXTERNAL_STORAGE` (maxSdkVersion=32) on <=12 and
+// does NOT pass `limit` in the system picker UI on any Android version. When
+// the OS DOES refuse, the plugin raises a PlatformException whose code we
+// translate into [ImagePickDenied] so the UI can say 「photo library access
+// was denied」 with an actionable instruction — the R6-R5 lock-screen
 // lesson: a capability the OS took away must be reported, not absorbed.
 
 import 'dart:typed_data';
@@ -64,13 +64,26 @@ const Set<String> kPhotoDeniedCodes = <String>{
   'invalid_image_permission',
 };
 
-class PlatformImagePicker implements ImagePickerPort {
-  const PlatformImagePicker();
+class _XFilePickedImageRef implements PickedImageRef {
+  const _XFilePickedImageRef(this._file);
+
+  final XFile _file;
+
+  @override
+  Future<Uint8List> readBytes() => _file.readAsBytes();
+}
+
+class PlatformImagePicker implements ImagePickerPort, ImageMultiPickerPort {
+  const PlatformImagePicker({ImagePicker? picker}) : _picker = picker;
+
+  final ImagePicker? _picker;
+
+  ImagePicker get _client => _picker ?? ImagePicker();
 
   @override
   Future<Uint8List?> pickImage(ImagePickSpec spec) async {
     try {
-      final XFile? file = await ImagePicker().pickImage(
+      final XFile? file = await _client.pickImage(
         source: ImageSource.gallery,
         // 🔴 null, not 「a very large number」. `shouldScale` tests for null; any
         // number at all — even one no picture could exceed — puts the plugin
@@ -87,6 +100,51 @@ class PlatformImagePicker implements ImagePickerPort {
       );
       if (file == null) return null; // user cancelled
       return await file.readAsBytes();
+    } on PlatformException catch (e) {
+      if (kPhotoDeniedCodes.contains(e.code)) throw const ImagePickDenied();
+      rethrow;
+    }
+  }
+
+  /// Pick up to [limit] images in picker order and return lazy handles without
+  /// reading any bytes upfront.
+  ///
+  /// Android Photo Picker decision (`useAndroidPhotoPicker` stays `false`):
+  /// Checked against `image_picker_android-0.8.13+17`: setting
+  /// `ImagePickerAndroid.useAndroidPhotoPicker = true` adds no manifest
+  /// permissions, but `useAndroidPhotoPicker` is a single boolean passed to
+  /// BOTH `pickMultiImage` (`image_picker_android.dart:101`) and single-image
+  /// `pickImage` (`:140`, plus `pickMultiImage(limit: 1)`). Flipping it moves
+  /// API 24-32 single-image picks off `ACTION_GET_CONTENT` onto
+  /// `ActivityResultContracts.PickVisualMedia` (GMS backport or
+  /// `ACTION_OPEN_DOCUMENT`), altering old-device gallery behavior and
+  /// requiring a direct pubspec dependency on `image_picker_android` per
+  /// `depend_on_referenced_packages`. With `false`, `ImagePickerDelegate.java`
+  /// uses `ACTION_GET_CONTENT` with `EXTRA_ALLOW_MULTIPLE = true` and does not
+  /// enforce [limit] on any Android version (13+ included). We therefore keep
+  /// the default `false` and enforce [limit] loudly here: if the Android or OS
+  /// picker returns more than [limit] handles, [ImagePickTooMany] is thrown
+  /// before any bytes are read, so extras are never silently dropped.
+  @override
+  Future<List<PickedImageRef>> pickImages(
+    ImagePickSpec spec, {
+    int limit = kImageMultiPickMax,
+  }) async {
+    try {
+      final List<XFile> files = await _client.pickMultiImage(
+        maxWidth: spec.maxEdge,
+        maxHeight: spec.maxEdge,
+        imageQuality: spec.quality,
+        limit: limit,
+        requestFullMetadata: false,
+      );
+      if (files.isEmpty) return const <PickedImageRef>[];
+      if (files.length > limit) {
+        throw ImagePickTooMany(pickedCount: files.length, limit: limit);
+      }
+      return <PickedImageRef>[
+        for (final XFile file in files) _XFilePickedImageRef(file),
+      ];
     } on PlatformException catch (e) {
       if (kPhotoDeniedCodes.contains(e.code)) throw const ImagePickDenied();
       rethrow;

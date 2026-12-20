@@ -26,7 +26,7 @@ use crate::inject::pipeline::InjectMode;
 use crate::inject::pipeline::InjectOutcome;
 #[cfg(not(target_os = "linux"))]
 use crate::inject::sendinput::SendInputClient;
-use crate::inject::text_route::PasteReason;
+use crate::inject::text_route::{ConsoleSight, PasteReason};
 #[cfg(any(not(target_os = "linux"), test))]
 use crate::inject::text_route::{self, TextRoute, TypeReason};
 
@@ -59,14 +59,26 @@ use crate::inject::text_route::{self, TextRoute, TypeReason};
 /// argument against this change, and deleting it once the change landed would
 /// be how the next person re-flips this without knowing what it costs.
 #[cfg(not(target_os = "linux"))]
-pub(crate) fn type_or_paste(text: &str, app_id: Option<&str>, _expected_target: u64) -> InjectOutcome {
+pub(crate) fn type_or_paste(
+    text: &str,
+    app_id: Option<&str>,
+    _expected_target: u64,
+    sight: ConsoleSight,
+) -> InjectOutcome {
     type_or_paste_routed(
         text,
         app_id,
-        // D-MKT-5: the console line-break rule is measured and specified for
-        // Windows consoles only (07 §2 「控制台目标的换行」); macOS keeps its
-        // behaviour, so this arm passes false there.
-        cfg!(windows),
+        ConsoleFlattening {
+            // D-MKT-5: the console line-break rule is measured and specified for
+            // Windows consoles only (07 §2 「控制台目标的换行」); macOS keeps its
+            // behaviour, so this arm passes false there.
+            line_breaks_submit: cfg!(windows),
+            // NR-255: a `ConsoleWindowClass` foreground (gap 1) or an xterm.js
+            // terminal panel (gap 2) is a console whatever process name it
+            // reports. Read by Stage 1c (`field_check`), which reads nothing off
+            // Windows.
+            sight,
+        },
         AppLearningStore::global(),
         &run_sendinput,
         &run_clipboard,
@@ -77,7 +89,12 @@ pub(crate) fn type_or_paste(text: &str, app_id: Option<&str>, _expected_target: 
 /// Linux has one text mechanism. The Stage-1 target is carried explicitly to
 /// the XTEST commit point; an absent or changed focus is never guessed anew.
 #[cfg(target_os = "linux")]
-pub(crate) fn type_or_paste(text: &str, _app_id: Option<&str>, expected_target: u64) -> InjectOutcome {
+pub(crate) fn type_or_paste(
+    text: &str,
+    _app_id: Option<&str>,
+    expected_target: u64,
+    _sight: ConsoleSight,
+) -> InjectOutcome {
     map_routed_paste_outcome(
         ClipboardFallbackClient::for_linux_target(expected_target).paste_text(text),
         PasteReason::DefaultPath,
@@ -99,11 +116,22 @@ type PasteRun<'a> = &'a dyn Fn(&str, PasteReason) -> InjectOutcome;
 #[cfg(any(not(target_os = "linux"), test))]
 type RoutedPasteRun<'a> = &'a dyn Fn(&str, PasteReason) -> (InjectOutcome, bool);
 
+/// The two console facts [`type_or_paste_routed`] reads before it routes.
+#[cfg(any(not(target_os = "linux"), test))]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ConsoleFlattening {
+    /// D-MKT-5: a console target's line breaks are flattened to spaces.
+    pub line_breaks_submit: bool,
+    /// NR-255: what Stage 1c saw — a classic console window by its class
+    /// (gap 1) or an xterm.js terminal panel (gap 2).
+    pub sight: ConsoleSight,
+}
+
 /// [`type_or_paste_routed`] for a paste runner that returns only a verdict —
 /// the seam the routing tests drive. Such a runner carries no `act_completed`
 /// fact, so it gets `false`: the fallback rule that held before D-MKT-8.
 ///
-/// It also passes `console_line_breaks_submit = false` (no D-MKT-5 flattening),
+/// It also passes `line_breaks_submit = false` (no D-MKT-5 flattening),
 /// which is what the Linux production arm does: its only caller outside this
 /// module is `linux_contract_tests.rs`. Tests that need the flattening flag call
 /// [`type_or_paste_routed`] directly (`ime_route_tests.rs` `drive_with`).
@@ -116,7 +144,7 @@ pub(crate) fn type_or_paste_with(
     clipboard_run: ClipboardRun<'_>,
     paste_run: PasteRun<'_>,
 ) -> InjectOutcome {
-    type_or_paste_routed(text, app_id, false, store, sendinput_run, clipboard_run, &|t, r| {
+    type_or_paste_routed(text, app_id, ConsoleFlattening::default(), store, sendinput_run, clipboard_run, &|t, r| {
         (paste_run(t, r), false)
     })
 }
@@ -142,24 +170,29 @@ pub(crate) fn type_or_paste_with(
 /// cannot verify, on the road the route chose not to take, and its success
 /// would turn an honest `failed` back into a claim with no evidence behind it.
 ///
-/// `console_line_breaks_submit` (D-MKT-5): when true and the target is a
+/// `console.line_breaks_submit` (D-MKT-5): when true and the target is a
 /// console, the text's line breaks are flattened to spaces BEFORE the route is
 /// chosen, so every road below — typed, pasted, and both fallbacks — carries
 /// the flattened text, and the outcome's forensic note says so. One place, not
 /// one per runner: a runner that forgot would put the Enter back. The D-MKT-8
 /// rule then applies inside `route_and_run`, to whichever text it was handed.
+///
+/// `console.sight` (NR-255): Stage 1c saw a classic console window (gap 1) or an
+/// xterm.js terminal panel (gap 2), so the target counts as a console for the
+/// flattening even when its process name is not on the list. It does not
+/// change the route.
 #[cfg(any(not(target_os = "linux"), test))]
 pub(crate) fn type_or_paste_routed(
     text: &str,
     app_id: Option<&str>,
-    console_line_breaks_submit: bool,
+    console: ConsoleFlattening,
     store: &AppLearningStore,
     sendinput_run: SendInputRun<'_>,
     clipboard_run: ClipboardRun<'_>,
     paste_run: RoutedPasteRun<'_>,
 ) -> InjectOutcome {
-    if console_line_breaks_submit {
-        if let Some(flat) = text_route::flatten_line_breaks_for_console(text, app_id) {
+    if console.line_breaks_submit {
+        if let Some(flat) = text_route::flatten_line_breaks_for_console(text, app_id, console.sight) {
             return route_and_run(&flat.text, app_id, store, sendinput_run, clipboard_run, paste_run)
                 .with_note(flat.forensic_note(app_id));
         }

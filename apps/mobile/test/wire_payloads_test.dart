@@ -38,6 +38,34 @@ void main() {
       expect(json['delivery'], 'none');
       expect(json['mode'], 'translate');
       expect(json['target_lang'], 'en');
+      expect(json.containsKey(kAudioStartPolishWhenKey), isFalse);
+    });
+
+    test('LAT-3: polishWhen serialises as polish_when only when set', () {
+      final base = const AudioStartPayload(
+        mode: FlowMode.realtime,
+        sourceLang: 'zh',
+      ).toJson();
+      expect(base.containsKey(kAudioStartPolishWhenKey), isFalse);
+
+      final empty = const AudioStartPayload(
+        mode: FlowMode.realtime,
+        sourceLang: 'zh',
+        polishWhen: '',
+      ).toJson();
+      expect(empty.containsKey(kAudioStartPolishWhenKey), isFalse);
+      expect(empty, base);
+
+      final optedIn = const AudioStartPayload(
+        mode: FlowMode.realtime,
+        sourceLang: 'zh',
+        polishWhen: kAudioStartPolishWhenNeeded,
+      ).toJson();
+      expect(optedIn[kAudioStartPolishWhenKey], 'needed');
+      expect(
+        optedIn.keys.toSet(),
+        <String>{...base.keys, kAudioStartPolishWhenKey},
+      );
     });
   });
 

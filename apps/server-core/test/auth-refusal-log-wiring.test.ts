@@ -74,7 +74,7 @@ let store: RoomStore<Socket>;
 let warnSpy: ReturnType<typeof vi.spyOn>;
 
 function wirePc(socket: FakeSocket): FakeSocket {
-  registerPcHandlers(socket as unknown as Socket, {
+  registerPcHandlers(socket as unknown as Socket, { sessions: { closeRotated: () => ({ evicted: 0, pairings: [], pcs: [] }) }, pcAbsence: { note: () => {}, clear: () => {} },
     writerOnly: NODE_CAN_WRITE,
     io: {} as Server,
     registry,
@@ -86,7 +86,7 @@ function wirePc(socket: FakeSocket): FakeSocket {
 }
 
 function wireMobile(socket: FakeSocket, restriction: RestrictionReader, mode: 'standalone' | 'saas' = 'standalone'): FakeSocket {
-  registerMobileHandlers(socket as unknown as Socket, {
+  registerMobileHandlers(socket as unknown as Socket, { sessions: { closeRotated: () => ({ evicted: 0, pairings: [], pcs: [] }) },
     io: {} as Server,
     registry,
     store,
@@ -202,5 +202,28 @@ describe('auth/middleware.ts authMiddleware - a handshake refusal now logs', () 
     const r = runHandshake({});
     expect(r.err).toBeNull();
     expect(refusalCalls()).toHaveLength(0);
+  });
+  it('NR-207 — the handshake refusal names the client in closed values, never the token', () => {
+    const socket = {
+      handshake: {
+        auth: { token: 'fm_' + 'e'.repeat(64), schema_ver: 7 },
+        headers: { 'user-agent': 'Dart/3.9 (dart:io)' },
+      },
+      data: {} as Record<string, unknown>,
+    };
+    const lookup = { findPcByToken: () => null, findMobileByToken: () => null };
+    authMiddleware(lookup, { secret: SECRET, nowMs: () => NOW }, undefined, 'srvny')(socket, () => {});
+    const line = refusalCalls()[0]!;
+    expect(line).toMatchObject({
+      where: 'handshake-token', node: 'srvny', declared_client: null, schema_ver: 7, credential: 'token', ua_class: 'dart',
+    });
+    expect(JSON.stringify(line)).not.toContain('e'.repeat(8));
+    expect(JSON.stringify(line)).not.toContain('Dart/3.9');
+  });
+
+  it('NR-207 — a pc:reconnect refusal carries the frame\'s client_version', async () => {
+    const sock = wirePc(new FakeSocket('s-pc-ver'));
+    await sock.invoke('pc:reconnect', { token: 'x'.repeat(64), client: 'app', client_version: '0.3.122' });
+    expect(refusalCalls()[0]).toMatchObject({ where: 'pc:reconnect', kind: 'pc', node: 'srvny', client_version: '0.3.122' });
   });
 });

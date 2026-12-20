@@ -530,7 +530,7 @@ export class Registry {
         mobiles.touchLastSeen(existing.id, new Date().toISOString());
         // Backfill: a row matched by NAME (pre-0.2.4) now learns its uid, so
         // the next re-pair takes the ① path and the name stops being load-bearing.
-        this.stampDeviceUid(existing, claimedUid);
+        this.stampDeviceUid(existing, claimedUid, pc);
         // card S2-01 — the SAME handset can come back as the app one day and as
         // a browser page the next (the reuse key is the device uid, not the
         // kind), so this overwrites rather than filling a NULL. A row that kept
@@ -590,9 +590,19 @@ export class Registry {
     return { mobile, pc, token };
   }
 
-  /** Mirror of [stampMachineUid] on the handset side. */
-  private stampDeviceUid(mobile: MobileRecord, device_uid?: string): void {
+  /** Mirror of [stampMachineUid] on the handset side.
+   *
+   *  Two rules, by the kind of PC the row hangs off (card SOLO-SEAT):
+   *  · a REAL PC's row: a different uid OVERWRITES. The row was resolved by
+   *    its token (or by a name match that already required a NULL uid), and
+   *    the token is the authority on which handset this is — unchanged.
+   *  · a cloud-instance row (`!isRealPc`): FILL-ONLY. There the uid IS the seat
+   *    key (`admitCloudInstance`), so letting a second device that still holds
+   *    a shared legacy token rewrite it would hand that row to the second
+   *    device and orphan the first. */
+  private stampDeviceUid(mobile: MobileRecord, device_uid: string | undefined, pc: PcRecord): void {
     if (!device_uid || mobile.device_uid === device_uid) return;
+    if (!isRealPc(pc) && mobile.device_uid !== null) return;
     this.deps.mobiles.setDeviceUid(mobile.id, device_uid);
   }
 
@@ -623,19 +633,21 @@ export class Registry {
     if (!resolved) return null;
     const { mobile: found, pc } = resolved;
     this.deps.mobiles.touchLastSeen(found.id, new Date().toISOString());
-    // Backfill only — the row was resolved by token, so this can never move the
-    // connection to a different pairing (same argument as reconnectPc).
-    this.stampDeviceUid(found, device_uid);
+    // The row was resolved by token, so this can never move the connection to a
+    // different pairing (same argument as reconnectPc). It fills a NULL; whether
+    // it may also overwrite depends on the room kind — see `stampDeviceUid`.
+    this.stampDeviceUid(found, device_uid, pc);
     const mobile = this.deps.mobiles.findById(found.id) ?? found;
     return { mobile, pc };
   }
 
   /** F-3140: admit a per-user cloud-instance solo session. Find-or-creates the
-   *  virtual PC row + its single mobile pairing; STRICTLY idempotent — a second
-   *  admission for the same user returns the SAME pc/pairing/token, never a
-   *  duplicate row (the partial unique index on (user_id, client_instance_id)
-   *  is the DB backstop; the find-first-then-insert here is the fast path). */
-  admitCloudInstance(user_id: string): { pc: PcRecord; mobile: MobileRecord; token: string } {
+   *  virtual PC row + one mobile pairing PER DEVICE (card SOLO-SEAT); STRICTLY
+   *  idempotent per (user, device_uid) — a second admission from the same device
+   *  returns the SAME pc/pairing/token, never a duplicate row (the partial
+   *  unique index on (user_id, client_instance_id) is the DB backstop for the PC
+   *  row; the find-first-then-insert here is the fast path). */
+  admitCloudInstance(user_id: string, device_uid?: string): { pc: PcRecord; mobile: MobileRecord; token: string } {
     const { pcs, mobiles } = this.deps;
     let pc = pcs.findByClientInstance(user_id, CLOUD_INSTANCE_ID);
     if (!pc) {
@@ -649,7 +661,22 @@ export class Registry {
         short_code: CLOUD_INSTANCE_SHORT_CODE,
       });
     }
-    const existing = mobiles.listByPc(pc.id)[0];
+    // card SOLO-SEAT (2026-12-10) — the seat is (this virtual PC row, the
+    // device's own uid), not the account. Before this, every device of one
+    // account got row [0] and its token, so they all shared ONE pairing id:
+    // `joinAndNotify` swapped the other device's socket out, and the shared
+    // audio key `${room}::${pairing}` (engine/audio-registry.ts
+    // `audioSessionKey`) disposed its live session — a phone recording a light
+    // record went dead mid-sentence, with no message, the moment the same
+    // account spoke on a second device. Contract: 04 §mobile:pair 「云端实例的座位」.
+    //   · no uid (a legacy client, or a malformed uid the schema dropped) →
+    //     row [0], exactly as before;
+    //   · a uid some row already carries → that row and its token, unrotated;
+    //   · a uid no row carries → a NEW row with a fresh token. A row whose
+    //     device_uid is NULL is never claimed: nothing says which device it was.
+    const rows = mobiles.listByPc(pc.id);
+    const claimedUid = device_uid?.trim() ?? '';
+    const existing = claimedUid === '' ? rows[0] : rows.find((m) => m.device_uid === claimedUid);
     if (existing) return { pc, mobile: existing, token: existing.mobile_token };
     const token = newToken();
     const mobile = mobiles.insert({
@@ -658,6 +685,7 @@ export class Registry {
       pc_device_id: pc.id,
       mobile_token: token,
       mobile_name: 'Phone',
+      device_uid: claimedUid !== '' ? claimedUid : null,
     });
     return { pc, mobile, token };
   }
@@ -669,9 +697,9 @@ export class Registry {
     return this.deps.pcs.findById(pc_id);
   }
 
-  /** Read-only token → row. Used by IT-13 to grade pc-absence writes on the
-   *  AUTH_TOKEN_EXPIRED refusal of pc:reconnect: an unresolved token must not
-   *  claim a slot. Deliberately NOT reconnectPc — that path setOnline(true) and
+  /** Read-only token → row. Used by IT-13 / NR-212 to find the row a pc-absence
+   *  write on the AUTH_TOKEN_EXPIRED refusal of pc:reconnect goes to: an
+   *  unresolved token writes nothing. Deliberately NOT reconnectPc — that path setOnline(true) and
    *  would mark a refused PC present. */
   findPcByToken(token: string): PcRecord | null {
     return this.deps.pcs.findByToken(token);

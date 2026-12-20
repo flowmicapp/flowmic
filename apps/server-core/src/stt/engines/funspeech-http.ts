@@ -96,7 +96,8 @@ export class FunspeechHttpEngine extends EventEmitter implements SttEngine {
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'fetch failed';
-      this.emit('error', new SttEngineError('STT_ENGINE_TIMEOUT', `FunSpeech fetch failed: ${msg}`, true));
+      // An SttEngineError is already coded by the fetch seam (engine-factory.ts sttDialFetch).
+      this.emit('error', err instanceof SttEngineError ? err : new SttEngineError('STT_ENGINE_TIMEOUT', `FunSpeech fetch failed: ${msg}`, true));
       return;
     }
 

@@ -138,8 +138,8 @@ fn a_zero_byte_required_file_counts_as_missing() {
 /// `scripts/install-local.mjs` has been enforcing for several versions.
 ///
 /// Read as DATA, not asserted in a comment — the technique
-/// `form_tests.rs::the_portable_exe_name_matches_what_publish_mjs_stages` uses
-/// against `publish.mjs`. Two quietly diverging answers to「what files does
+/// `form_tests.rs::the_portable_exe_name_matches_what_the_windows_publish_gates_stage` uses
+/// against `publish-windows-gates.mjs`. Two quietly diverging answers to「what files does
 /// FlowMic need」 is this repo's headline bug shape, and the divergence would only
 /// ever be discovered by shipping a swap that produced a broken install.
 #[test]

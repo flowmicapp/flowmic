@@ -59,12 +59,20 @@ Future<ImageSendFailure?> imageSendStoredPicture(
   if (c._host.noPcTarget) return c._raise(ImageSendFailure.noPcTarget);
   if (!c._host.canCompose) return c._raise(ImageSendFailure.notConnected);
 
+  final int myEpoch = ++c._sendEpoch;
   c._sending = true;
   // RV-97 ③ — one conclusion on screen at a time. The user asked again, so the
   // answer to 「上一次怎么样了」("how did the last one go") is about to be replaced.
   c._failure = null;
   c._failureCoveredIds = const <String>{};
   c._failureInstanceId = null;
+  _clearBatchSummaryState(c);
+  final OutboxDestination? startDest =
+      c._host.outbox.captureRedeemableDestination();
+  final String? startInstanceId = c._host.deliveryInstanceId;
+  final String? startAccount = c._accountIdentity?.call();
+  final int startScreenSerial = c._screenClosedSerial;
+  final int startAccountSerial = c._accountChangeSerial;
   c._host.deliveryNotify();
   try {
     c._setProgress(const ImageSendProgress(ImageSendStage.preparing));
@@ -72,6 +80,36 @@ Future<ImageSendFailure?> imageSendStoredPicture(
     // has no queue item and never had one (row_image_lookup.dart's header is the
     // argument for why that door exists).
     final Uint8List? bytes = await rowImageBytes(c._rowImages, note);
+    if (c._disposed) {
+      return null;
+    }
+    if (c._screenClosedSerial != startScreenSerial) {
+      _recordSinglePickAbort(
+        c,
+        reason: ImageBatchAbortReason.screenClosed,
+        instanceId: startInstanceId,
+        accountId: startAccount,
+      );
+      return null;
+    }
+    if (c._accountChangeSerial != startAccountSerial ||
+        c._accountIdentity?.call() != startAccount) {
+      _recordSinglePickAbort(
+        c,
+        reason: ImageBatchAbortReason.accountChanged,
+        instanceId: startInstanceId,
+        accountId: startAccount,
+      );
+      return null;
+    }
+    if (c._host.noPcTarget || _destinationSwitchedForSend(c, startDest)) {
+      _recordSingleTargetChangedAbort(
+        c,
+        startInstanceId,
+        accountId: startAccount,
+      );
+      return null;
+    }
     // 🔴 NOT a should-never-happen. The panel's tick box asks the same question,
     // but it asks it when the list loads, and the file can be gone by now.
     // `emptyFile` is the honest existing code (「这张图读不出内容」 / "this
@@ -101,16 +139,58 @@ Future<ImageSendFailure?> imageSendStoredPicture(
     // untouched file, so the rescue ladder MAY shrink an over-budget picture —
     // that is what it is for. Passing true would disable the ladder AND would be
     // claiming an original-image (原图) request nobody made.
-    return await c._send(bytes, note.thumbB64, original: false);
-  } finally {
-    c._sending = false;
-    // Identical to `pickAndSend`'s: a failure banner replaces the bar, and only
-    // the socket wait survives this frame (its inject:result / watchdog clears
-    // it).
-    if (c._failure != null ||
-        c.progress.value?.stage != ImageSendStage.waitingSocketAck) {
-      c._setProgress(null);
+    c._lastItemEntryId = null;
+    final ImageSendFailure? sendFail = await c._send(
+      bytes,
+      note.thumbB64,
+      original: false,
+      expectedDest: startDest,
+      expectedInstanceId: startInstanceId,
+      expectedAccount: startAccount,
+      stillValid: () =>
+          !c._disposed &&
+          c._sendEpoch == myEpoch &&
+          c._screenClosedSerial == startScreenSerial &&
+          c._accountChangeSerial == startAccountSerial,
+    );
+    if (sendFail == null &&
+        !c._disposed &&
+        c._sendEpoch == myEpoch &&
+        c._batchSummary == null &&
+        (c._lastItemEntryId == null ||
+            c._host.store.findById(c._lastItemEntryId!) == null)) {
+      final ImageBatchAbortReason? abortReason =
+          c._screenClosedSerial != startScreenSerial
+          ? ImageBatchAbortReason.screenClosed
+          : (c._accountChangeSerial != startAccountSerial ||
+                    c._accountIdentity?.call() != startAccount)
+              ? ImageBatchAbortReason.accountChanged
+              : (c._host.noPcTarget || _destinationSwitchedForSend(c, startDest))
+                  ? ImageBatchAbortReason.targetChanged
+                  : null;
+      if (abortReason != null) {
+        _recordSinglePickAbort(
+          c,
+          reason: abortReason,
+          instanceId: startInstanceId,
+          accountId: startAccount,
+        );
+      }
     }
-    c._host.deliveryNotify();
+    return sendFail;
+  } finally {
+    if (c._sendEpoch == myEpoch) {
+      c._sending = false;
+      // Identical to `pickAndSend`'s: a failure banner replaces the bar, and only
+      // the socket wait survives this frame (its inject:result / watchdog clears
+      // it).
+      if (!c._disposed) {
+        if (c._failure != null ||
+            c.progress.value?.stage != ImageSendStage.waitingSocketAck) {
+          c._setProgress(null);
+        }
+        c._host.deliveryNotify();
+      }
+    }
   }
 }

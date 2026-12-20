@@ -595,6 +595,14 @@ export function reconcileSchema(db: DatabaseSync): void {
     if (!usageEventCols.has('integrator_key_id')) {
       db.exec('ALTER TABLE usage_events ADD COLUMN integrator_key_id TEXT');
     }
+    // ── 2026-12-16 (NR-150): operation / recording / attempt / session kind ──
+    // SAME BLOCK, DDL ORDER, after integrator_key_id (the convergence test
+    // compares PRAGMA table_info element by element). Nullable TEXT, NO BACKFILL:
+    // only the frame that was metered knew these, and NULL says nobody recorded
+    // them. The argument is at the DDL (db/schema-usage-events.ts).
+    for (const col of ['operation_id', 'recording_id', 'attempt_id', 'session_kind']) {
+      if (!usageEventCols.has(col)) db.exec(`ALTER TABLE usage_events ADD COLUMN ${col} TEXT`);
+    }
   }
   // ── 2026-08-30 (gs-5): one_time_purchases.started_at, guarded ADD COLUMN ────
   //

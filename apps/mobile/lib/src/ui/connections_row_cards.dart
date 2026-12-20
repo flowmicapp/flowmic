@@ -490,3 +490,60 @@ Future<void> _enterNotesRouted(_ConnectionsPageState page) async {
   }
   return page._openCloud();
 }
+
+Widget _connectionsBatchSummaryBannerRouted(
+  _ConnectionsPageState page,
+  AppStrings s,
+) {
+  final ImageBatchSummary? summary = page.widget.batchSummary?.call();
+  if (summary == null || !summary.hasIssue) return const SizedBox.shrink();
+  final BannerQueue queue = BannerQueue()
+    ..push(
+      BannerItem(
+        id: BannerIds.imageBatchSummary,
+        severity: BannerSeverity.blocking,
+        message: s.imageBatchSummaryMessage(summary),
+        dismissible: true,
+        onAction: page.widget.onDismissBatchSummary,
+      ),
+    );
+  return BannerSlot(
+    key: const ValueKey<String>('connections.imageBatchSummary.slot'),
+    queue: queue,
+    strings: s,
+  );
+}
+
+Widget _connectionsPinMismatchNoticeRouted(
+  _ConnectionsPageState page,
+  AppStrings s,
+) => Container(
+  key: const ValueKey<String>('connections.pinMismatch'),
+  margin: const EdgeInsets.only(bottom: 10),
+  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+  decoration: BoxDecoration(
+    color: FlowMicColors.redSoft,
+    border: Border.all(color: FlowMicColors.red),
+    borderRadius: BorderRadius.circular(14),
+  ),
+  child: Row(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: <Widget>[
+      // 2026-08-01 owner:「颜色+图标组合，不能只靠颜色」("colour + icon
+      // combination, never colour alone").
+      Icon(Icons.gpp_bad_outlined, size: 18, color: FlowMicColors.red),
+      const SizedBox(width: 10),
+      Expanded(
+        child: Text(
+          key: const ValueKey<String>('connections.pinMismatch.text'),
+          s.pairError(page._pinMismatchCode),
+          style: TextStyle(
+            color: FlowMicColors.t1,
+            fontSize: 12.5,
+            height: 1.45,
+          ),
+        ),
+      ),
+    ],
+  ),
+);

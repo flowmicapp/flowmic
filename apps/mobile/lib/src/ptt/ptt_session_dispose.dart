@@ -23,6 +23,7 @@ extension PttSessionDispose on PttSession {
     endContinuous();
     // CR-7 — the scribe is deliberately NOT part of endContinuous (see it), so
     // the LAST exit closes it by name. Nothing can mint a row after this.
+    articles.attempts.disposeDiscardFence();
     articles.end();
     await _statusSub?.cancel();
     await _incomingSub?.cancel();
@@ -46,6 +47,7 @@ extension PttSessionDispose on PttSession {
     await _billingBudgetCtl.close();
     latestBudget.dispose(); // G-2c, the held half of the same frame
     paired.dispose();
+    authValid.dispose();
     connectedDeviceName.dispose();
     _pcPresence.dispose();
     // 49-2/49-3: `_holdOut` holds a timer ⇒ without cancelling it, it would

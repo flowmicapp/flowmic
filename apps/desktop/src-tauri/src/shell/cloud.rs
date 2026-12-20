@@ -42,6 +42,7 @@ use super::sidecar_ctl;
 pub struct CloudState {
     path: PathBuf,
     cfg: Mutex<CloudConfig>,
+    disk: Mutex<()>,
 }
 
 impl Default for CloudState {
@@ -56,7 +57,12 @@ impl CloudState {
     pub fn load() -> Self {
         let path = channel::cloud_config_path();
         let cfg = CloudConfig::load(&path);
-        Self { path, cfg: Mutex::new(cfg) }
+        Self { path, cfg: Mutex::new(cfg), disk: Mutex::new(()) }
+    }
+
+    #[cfg(test)]
+    fn from_path_for_test(path: PathBuf) -> Self {
+        Self { path, cfg: Mutex::new(CloudConfig::default()), disk: Mutex::new(()) }
     }
 
     pub fn snapshot(&self) -> CloudConfig {
@@ -71,16 +77,28 @@ impl CloudState {
     // (「which phone was admitted」⇒「which channel carries runtime traffic」) and is now asked there — see
     // `shell::current_channel`. This file answers only 「can this cloud key be used」.
 
+    fn update_with(
+        &self,
+        f: impl FnOnce(&mut CloudConfig),
+        save: impl FnOnce(&CloudConfig, &std::path::Path) -> Result<(), String>,
+    ) -> CloudConfig {
+        let _disk = self.disk.lock().unwrap_or_else(|p| p.into_inner());
+        let snap = {
+            let mut g = self.cfg.lock().unwrap_or_else(|p| p.into_inner());
+            f(&mut g);
+            g.clone()
+        };
+        if let Err(e) = save(&snap, &self.path) {
+            forensic::record("cloud", &format!("config save FAILED: {e}"));
+        }
+        snap
+    }
+
     /// Mutate + persist under one lock, returning the new snapshot. A save failure
     /// is recorded (the in-memory state still moves — the user's action took
     /// effect for this session and the log says the disk write did not).
     fn update(&self, f: impl FnOnce(&mut CloudConfig)) -> CloudConfig {
-        let mut g = self.cfg.lock().unwrap_or_else(|p| p.into_inner());
-        f(&mut g);
-        if let Err(e) = g.save(&self.path) {
-            forensic::record("cloud", &format!("config save FAILED: {e}"));
-        }
-        g.clone()
+        self.update_with(f, |g, p| g.save(p).map_err(|e| e.to_string()))
     }
 
     /// C7 — retire a stored relay address that this product no longer hands out.
@@ -93,9 +111,19 @@ impl CloudState {
     /// and write under ONE lock so two windows reading at once cannot both migrate
     /// and log the same rewrite twice.
     fn migrate_endpoint(&self, canonical: &str, legacy: &[String]) -> Option<EndpointMigration> {
-        let mut g = self.cfg.lock().unwrap_or_else(|p| p.into_inner());
-        let migration = cloud_endpoint::migrate(&mut g, canonical, legacy)?;
-        if let Err(e) = g.save(&self.path) {
+        // Pre-check under `cfg` alone (then drop it) so no-op page mounts never
+        // contend on `disk` while still keeping strict `disk -> cfg` write order.
+        {
+            let g = self.cfg.lock().unwrap_or_else(|p| p.into_inner());
+            cloud_endpoint::plan_migration(&g.endpoint, canonical, legacy)?;
+        }
+        let _disk = self.disk.lock().unwrap_or_else(|p| p.into_inner());
+        let (migration, snap) = {
+            let mut g = self.cfg.lock().unwrap_or_else(|p| p.into_inner());
+            let migration = cloud_endpoint::migrate(&mut g, canonical, legacy)?;
+            (migration, g.clone())
+        };
+        if let Err(e) = snap.save(&self.path) {
             // The value moved in memory for this session and the disk did not:
             // say so, exactly like `update` does. The next launch will simply see
             // the retired address again and re-run this.
@@ -201,52 +229,75 @@ pub fn emit_state(app: &AppHandle) {
 /// code, and that code changed while this sentence could not (反 façade ④).
 /// What pins the current claim is [`RefusalAuthority`]: the producer now has to
 /// say which conversation it belongs to, and the compiler makes it say so.
-pub fn auth_failure_hook(app: &AppHandle) -> AuthFailureHook {
+pub(in crate::shell) fn handle_auth_failure_in(
+    (code, authority, refused_jwt): (&str, RefusalAuthority, Option<&str>),
+    update_cfg: impl FnOnce(&mut dyn FnMut(&mut CloudConfig)),
+    mut on_withdraw: impl FnMut(),
+    clear_slot: impl FnOnce(),
+    reconcile: impl FnOnce(),
+    emit: impl FnOnce(),
+) {
+    let account_code = is_account_auth_failure(code) || code == "auth:expired";
+    let account_level = account_code && authority == RefusalAuthority::IdentityHandshake;
+    let mut accepted = false;
+    update_cfg(&mut |c| {
+        if !auth_failure_accepts_key(c.jwt.as_deref(), refused_jwt) {
+            return;
+        }
+        accepted = true;
+        if account_level {
+            c.clear_key(Some(code));
+            on_withdraw();
+        } else {
+            c.auth_error = Some(code.to_string());
+        }
+    });
+    if !accepted {
+        forensic::record(
+            "cloud",
+            &format!("stale auth refusal ignored ({code}): active Cloud Key changed"),
+        );
+        if stale_handshake_clears_slot(authority) {
+            clear_slot();
+            reconcile();
+        }
+        return;
+    }
+    forensic::record(
+        "cloud",
+        &format!(
+            "relay refused identity ({code}) — account_level={account_level} \
+             (code_is_account={account_code} authority={authority:?})"
+        ),
+    );
+    eprintln!("[flowmic] cloud relay refused identity: {code}");
+    if authority == RefusalAuthority::IdentityHandshake {
+        clear_slot();
+        reconcile();
+    }
+    emit();
+}
+
+pub fn auth_failure_hook(app: &AppHandle, refused_jwt: Option<String>, session_tag: u64) -> AuthFailureHook {
     let app = app.clone();
     Arc::new(move |code: &str, authority: RefusalAuthority| {
         let app = app.clone();
         let code = code.to_string();
+        let refused_jwt = refused_jwt.clone();
         std::thread::spawn(move || {
-            // 🔴 TWO CONDITIONS, NOT ONE — and the second one is the fix.
-            // `is_account_auth_failure` answers 「is this code about an account」.
-            // It does NOT answer 「did whoever asked have any way of knowing」.
-            // A device-page verb does not: it never sees the handshake, so on a
-            // cold start it reports AUTH_TOKEN_INVALID for a credential the
-            // relay accepts milliseconds later. Four measured sign-outs came
-            // from treating those two questions as one (RefusalAuthority).
-            let account_code = is_account_auth_failure(&code) || code == "auth:expired";
-            let account_level = account_code && authority == RefusalAuthority::IdentityHandshake;
-            forensic::record(
-                "cloud",
-                &format!(
-                    "relay refused identity ({code}) — account_level={account_level} \
-                     (code_is_account={account_code} authority={authority:?})"
-                ),
+            let state: State<CloudState> = app.state();
+            handle_auth_failure_in(
+                (&code, authority, refused_jwt.as_deref()),
+                |apply| {
+                    state.update(|c| apply(c));
+                },
+                withdraw_cloud_sessions,
+                || {
+                    let _ = super::channel_session::clear_cloud_if_tag(&app, session_tag);
+                },
+                || sidecar_ctl::reconcile_cloud(&app),
+                || emit_state(&app),
             );
-            eprintln!("[flowmic] cloud relay refused identity: {code}");
-            {
-                let state: State<CloudState> = app.state();
-                state.update(|c| {
-                    if account_level {
-                        // Drop the key, keep the channel + endpoint: logged out, LOUDLY.
-                        c.clear_key(Some(&code));
-                    } else {
-                        c.auth_error = Some(code.clone());
-                    }
-                });
-            }
-            // D-MKT-21 — the key is gone, so no session built on it may dial again.
-            if account_level {
-                withdraw_cloud_sessions();
-            }
-            // Tear the dead session down so nothing pretends to be connected —
-            // but ONLY when the handshake itself was refused. A verb's refusal
-            // says nothing about the transport, and dropping the socket over one
-            // used to kill a session whose handshake ack was already in flight.
-            if authority == RefusalAuthority::IdentityHandshake {
-                sidecar_ctl::drop_socket(&app);
-            }
-            emit_state(&app);
         });
     })
 }
@@ -306,7 +357,7 @@ pub fn cloud_status(
 #[tauri::command]
 pub fn cloud_save_key(app: AppHandle, key: String, endpoint: String) -> CloudStatusDto {
     let key = key.trim().to_string();
-    let endpoint = endpoint.trim().to_string();
+    let endpoint = normalise_stored_endpoint(&endpoint);
     if !channel::is_jwt_shaped(&key) || endpoint.is_empty() {
         let state: State<CloudState> = app.state();
         forensic::record("cloud", "Cloud Key rejected locally (not JWT-shaped / no endpoint)");
@@ -316,49 +367,95 @@ pub fn cloud_save_key(app: AppHandle, key: String, endpoint: String) -> CloudSta
             }
             c.auth_error = Some(KEY_MALFORMED.to_string());
         });
-        return publish_config_change(&app, cfg);
+        sidecar_ctl::reconcile_cloud(&app);
+        let out = dto(&app, &cfg);
+        emit_state(&app);
+        return out;
     }
     store_verified_key(&app, &key, &endpoint)
 }
 
-/// Store a key we have ALREADY decided is good, the way the paste form stores
-/// one — and it is the same code, not the same shape.
-///
-/// 🔴 THIS EXISTS SO THE BROWSER SIGN-IN CANNOT DRIFT FROM THE PASTE. Everything
-/// downstream of a signed-in PC hangs off this one transition: the DPAPI wrap,
-/// the `key_set` flip that `use-cloud-account.ts` watches to fetch `/api/me`,
-/// the account card, the relay dial. A second 「now store the token」 path that
-/// merely LOOKED like this one would work on the day it was written and would
-/// then be the place a later fix gets applied to only once.
-///
-/// Callers: `cloud_save_key` (paste) and `shell/cloud_signin.rs` (browser).
-pub fn store_verified_key(app: &AppHandle, key: &str, endpoint: &str) -> CloudStatusDto {
-    let state: State<CloudState> = app.state();
-    // The HEAD ONLY, six characters — enough to tell two keys apart in a support
-    // log, useless to anyone who reads the file. The rule the whole auth surface
-    // follows: a credential never appears in a line that outlives it.
-    let head: String = key.chars().take(6).collect();
-    forensic::record("cloud", &format!("Cloud Key saved (head={head}) endpoint={endpoint}"));
-    publish_config_change(app, state.update(|c| c.set_key(key, endpoint)))
+fn auth_failure_accepts_key(held: Option<&str>, refused: Option<&str>) -> bool {
+    refused.is_some() && held == refused
 }
 
-/// The tail every cloud-config change shares: tell both windows, and dial if the
-/// config can now dial.
-///
-/// owner 2026-07-30 ②: the dial no longer waits for `cfg.active`. That flag was
-/// moved by the device page's channel select, and with the select gone a key
-/// pasted while the flag said 'lan' would have been stored and never dialed until
-/// the next restart — a silent nothing-happened on the one button whose entire
-/// purpose is to bring the relay up. Both channels are resident (GA-28), so the
-/// honest rule is the one that has no third input: a usable key ⇒ dial it.
-fn publish_config_change(app: &AppHandle, cfg: CloudConfig) -> CloudStatusDto {
-    // Card E-D: a locally-expired key dials too; the relay judges it.
-    let redial = cfg.readiness(channel::now_secs()).is_dialable();
+fn stale_handshake_clears_slot(authority: RefusalAuthority) -> bool {
+    authority == RefusalAuthority::IdentityHandshake
+}
+
+/// Normalise a stored endpoint: trim whitespace and trailing slashes, and ASCII-lowercase
+/// only scheme + authority while preserving case-sensitive URL path segments (`A8`/`B8b`).
+pub(crate) fn normalise_stored_endpoint(endpoint: &str) -> String {
+    let trimmed = endpoint.trim().trim_end_matches('/');
+    let Some(scheme_end) = trimmed.find("://") else {
+        return trimmed.to_ascii_lowercase();
+    };
+    let (scheme, after_scheme) = trimmed.split_at(scheme_end);
+    let rest = &after_scheme[3..];
+    let split = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(split);
+    format!(
+        "{}://{}{}",
+        scheme.to_ascii_lowercase(),
+        authority.to_ascii_lowercase(),
+        tail
+    )
+}
+
+fn same_account(prev_key: &str, new_key: &str) -> bool {
+    if prev_key == new_key {
+        return true;
+    }
+    match (channel::decode_subject(prev_key), channel::decode_subject(new_key)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
+pub(crate) fn cloud_slot_matches(
+    slot_jwt: Option<&str>,
+    slot_endpoint: Option<&str>,
+    cfg_jwt: Option<&str>,
+    cfg_endpoint: &str,
+) -> bool {
+    let Some(cfg_key) = cfg_jwt else {
+        return false;
+    };
+    let cfg_ep = normalise_stored_endpoint(cfg_endpoint);
+    if cfg_ep.is_empty() {
+        return false;
+    }
+    slot_endpoint
+        .map(normalise_stored_endpoint)
+        .is_some_and(|ep| ep == cfg_ep)
+        && slot_jwt.is_some_and(|k| same_account(k, cfg_key))
+}
+
+/// Store a verified Cloud Key + endpoint under `CloudState`, then reconcile the
+/// Cloud slot against the persisted config (`cloud_save_key` and `shell/cloud_signin.rs`).
+pub fn store_verified_key(app: &AppHandle, key: &str, endpoint: &str) -> CloudStatusDto {
+    let state: State<CloudState> = app.state();
+    let endpoint = normalise_stored_endpoint(endpoint);
+    let head: String = key.chars().take(6).collect();
+    forensic::record("cloud", &format!("Cloud Key saved (head={head}) endpoint={endpoint}"));
+    let mut identity_changed = false;
+    let cfg = state.update(|c| {
+        if !cloud_slot_matches(c.jwt.as_deref(), Some(&c.endpoint), Some(key), &endpoint) {
+            identity_changed = true;
+            withdraw_cloud_sessions();
+        }
+        c.set_key(key, &endpoint);
+    });
+    if identity_changed {
+        sidecar_ctl::clear_cloud_for_identity_change(app);
+    }
+    if cfg.readiness(channel::now_secs()).is_dialable() {
+        crate::socket::redial::reset_for_new_key(Channel::Cloud);
+        crate::socket::dial_slot::DialSlots::global().allow_probe_now(Channel::Cloud, "endpoint or key change");
+    }
+    sidecar_ctl::reconcile_cloud(app);
     let out = dto(app, &cfg);
     emit_state(app);
-    if redial {
-        sidecar_ctl::ensure_dialed(app, Channel::Cloud);
-    }
     out
 }
 
@@ -663,25 +760,19 @@ pub fn cloud_verification_resend(state: State<'_, CloudState>) -> VerificationRe
 #[tauri::command]
 pub fn cloud_clear_key(app: AppHandle) -> CloudStatusDto {
     let state: State<CloudState> = app.state();
-    let cfg = state.update(|c| c.clear_key(None));
+    // D-MKT-21 — withdraw BEFORE releasing CloudState so a concurrent sign-in
+    // cannot have its newly stored session withdrawn out of order.
+    let cfg = state.update(|c| {
+        c.clear_key(None);
+        withdraw_cloud_sessions();
+    });
     forensic::record("cloud", "Cloud Key cleared (user sign-out)");
-    // D-MKT-21 — before the slot empties, so the session in it closes as final, and
-    // so a session in no slot (a lingering W8-2 one) is reached too. Without this the
-    // closed session's polling thread kept presenting the key above every ~65 s.
-    withdraw_cloud_sessions();
-    // No key ⇒ nothing dialable, whatever any stored flag says. Drop the session
-    // rather than leave a socket running on a credential this PC no longer holds —
-    // this used to be conditional on `cfg.active`, which since owner 2026-07-30 ②
-    // nothing can move, so a signed-out relay could have stayed connected.
-    //
-    // RV-58 — this line used to say 「the credential the user just revoked」. It was not revoked and cannot
-    // be: a Cloud Key is a stateless JWT and there is no server-side revocation yet
-    // (W4-4), so signing out DELETES THE LOCAL COPY and the key stays valid until its
-    // own `exp` — which is exactly what the confirm copy promises the user
-    // (「delete the local one, paste it again and it comes back」). The comment was quietly claiming a security
-    // property this build does not have, and a comment is an assertion like any other.
-    sidecar_ctl::drop_socket(&app);
+    sidecar_ctl::reconcile_cloud(&app);
     let out = dto(&app, &cfg);
     emit_state(&app);
     out
 }
+
+#[cfg(test)]
+#[path = "cloud_tests.rs"]
+mod tests;

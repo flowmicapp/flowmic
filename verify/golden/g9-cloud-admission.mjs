@@ -11,7 +11,7 @@
 
 import {
   SERVER_DIST,
-  connect, ack, startSaasServer, verifyRegisteredEmail, mailFileDir, mailFileEnv, PASS, FAIL,
+  connect, ack, once, startSaasServer, verifyRegisteredEmail, mailFileDir, mailFileEnv, PASS, FAIL,
 } from './harness.mjs';
 
 export const G9 = {
@@ -71,6 +71,38 @@ export const G9 = {
         if (p2.pc_id !== p1.pc_id || p2.pairing_id !== p1.pairing_id) {
           return FAIL(`re-admission not idempotent: ${JSON.stringify([p1.pc_id, p1.pairing_id, p2.pc_id, p2.pairing_id])}`);
         }
+        // 4b. card SOLO-SEAT — the seat is the DEVICE (its `device_uid`), not the
+        //     account. Steps 3-4 above send no uid and stay exactly as they were
+        //     (legacy clients: row [0]). Here two devices of the SAME account
+        //     must get two pairing ids and BOTH stay connected; before this card
+        //     the second admission closed the first device's socket.
+        //     Liveness is read with a round trip on each socket AFTER the other's
+        //     admission was acked: a socket the server closed during that
+        //     admission can never answer, so this is an ordering barrier, not a
+        //     race window.
+        const uidA = `mb-${'a'.repeat(16)}`;
+        const uidB = `mb-${'b'.repeat(16)}`;
+        const dA = await connect(url, { jwt });
+        const pA = await ack(dA, 'mobile:pair', { cloud_instance: true, device_uid: uidA });
+        const dB = await connect(url, { jwt });
+        const pB = await ack(dB, 'mobile:pair', { cloud_instance: true, device_uid: uidB });
+        const aliveA = await ack(dA, 'settings:list', {}).then(() => dA.connected, () => false);
+        const aliveB = await ack(dB, 'settings:list', {}).then(() => dB.connected, () => false);
+        // Same device again (same uid, new socket) → same seat, and ITS old socket is the one closed.
+        // `once` waits up to the harness liveness CEILING, and is armed before the admission that closes it.
+        const aClosed = once(dA, 'disconnect').then(() => true, () => false);
+        const dA2 = await connect(url, { jwt });
+        const pA2 = await ack(dA2, 'mobile:pair', { cloud_instance: true, device_uid: uidA });
+        const oldAClosed = await aClosed;
+        const aliveB2 = dB.connected;
+        dA.disconnect(); dA2.disconnect(); dB.disconnect();
+        // Liveness first: it is the user-visible harm (a recording device going dead).
+        if (!aliveA || !aliveB) return FAIL(`SOLO-SEAT: a device was disconnected by the other's admission (A alive=${aliveA}, B alive=${aliveB})`);
+        if (pA.pc_id !== p1.pc_id || pB.pc_id !== p1.pc_id) return FAIL(`SOLO-SEAT: devices landed on different cloud PCs: ${JSON.stringify([p1.pc_id, pA.pc_id, pB.pc_id])}`);
+        if (pA.pairing_id === pB.pairing_id) return FAIL(`SOLO-SEAT: two device uids share one seat (${pA.pairing_id}) — one device evicts the other`);
+        if (pA.pairing_id === p1.pairing_id || pB.pairing_id === p1.pairing_id) return FAIL('SOLO-SEAT: a uid-bearing device claimed the NULL-uid legacy row');
+        if (pA2.pairing_id !== pA.pairing_id || pA2.mobile_token !== pA.mobile_token) return FAIL('SOLO-SEAT: the same device uid did not get its same seat and token back');
+        if (oldAClosed !== true || !aliveB2) return FAIL(`SOLO-SEAT: same-device swap wrong (old A closed=${oldAClosed}, B alive=${aliveB2})`);
         // 5. Quota face finite AS THIS ACCOUNT. Until 2026-07-31 (R4 ④ / owner A3)
         //    this line carried no Authorization header at all and still got a 200,
         //    because the saas server resolved every http caller to the constant
@@ -107,7 +139,7 @@ export const G9 = {
         const anonBody = await anonRes.text();
         if (!anonBody.includes('AUTH_ACCOUNT_REQUIRED')) return FAIL(`anonymous refusal is not named: ${anonBody}`);
         if (anonBody.includes('default')) return FAIL(`anonymous refusal leaked a user id: ${anonBody}`);
-        return PASS(`REST register+login → JWT handshake cloud pair (FlowMic Cloud, pc_online:false, role:active); re-admission idempotent (same pc/pairing); quota finite as THIS account via the PRODUCTION route /api/cloud/summary (stt limit ${limit}min); 🔴 M5: the mock billing gateway is NOT served on saas (404 naming it, under a valid Bearer — GATE 3, not a false negative); anonymous summary 401 AUTH_ACCOUNT_REQUIRED naming no user`);
+        return PASS(`REST register+login → JWT handshake cloud pair (FlowMic Cloud, pc_online:false, role:active); re-admission idempotent (same pc/pairing); SOLO-SEAT: two device uids → two seats, both stay connected, same uid → same seat and only its own old socket closed; quota finite as THIS account via the PRODUCTION route /api/cloud/summary (stt limit ${limit}min); 🔴 M5: the mock billing gateway is NOT served on saas (404 naming it, under a valid Bearer — GATE 3, not a false negative); anonymous summary 401 AUTH_ACCOUNT_REQUIRED naming no user`);
       } catch (e) {
         return FAIL(`threw: ${e.message}`);
       } finally {

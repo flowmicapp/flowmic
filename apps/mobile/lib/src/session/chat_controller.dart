@@ -71,6 +71,7 @@ import '../ui/haptics.dart' show FlowMicHaptics;
 import 'ai_compose_controller.dart';
 import 'asr_health.dart';
 import 'backfill_runner.dart';
+import 'recording_route.dart' show routeChannelWire; // KL-3 (chat_article_completion.dart)
 import 'compose_gate.dart';
 import 'delivery_link_up.dart';
 import 'delivery_outbox.dart';
@@ -87,7 +88,10 @@ import 'pending_recovery.dart';
 import 'pending_recovery_store.dart';
 import 'pairing_success_notice.dart';
 import 'pc_presence.dart';
+import 'image_downscale.dart';
 import 'image_send_controller.dart';
+import 'image_thumbnail.dart';
+import 'image_upload.dart';
 import 'manual_delivery.dart';
 import 'platform_device_info.dart';
 import 'platform_image_picker.dart';
@@ -194,6 +198,7 @@ class ChatController extends ChangeNotifier
     this.appSettings,
     this.llmCapability,
     this.phonePrefs,
+    String? Function()? accountIdentity,
     ComposeGate? composeGate,
     ImagePickerPort? imagePicker,
     DateTime Function()? clock,
@@ -209,10 +214,15 @@ class ChatController extends ChangeNotifier
     @visibleForTesting int Function()? recoveryClock,
     @visibleForTesting Future<void> Function(Duration)? recoverySleep,
     @visibleForTesting Timer Function(Duration, void Function())? recoveryRetryTimer,
+    @visibleForTesting Duration? deliveryResultTimeout,
+    @visibleForTesting ImageUploadPoster? imageUploadPoster,
+    @visibleForTesting ThumbnailEncoder? imageThumbnailEncoder,
+    @visibleForTesting ImageDownscaler? imageDownscaler,
   }) : _recoveryTimeouts = recoveryTimeouts,
        _recoveryClock = recoveryClock,
        _recoverySleep = recoverySleep,
        _recoveryRetryTimer = recoveryRetryTimer,
+       _accountIdentity = accountIdentity,
        favorites = FavoritesStore(prefs: localPrefs),
        awayGaps = ArticleAwayGapStore(prefs: localPrefs), // NR-213
        composeGate =
@@ -225,6 +235,10 @@ class ChatController extends ChangeNotifier
       outboxBlobs: outboxBlobs,
       imagePicker: imagePicker,
       clock: clock,
+      deliveryResultTimeout: deliveryResultTimeout,
+      imageUploadPoster: imageUploadPoster,
+      imageThumbnailEncoder: imageThumbnailEncoder,
+      imageDownscaler: imageDownscaler,
     );
     _wireSubscriptions();
   }
@@ -253,6 +267,7 @@ class ChatController extends ChangeNotifier
   void _onRetainedAudioNotice() => onRetainedAudioNoticeRouted(this);
 
   final PttSession session;
+  final String? Function()? _accountIdentity;
   /// Card PAIR-SUCCESS — raised by main.dart from the connections page's deliberate-entry funnel only.
   late final PairingSuccessNotice pairingSuccess = PairingSuccessNotice(onChanged: notifyUi);
   /// Card LLM-NOTICE — the PC's `capability.llm` (settings/llm_capability.dart):
@@ -626,6 +641,21 @@ class ChatController extends ChangeNotifier
   /// and a top-level function is not an instance member (chat_notices.dart §2).
   void notifyUi() => notifyListeners();
 
+  /// Whether someone is actively watching this link (long recording OR floating
+  /// button) so reconnect give-up / forced session-lost exits must defer.
+  bool get isLinkWatched =>
+      session.continuousStillCapturing || _floatBubbleActive;
+
+  void setFloatBubbleActive(bool active, {bool notify = true}) {
+    if (_floatBubbleActive == active) return;
+    _floatBubbleActive = active;
+    if (!active) {
+      _stopHeldLadderRouted(this);
+      if (!_disposed) session.releaseCooldown.repoll();
+    }
+    if (notify && !_disposed) notifyUi();
+  }
+
   // Window C-5 — per-EVENT-type-banner auto-hide bookkeeping. Keyed by
   // [BannerIds]; body in chat_transient_banner_timers.dart. Fields (not just
   // logic) live here because a `part of` file cannot reopen a class — the same
@@ -704,6 +734,7 @@ class ChatController extends ChangeNotifier
   // `notifyListeners`).
   @override
   Future<void> dispose() async {
+    _disposed = true;
     await disposeRouted(this);
     super.dispose();
   }

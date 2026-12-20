@@ -20,6 +20,197 @@
 
 part of 'image_send_controller.dart';
 
+const Object _unsetFailureInstance = Object();
+
+Map<String, Object?> _requestJsonWithTarget(
+  Map<String, Object?> base,
+  String? targetPcId,
+) {
+  final Map<String, Object?> copy = Map<String, Object?>.of(base);
+  if (targetPcId != null && targetPcId.isNotEmpty) {
+    copy['target_pc_id'] = targetPcId;
+  } else {
+    copy.remove('target_pc_id');
+  }
+  return copy;
+}
+
+bool _imageAlreadySentOrSettled(
+  ImageSendController c,
+  String entryId,
+  String? requestId, {
+  required bool durable,
+}) =>
+    (c._host.store.findById(entryId)?.status == EntryStatus.injected) ||
+    (durable &&
+        requestId != null &&
+        requestId.isNotEmpty &&
+        c._host.outbox.isInflightOrTerminal(requestId));
+
+bool _releaseIfAlreadySettled(
+  ImageSendController c,
+  String entryId,
+  String requestId, {
+  required bool durable,
+}) {
+  if (!_imageAlreadySentOrSettled(c, entryId, requestId, durable: durable)) {
+    return false;
+  }
+  unawaited(c._firstFrame(requestId, out: false));
+  _setBatchOutcome(
+    c,
+    _batchOutcomeFromSettledStoreOrCache(
+      c,
+      entryId: entryId,
+      requestId: requestId,
+    ),
+  );
+  c._failure = null;
+  return true;
+}
+
+ImageSendFailure? _finishHttpFailureOutcome(
+  ImageSendController c, {
+  required TimelineEntry entry,
+  required String? reqId,
+  required bool retryable,
+  required bool fromBatch,
+  required ImageSendFailure failure,
+  String? detail,
+  int? retryAfterMs,
+  required Set<String> covers,
+  required Object? instanceId,
+}) {
+  if (_reconcileAbortedInFlightHttpOutcome(
+    c,
+    entryId: entry.id,
+    reqId: reqId,
+    ok: false,
+    retryable: retryable,
+  )) {
+    return null;
+  }
+  if (fromBatch && !c._inBatchMode) {
+    final ImageBatchSummary? s = c._batchSummary;
+    if (s != null && entry.id.isNotEmpty) {
+      if (retryable && reqId != null) {
+        c._batchSummaryPendingEntryToReq[entry.id] = reqId;
+      } else {
+        c._batchSummaryPendingEntryToReq.remove(entry.id);
+      }
+    }
+    if (!c._disposed) c._host.deliveryNotify();
+    return null;
+  }
+  _setBatchOutcome(
+    c,
+    _BatchEmitResult.failed(
+      retryableEntryId: retryable ? entry.id : null,
+      retryableRequestId: reqId,
+    ),
+  );
+  return c._raise(
+    failure,
+    detail: detail,
+    retryAfterMs: retryAfterMs,
+    covers: covers,
+    instanceId: instanceId,
+  );
+}
+
+void _applyHttpStoreResult(
+  ImageSendController c, {
+  InjectResult? verdict,
+  String? entryId,
+  String? failureReason,
+}) {
+  if (c._host.store.isDisposed) return;
+  if (verdict != null) {
+    c._delivery.applyInjectResult(verdict, c._host.store);
+    return;
+  }
+  c._host.store.applyInjectResult(
+    correlationId: entryId!,
+    ok: false,
+    failureReason: failureReason,
+  );
+}
+
+ImageSendFailure? _failNonDurableHold(
+  ImageSendController c,
+  TimelineEntry entry,
+  Set<String> covers, {
+  String? detail,
+  Object? instanceId = _unsetFailureInstance,
+}) {
+  _applyHttpStoreResult(
+    c,
+    entryId: entry.id,
+    failureReason: 'PC_UNREACHABLE',
+  );
+  return c._raise(
+    ImageSendFailure.pcUnreachable,
+    detail: detail,
+    covers: covers,
+    instanceId: instanceId,
+  );
+}
+
+/// Verify [frozenDest] against the live connection via
+/// [DeliveryOutboxFirstFrameTarget.resolveFirstFrameTarget] right before an
+/// image first frame leaves. When held with a durable item, releases the claim
+/// and leaves the item queued for its frozen destination; without a durable
+/// item, settles the row failed and raises the non-durable unreachable failure.
+({bool send, String? pcId, ImageSendFailure? failure})
+    _imageResolveFirstFrameTarget(
+  ImageSendController c,
+  OutboxDestination? frozenDest,
+  String requestId, {
+  required TimelineEntry entry,
+  required bool durable,
+  Object? instanceId = _unsetFailureInstance,
+}) {
+  if (frozenDest == null) {
+    return (send: true, pcId: c._host.targetPcId, failure: null);
+  }
+  final FirstFrameTarget target =
+      c._host.outbox.resolveFirstFrameTarget(frozenDest);
+  if (target.send) {
+    return (send: true, pcId: target.targetPcId, failure: null);
+  }
+  c._firstFrame(requestId, out: false);
+  diag('image.first_frame_held', <String, Object?>{
+    'request_id': requestId,
+    'reason': target.holdReason!.name,
+    'durable': durable,
+  });
+  if (!durable) {
+    return (
+      send: false,
+      pcId: null,
+      failure: _failNonDurableHold(
+        c,
+        entry,
+        <String>{requestId, entry.id},
+        instanceId: instanceId,
+      ),
+    );
+  }
+  final bool retryableHold =
+      target.holdReason != OutboxAddressRefusal.differentMachine &&
+      target.holdReason != OutboxAddressRefusal.legacyPairingMismatch &&
+      c._host.outbox.isEntryOwed(entry.id);
+  _setBatchOutcome(
+    c,
+    _BatchEmitResult.failed(
+      retryableEntryId: retryableHold ? entry.id : null,
+      retryableRequestId: requestId,
+    ),
+  );
+  if (!c._disposed) c._host.deliveryNotify();
+  return (send: false, pcId: null, failure: null);
+}
+
 /// The LAN http delivery (RCA-v3). The response body IS the verdict; the row
 /// settles through the SAME InjectResult path the socket mirror uses (its
 /// field names match inject:result deliberately), so a mirror frame arriving
@@ -34,7 +225,11 @@ Future<ImageSendFailure?> imageSendViaHttp(
   /// drain will ever carry them, so a transport failure really is "the
   /// picture was never sent" (「图片没有发出」). See the unreachable arm.
   required bool durable,
+  OutboxDestination? destination,
+  Object? instanceId = _unsetFailureInstance,
+  bool Function()? isAborted,
 }) async {
+  final bool fromBatch = c._inBatchMode;
   final Map<String, Object?> item = c._host.syncGate.wireItem(entry);
   final Map<String, Object?> requestJson = request.toJson();
   // 🔴 THE QUEUE ITEM MUST BE SETTLED BY THIS PATH TOO.
@@ -49,6 +244,7 @@ Future<ImageSendFailure?> imageSendViaHttp(
   // matter how long it takes, everything must be delivered" 「不管时间多久，
   // 全部都要投递」). `request.requestId` is the item's own key, never re-minted.
   final String? correlation = request.requestId;
+  final bool lateOkTrackable = correlation != null && correlation.isNotEmpty;
   // 🔴 RV-97 ② — the two ids a later `inject:result` can echo for THIS
   // delivery (A-58: `request_id` primary, `entry_id` fallback). Every banner
   // raised below carries them, so the one thing that can prove the banner
@@ -68,19 +264,108 @@ Future<ImageSendFailure?> imageSendViaHttp(
       retryAfterMs: retryAfterMs,
     );
   }
+  LanImageIngress activeIngress = ingress;
+  Map<String, Object?> activeRequestJson = requestJson;
   ImageUploadResult result = const ImageUploadResult(ImageUploadStatus.unreachable);
+  bool routeLeftLan = false;
   // One immediate retry on a fresh connection: the first attempt after the
   // photo picker may race OS network wake-up; a second connection is cheap
   // and deterministic. Further retries are the user's call — the banner says
   // exactly what happened.
   for (int attempt = 0; attempt < 2; attempt++) {
+    if (isAborted?.call() == true) {
+      if (attempt > 0) {
+        if (correlation != null && correlation.isNotEmpty) {
+          unawaited(c._firstFrame(correlation, out: false));
+        }
+        final bool retryable = lateOkTrackable;
+        final bool handled = _reconcileAbortedInFlightHttpOutcome(
+          c,
+          entryId: entry.id,
+          reqId: correlation,
+          ok: false,
+          retryable: retryable,
+        );
+        if (!durable && !c._host.store.isDisposed) {
+          if (!handled && !fromBatch) {
+            return _failNonDurableHold(
+              c,
+              entry,
+              covers,
+              instanceId: instanceId,
+            );
+          }
+          _applyHttpStoreResult(
+            c,
+            entryId: entry.id,
+            failureReason: 'PC_UNREACHABLE',
+          );
+        }
+        if (!handled) {
+          _setBatchOutcome(
+            c,
+            _BatchEmitResult.failed(
+              retryableEntryId: retryable ? entry.id : null,
+              retryableRequestId: correlation,
+            ),
+          );
+        }
+        if (!c._disposed) c._host.deliveryNotify();
+      } else {
+        await _retireAbortedBeforeSend(
+          c,
+          requestId: correlation,
+          entryId: entry.id,
+        );
+      }
+      return null;
+    }
+    if (attempt > 0) {
+      if (_imageAlreadySentOrSettled(
+        c,
+        entry.id,
+        correlation,
+        durable: durable,
+      )) {
+        break;
+      }
+      final FirstFrameTarget? recheck = destination == null
+          ? null
+          : c._host.outbox.resolveFirstFrameTarget(destination);
+      if (recheck != null && !recheck.send) {
+        break;
+      }
+      final LanImageIngress? nextIngress = c._host.lanImageIngress;
+      final ServerChannel? liveChan = c._liveChannel();
+      if (nextIngress == null ||
+          (liveChan != null && liveChan != ServerChannel.lan)) {
+        routeLeftLan = true;
+        diag('image.http_retry_left_lan', <String, Object?>{
+          'request_id': request.requestId,
+          'entry_id': entry.id,
+        });
+        break;
+      }
+      activeIngress = nextIngress;
+      activeRequestJson = _requestJsonWithTarget(
+        requestJson,
+        recheck != null ? recheck.targetPcId : c._host.targetPcId,
+      );
+    }
+    if (c._inBatchMode && c._activeBatch != null && attempt == 0) {
+      c._activeBatch!
+        ..inFlightRequestId = request.requestId
+        ..inFlightEntryId = entry.id
+        ..activeItemWireSent = true;
+    }
     c._setProgress(const ImageSendProgress(ImageSendStage.uploading, fraction: 0));
     result = await uploadImageInject(
-      endpoint: ingress.endpoint,
-      token: ingress.token,
+      endpoint: activeIngress.endpoint,
+      token: activeIngress.token,
       item: item,
-      request: requestJson,
+      request: activeRequestJson,
       onProgress: (int sent, int total) {
+        if (c._disposed || (isAborted?.call() == true)) return;
         final double f = total <= 0 ? 0 : sent / total;
         c._setProgress(ImageSendProgress(
           ImageSendStage.uploading,
@@ -97,7 +382,7 @@ Future<ImageSendFailure?> imageSendViaHttp(
       // D2LAN-B3 — null in production so `uploadImageInject` builds a poster
       // bound to this pairing's pin; tests still inject their own.
       poster: c._uploadPoster,
-      pin: ingress.pin,
+      pin: activeIngress.pin,
     );
     diag('image.http_upload', <String, Object?>{
       'request_id': request.requestId,
@@ -118,6 +403,43 @@ Future<ImageSendFailure?> imageSendViaHttp(
     });
     if (result.status != ImageUploadStatus.unreachable) break;
   }
+  // NR-292 (doc 15 §2.6-a, PH-4) — no answer ⇒ the picture may still land, so
+  // it stays 「out」 for its 45 s budget; unreachable and a retryable refusal
+  // leave it to the next drain as before. The other outcomes settle the item.
+  final bool settledAlready = _imageAlreadySentOrSettled(
+    c,
+    entry.id,
+    correlation,
+    durable: durable,
+  );
+  Future<void>? releaseClaimFuture;
+  if (correlation != null && correlation.isNotEmpty) {
+    releaseClaimFuture = c._firstFrame(
+      correlation,
+      out: !settledAlready &&
+          (result.status == ImageUploadStatus.noAnswer ||
+              result.status == ImageUploadStatus.verdict),
+    );
+  }
+  if (result.status != ImageUploadStatus.verdict && settledAlready) {
+    final _BatchEmitResult settledOutcome =
+        _batchOutcomeFromSettledStoreOrCache(
+          c,
+          entryId: entry.id,
+          requestId: correlation ?? entry.id,
+        );
+    _setBatchOutcome(c, settledOutcome);
+    _reconcileAbortedInFlightHttpOutcome(
+      c,
+      entryId: entry.id,
+      reqId: correlation,
+      ok: settledOutcome.succeeded,
+      retryable: settledOutcome.retryableEntryId != null,
+    );
+    c._failure = null;
+    if (!c._disposed) c._host.deliveryNotify();
+    return null;
+  }
   switch (result.status) {
     case ImageUploadStatus.verdict:
       // The PC's real verdict — settle through the shared write-back. A
@@ -128,21 +450,67 @@ Future<ImageSendFailure?> imageSendViaHttp(
           : InjectResult.tryFromJson(result.verdictJson!);
       if (verdict != null) {
         final int t0 = DateTime.now().millisecondsSinceEpoch;
-        c._delivery.applyInjectResult(verdict, c._host.store);
+        if (c._inBatchMode && correlation != null && correlation.isNotEmpty) {
+          c._batchSettledVerdicts[correlation] = verdict;
+        }
+        _applyHttpStoreResult(c, verdict: verdict);
+        _setBatchOutcome(
+          c,
+          _batchOutcomeFromVerdict(
+            c,
+            verdict,
+            entryId: entry.id,
+            reqId: correlation,
+          ),
+        );
+        _reconcileAbortedInFlightVerdict(c, verdict);
+        if (verdict.ok) {
+          _reconcileRetryableOk(c, reqId: correlation, corrId: entry.id);
+        }
         await settleQueued(
           ok: verdict.ok,
           code: verdict.error,
           retryAfterMs: verdict.retryAfterMs,
         );
+        // If an abort landed while settleQueued() awaited disk I/O, fold
+        // post-settle state too so retryable/pending tracking stays exact.
+        _reconcileAbortedInFlightVerdict(c, verdict);
+        if (verdict.ok) {
+          _reconcileRetryableOk(c, reqId: correlation, corrId: entry.id);
+        }
         // F3: same counter-name as the socket path — HTTP's response body IS
         // the inject:result equivalent on this ingress.
         diag('latency.ack_to_visible_ms', <String, Object?>{
           'ms': DateTime.now().millisecondsSinceEpoch - t0,
           'path': 'http',
         });
+      } else {
+        // Malformed or unparseable HTTP response body is never a verified
+        // delivery: settle the row failed rather than leaving ⏳ / assuming ✓.
+        _applyHttpStoreResult(
+          c,
+          entryId: entry.id,
+          failureReason: result.error,
+        );
+        await settleQueued(ok: false, code: result.error);
+        final bool retryable = lateOkTrackable;
+        _setBatchOutcome(
+          c,
+          _BatchEmitResult.failed(
+            retryableEntryId: retryable ? entry.id : null,
+            retryableRequestId: correlation,
+          ),
+        );
+        _reconcileAbortedInFlightHttpOutcome(
+          c,
+          entryId: entry.id,
+          reqId: correlation,
+          ok: false,
+          retryable: retryable,
+        );
       }
       c._failure = null;
-      c._host.deliveryNotify();
+      if (!c._disposed) c._host.deliveryNotify();
       return null;
     case ImageUploadStatus.pcOffline:
       // "Not right now" (「现在不行」) ⇒ back to `queued`, not refused. It
@@ -157,19 +525,56 @@ Future<ImageSendFailure?> imageSendViaHttp(
       // outbox_inject_origin.dart). Pinned by
       // test/outbox_defer_promise_order_test.dart.
       await settleQueued(ok: false, code: 'INJECT_PC_OFFLINE');
-      c._host.store.applyInjectResult(
-        correlationId: entry.id,
-        ok: false,
+      if (_imageAlreadySentOrSettled(c, entry.id, correlation, durable: durable)) {
+        final _BatchEmitResult settledOutcome =
+            _batchOutcomeFromSettledStoreOrCache(
+              c,
+              entryId: entry.id,
+              requestId: correlation ?? entry.id,
+            );
+        _setBatchOutcome(c, settledOutcome);
+        _reconcileAbortedInFlightHttpOutcome(
+          c,
+          entryId: entry.id,
+          reqId: correlation,
+          ok: settledOutcome.succeeded,
+          retryable: settledOutcome.retryableEntryId != null,
+        );
+        c._failure = null;
+        if (!c._disposed) c._host.deliveryNotify();
+        return null;
+      }
+      _applyHttpStoreResult(
+        c,
+        entryId: entry.id,
         failureReason: 'INJECT_PC_OFFLINE',
       );
-      return c._raise(ImageSendFailure.pcOffline, covers: covers);
+      return _finishHttpFailureOutcome(
+        c,
+        entry: entry,
+        reqId: correlation,
+        retryable: lateOkTrackable,
+        fromBatch: fromBatch,
+        failure: ImageSendFailure.pcOffline,
+        covers: covers,
+        instanceId: instanceId,
+      );
     case ImageUploadStatus.noAnswer:
-      c._host.store.applyInjectResult(
-        correlationId: entry.id,
-        ok: false,
+      _applyHttpStoreResult(
+        c,
+        entryId: entry.id,
         failureReason: 'INJECT_NO_RESULT',
       );
-      return c._raise(ImageSendFailure.noAnswer, covers: covers);
+      return _finishHttpFailureOutcome(
+        c,
+        entry: entry,
+        reqId: correlation,
+        retryable: lateOkTrackable,
+        fromBatch: fromBatch,
+        failure: ImageSendFailure.noAnswer,
+        covers: covers,
+        instanceId: instanceId,
+      );
     case ImageUploadStatus.serverRefused:
       // RV-05 — the row's status says ✗ with the SERVER's own code.
       //
@@ -191,32 +596,58 @@ Future<ImageSendFailure?> imageSendViaHttp(
       // the same honest-if-vague rendering every other unrecognised code
       // already gets (pc_presence.dart's `PcAbsentReason.parse` documents the
       // same rule for the same reason).
-      c._host.store.applyInjectResult(
-        correlationId: entry.id,
-        ok: false,
+      _applyHttpStoreResult(
+        c,
+        entryId: entry.id,
         failureReason: result.error,
       );
-      return c._raise(
-        ImageSendFailure.serverRefused,
+      return _finishHttpFailureOutcome(
+        c,
+        entry: entry,
+        reqId: correlation,
+        retryable: lateOkTrackable,
+        fromBatch: fromBatch,
+        failure: ImageSendFailure.serverRefused,
         detail: result.error,
         retryAfterMs: result.retryAfterMs,
         covers: covers,
+        instanceId: instanceId,
       );
     case ImageUploadStatus.refused:
-      c._host.store.applyInjectResult(
-        correlationId: entry.id,
-        ok: false,
-        failureReason: result.error ?? 'INJECT_FRAME_INVALID',
-      );
+      final String refusedCode = result.error ?? 'INJECT_FRAME_INVALID';
       // The server rejected the FRAME. `INJECT_FRAME_INVALID` /
       // `INJECT_FRAME_TOO_LARGE` are terminal by isTerminalRefusalCode — the
       // same bytes cannot become valid by waiting — so this stops the item
       // rather than retrying it on every reconnect for the life of the install.
-      await settleQueued(ok: false, code: result.error ?? 'INJECT_FRAME_INVALID');
-      return c._raise(
-        ImageSendFailure.rejected,
+      await settleQueued(ok: false, code: refusedCode);
+      if (c._host.store.findById(entry.id)?.status == EntryStatus.injected) {
+        _setBatchOutcome(c, _BatchEmitResult.succeeded());
+        _reconcileAbortedInFlightHttpOutcome(
+          c,
+          entryId: entry.id,
+          reqId: correlation,
+          ok: true,
+          retryable: false,
+        );
+        c._failure = null;
+        if (!c._disposed) c._host.deliveryNotify();
+        return null;
+      }
+      _applyHttpStoreResult(
+        c,
+        entryId: entry.id,
+        failureReason: refusedCode,
+      );
+      return _finishHttpFailureOutcome(
+        c,
+        entry: entry,
+        reqId: correlation,
+        retryable: false,
+        fromBatch: fromBatch,
+        failure: ImageSendFailure.rejected,
         detail: result.detail ?? result.error,
         covers: covers,
+        instanceId: instanceId,
       );
     case ImageUploadStatus.unreachable:
       // ── 🔴 RV-97 ② — "this attempt didn't connect" IS NOT "the picture was
@@ -247,15 +678,29 @@ Future<ImageSendFailure?> imageSendViaHttp(
       // the only thing standing between that and a silent failure. That is the
       // positive control, and it must stay red.
       if (!durable) {
-        c._host.store.applyInjectResult(
-          correlationId: entry.id,
-          ok: false,
+        _applyHttpStoreResult(
+          c,
+          entryId: entry.id,
           failureReason: 'PC_UNREACHABLE',
         );
+        if (_reconcileAbortedInFlightHttpOutcome(
+          c,
+          entryId: entry.id,
+          reqId: correlation,
+          ok: false,
+          retryable: false,
+        )) {
+          return null;
+        }
+        if (fromBatch && !c._inBatchMode) {
+          if (!c._disposed) c._host.deliveryNotify();
+          return null;
+        }
         return c._raise(
           ImageSendFailure.pcUnreachable,
           detail: result.detail,
           covers: covers,
+          instanceId: instanceId,
         );
       }
       // Durable ⇒ the delivery is OWED, not lost. Nothing is settled (the item
@@ -279,7 +724,37 @@ Future<ImageSendFailure?> imageSendViaHttp(
         // sentence any user can act on (RV-97, banner copy).
         'detail': result.detail,
       });
-      c._host.deliveryNotify();
+      _setBatchOutcome(
+        c,
+        _BatchEmitResult.failed(
+          retryableEntryId: lateOkTrackable ? entry.id : null,
+          retryableRequestId: correlation,
+        ),
+      );
+      _reconcileAbortedInFlightHttpOutcome(
+        c,
+        entryId: entry.id,
+        reqId: correlation,
+        ok: false,
+        retryable: lateOkTrackable,
+      );
+      if (!c._disposed) c._host.deliveryNotify();
+      final ServerChannel? liveChan = c._liveChannel();
+      final bool leftLan = routeLeftLan ||
+          c._host.lanImageIngress == null ||
+          (liveChan != null && liveChan != ServerChannel.lan);
+      if (!fromBatch &&
+          !(isAborted?.call() ?? false) &&
+          leftLan &&
+          destination != null) {
+        if (releaseClaimFuture != null) {
+          await releaseClaimFuture;
+        }
+        if (!(isAborted?.call() ?? false) &&
+            c._host.outbox.resolveFirstFrameTarget(destination).send) {
+          unawaited(c._host.outbox.drain());
+        }
+      }
       return null;
   }
 }

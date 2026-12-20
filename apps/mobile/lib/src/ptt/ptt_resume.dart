@@ -42,7 +42,13 @@ part of 'ptt_session.dart';
 /// function (not an extension member) and `PttSession.applyPairedIdentity` is
 /// a thin wrapper that calls it.
 void applyPairedIdentityRouted(PttSession s, MobileSession session) {
-  s._authValid = true;
+  if (s._connectedInstanceId != session.connectionIdentity ||
+      s._pcMachineUid != session.pcMachineUid ||
+      s._channel != session.channel) {
+    s.articles.attempts.releaseDiscardFence();
+  }
+  s._authHandler.resetDrained();
+  s.authValid.value = true;
   s._lanPin = session.lanTlsFp;
   s._lanPinSource = session.lanTlsFpSource;
   s._connectedInstanceId = session.connectionIdentity;
@@ -53,14 +59,19 @@ void applyPairedIdentityRouted(PttSession s, MobileSession session) {
   s.scope.note(session: session, storage: s.tokenStorage);
 }
 
+extension PttSessionAuth on PttSession {
+  bool get authWasExpired => _authHandler.wasDrained;
+  bool get isCloudChannel => _channel == 'saas';
+}
+
 /// See [applyPairedIdentityRouted]'s doc — same reason, same shape.
 void clearConnectedInstanceRouted(PttSession s) {
+  s.articles.attempts.releaseDiscardFence();
   // card L7 — the user left this instance on purpose; 「另一台手机占着**这台**
   // 电脑」("another phone is occupying **this** PC") is a statement about a
   // session that no longer exists. Cleared BEFORE the id it is bucketed by,
   // so the two can never disagree.
   s._notePcBusy(false); // extension member: Dart requires an explicit this
-  s.scope.clear(); // card F2: exact inverse of applyPairedIdentity's note().
   s._connectedInstanceId = null;
   s._pcId = null;
   // Stale machine identity would let a delivery frozen for A pass the queue's
@@ -82,6 +93,10 @@ void clearConnectedInstanceRouted(PttSession s) {
   // judged 「the endpoint didn't change」 and skip the clear — treating an
   // already-void answer as still valid.
   s._serverChannelEndpoint = null;
+  // Cleared AFTER `_connectedInstanceId`/`_pcMachineUid`/`_channel` are nulled
+  // so `scope` listeners (such as active batch env guards) read a clean cleared
+  // session state synchronously rather than stale PC-A identities.
+  s.scope.clear(); // card F2: exact inverse of applyPairedIdentity's note().
   // B4-15, same reasoning one layer over: a list of 「this PC's other
   // addresses」 is a fact about the pairing that just ended.
   // `_resolveReconnectUrl` already refuses to act on a list the current

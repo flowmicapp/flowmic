@@ -59,6 +59,18 @@ extension ChatStatusSurface on ChatController {
 
   void dismissImageFailure() => imageSend.dismissFailure();
 
+  /// End-of-batch failure/stop summary for the current instance, if any.
+  ImageBatchSummary? get imageBatchSummary => imageSend.batchSummaryOnScreen;
+
+  void dismissImageBatchSummary() => imageSend.dismissBatchSummary();
+
+  /// Active focus-lost pause question for the current instance, if any.
+  ImageBatchFocusLostPrompt? get imageBatchFocusLostPrompt =>
+      imageSend.focusLostPromptOnScreen;
+
+  void resolveImageBatchFocusLost({required bool continueBatch}) =>
+      imageSend.resolveFocusLostStop(continueBatch: continueBatch);
+
   /// Entry ids whose bubbles show the polish-skipped corner mark. In-memory for
   /// the session; cleared only on dispose (app restart drops it naturally).
   Map<String, PolishBadge> get polishBadges => Map<String, PolishBadge>.unmodifiable(_polishBadges);
@@ -177,6 +189,9 @@ extension ChatStatusSurface on ChatController {
   /// NR-279 — rows the queue still owes (queued OR inflight). Consumer:
   /// `chat_flow_scroll.dart` → `ChatMessageTile.owed` → `noAnswerYet` face.
   Set<String> get owedEntryIds => outbox.owedEntryIds;
+
+  /// Whether [requestId] currently has an active first frame claimed or in flight.
+  bool hasFirstFrameOut(String requestId) => outbox.hasFirstFrameOut(requestId);
 
   /// NR-284 — the same two reads for a screen that does not hold this
   /// controller; repaints through `onOutboxChanged` above. Consumer:

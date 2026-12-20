@@ -63,6 +63,9 @@ extension ChatArticleCompletion on ChatController {
             .currentDigest(),
         channel: session.serverChannel.value,
         pcMachineUid: session.pcMachineUid,
+        engineNow: session.routeEngine.providerNow(
+            channel: routeChannelWire(session.serverChannel.value),
+            pc: session.pcMachineUid), // KL-3
       );
     }
     return null;

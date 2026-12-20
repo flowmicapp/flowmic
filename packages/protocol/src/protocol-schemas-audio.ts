@@ -24,7 +24,7 @@
 // event names). §3.6 history/inject modules keep importing `ModeSchema`.
 
 import { z } from 'zod';
-import { NonEmpty } from './protocol-primitives';
+import { FocusCategorySchema, NonEmpty, PolishWhenSchema } from './protocol-primitives';
 import { PhonePrefsSchema } from './phone-prefs';
 import { AudioStartRecoveryFieldsSchema, CoverageReceiptFieldsSchema } from './recovery-protocol';
 
@@ -70,6 +70,17 @@ export const AudioStartSchema       = z.object({
   // starts it. Additive + optional; absent = the phone carries no preferences
   // for this session (an old phone, or a phone that has none). Never stored.
   prefs: PhonePrefsSchema.optional(),
+  // 04 §3.3-c (2026-12-11) — the speaker's own focus category for this session
+  // ('coding' | 'email' | 'chat' | 'other'). Bounded at the schema boundary
+  // (FocusCategorySchema) so non-category values degrade to 'other' and huge
+  // payloads never forward to the paired PC.
+  focus_category: FocusCategorySchema,
+  // 04 §3.3-e (2026-12-16) — "polish only when this line needs it". The relay
+  // honours it only when it is exactly 'needed' (PolishWhenSchema strips any
+  // other value to undefined so huge objects never forward to the paired PC).
+  // A skipped line then carries `polish:'skipped', polish_reason:'not_needed'`
+  // (SttFinalSchema below).
+  polish_when: PolishWhenSchema,
   // ── Cards CV-1 / PR-1 (04 SPEC 3.3-a (a)) — the eight recovery identifiers ──
   //
   // SPREAD, not re-declared: the one declaration lives in recovery-protocol.ts
@@ -200,8 +211,9 @@ export const SttFinalSchema         = z.object({
   // skipped set. `polish_reason` is a PERMISSIVE string, not an enum, on purpose:
   // additive-field forward-compat (CLAUDE.md 协议演进 additive-field 优先) means a
   // receiver must never reject a future reason value — the canonical domain
-  // ('timeout'|'llm_error'|'empty_output'|'guard_reject'|'not_configured'|'model_rejected';
-  // NR-123 added not_configured, NR-130 model_rejected; carried only alongside
+  // ('timeout'|'llm_error'|'empty_output'|'guard_reject'|'not_configured'|'model_rejected'|'not_needed';
+  // NR-123 added not_configured, NR-130 model_rejected, 04 §3.3-e not_needed (only
+  // on a session whose audio:start said polish_when:'needed'); carried only alongside
   // polish:'skipped') is enforced by the
   // SERVER's wire mapping (server-core stt/stt-polish.ts PolishSkipReason), not the schema.
   polish: z.enum(['applied', 'skipped']).optional(),

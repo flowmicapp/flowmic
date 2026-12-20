@@ -52,6 +52,8 @@ articleRecoveryPresentation(
               asNote: item?.retranscribeAsNote ?? false,
               blockedByServer: item?.retranscribeBlockedByServer ?? false,
               routeHold: item?.routeHold ?? RecordingRouteHold.none, // D-MKT-22
+              wordsElsewhere: item?.wordsElsewhere ?? false, // PH-3 (b)
+              engineNoAnswer: item?.engineNoAnswer ?? false, // PH-5
             ),
     null => null,
   };

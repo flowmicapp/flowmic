@@ -421,4 +421,5 @@ export const MESSAGE_PARAMS = {
   "pcAdmissionRefusalNote_INJECT_TARGET_NOT_READY": [],
   "sttStallIntegratorQuotaExceeded": [],
   "integratorVoiceUnavailable": [],
+  "recordingStoppedLinkLoss": [],
 } as const satisfies Record<WebMessageKey, readonly string[]>;

@@ -648,6 +648,7 @@ void main() {
         blobs: newTestOutboxBlobs(),
         host: host,
         retryLinkUp: () => false,
+        pcAway: (known: () => false, writeRows: (_) {}),
       );
       final TimelineEntry row = store.buildFromUtterance(
         clientId: 'i-1',
@@ -713,6 +714,7 @@ void main() {
         blobs: newTestOutboxBlobs(),
         host: host,
         retryLinkUp: () => false,
+        pcAway: (known: () => false, writeRows: (_) {}),
       );
       final TimelineEntry row = store.buildFromUtterance(
         clientId: 't-1',
@@ -765,6 +767,7 @@ void main() {
         blobs: newTestOutboxBlobs(),
         host: _Host(kInstance),
         retryLinkUp: () => false,
+        pcAway: (known: () => false, writeRows: (_) {}),
       );
       final TimelineEntry row = store.buildFromUtterance(
         clientId: 'x-1',

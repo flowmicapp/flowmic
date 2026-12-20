@@ -20,24 +20,24 @@
 //     but nobody re-reads a switch to explain a phone that 「just won't
 //     connect」). A restart is online, like power cycling any appliance.
 //
-// ⚠️ THE PUMP DIES WITH THE SOCKETS. TRAY_STATE and CONNECTION are emitted only
-// by each session's pump thread, and `disconnect()` joins it — so after the
-// teardown NOTHING will repaint the tray or the page, and both would freeze on
-// their last (connected!) words. The offline path therefore speaks for itself:
-// it emits its own TRAY_STATE, its own OFFLINE_STATE (the store marks both
-// channel rows disconnected off it), and clears the pump's change-only tray
-// memo so the first tick after coming back online repaints even if the new
-// tooltip equals the pre-offline one.
+// ⚠️ A CLOSING PUMP MAY STILL BE FINISHING ITS CURRENT TURN. `set_socket(None)`
+// marks each outgoing session closing (`begin_closing`, sealing its
+// SessionBridge emit gate) and drops/joins the pump asynchronously off the main
+// thread — so compensation frames pushed to the shared `emit_ui` FIFO after
+// `begin_closing()` returns are strictly ordered after anything the closing
+// session could send. The offline path therefore speaks for itself: it emits its
+// own TRAY_STATE and OFFLINE_STATE (the store marks both channel rows disconnected
+// off it), and clears the pump's change-only tray memo so the first tick after
+// coming back online repaints even if the new tooltip equals the pre-offline one.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Serialize;
 use serde_json::json;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::forensic;
 use crate::socket::channel::Channel;
-use crate::ui_i18n::{tr, Msg};
 
 /// The one writer-guarded fact: 「is this PC manually offline right now」.
 /// Session-scoped (never persisted — see the module header).
@@ -82,6 +82,20 @@ pub fn offline_set(app: AppHandle, enable: bool) -> OfflineDto {
     apply(&app, enable)
 }
 
+fn on_back_online_with(
+    slots: &crate::socket::dial_slot::DialSlots,
+    reset_redial: impl Fn(Channel),
+    dial_lan: impl FnOnce(),
+    dial_cloud: impl FnOnce(),
+) {
+    for ch in [Channel::Lan, Channel::Cloud] {
+        reset_redial(ch);
+        slots.allow_probe_now(ch, "manual online");
+    }
+    dial_lan();
+    dial_cloud();
+}
+
 /// The shared toggle body. Idempotent: re-applying the current state only
 /// re-emits it (harmless), it never re-tears or re-dials.
 pub fn apply(app: &AppHandle, enable: bool) -> OfflineDto {
@@ -96,34 +110,117 @@ pub fn apply(app: &AppHandle, enable: bool) -> OfflineDto {
         &format!("manual offline switch: {was} -> {enable}"),
     );
     if enable && !was {
-        // Drop both sessions. Dropping a DesktopSocket disconnects it and
-        // joins its pump; the phones' own presence semantics take it from
-        // there (they see this PC leave the room — same as a shutdown).
-        super::channel_session::set_socket(app, Channel::Lan, None);
-        super::channel_session::set_socket(app, Channel::Cloud, None);
-        // The pumps are gone — repaint the tray ourselves (see module header),
-        // and clear the change-only memo so the post-online repaint cannot be
-        // swallowed by 「tooltip unchanged」.
+        // Drop both sessions in one lock + publish once (no transient Cloud promotion).
+        // The single UI publisher (`publish_ui`) emits the offline `channel::TRAY_STATE`
+        // (and any disconnected CONNECTION rows) under one lock when sockets are gone.
+        super::channel_session::clear_slots(app, &[Channel::Lan, Channel::Cloud], true);
         crate::socket::pump::tray_showing_reset();
-        let _ = app.emit(
-            crate::socket::bridge::channel::TRAY_STATE,
-            json!({
-                "state": "disconnected",
-                "tooltip": tr(Msg::TrayTooltipOffline),
-                "status": tr(Msg::TrayStatusOffline),
-            }),
-        );
     } else if !enable && was {
         crate::socket::pump::tray_showing_reset();
+        super::channel_session::publish_ui(app);
         // Redial both channels; their pumps take tray + connection state back
         // over from their first tick.
-        super::sidecar_ctl::ensure_dialed(app, Channel::Lan);
-        super::sidecar_ctl::ensure_dialed(app, Channel::Cloud);
+        on_back_online_with(
+            &crate::socket::dial_slot::DialSlots::global(),
+            crate::socket::redial::reset_on_online,
+            || super::sidecar_ctl::ensure_dialed(app, Channel::Lan),
+            || super::sidecar_ctl::reconcile_cloud(app),
+        );
     }
     let dto = OfflineDto { offline: state.is_offline() };
-    let _ = app.emit(
+    super::channel_session::emit_ui(
+        app,
         crate::socket::bridge::channel::OFFLINE_STATE,
         json!({ "offline": dto.offline }),
     );
     dto
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::socket::dial_slot::{DialRequest, DialSlots, Fail, Launch, SlotMode};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    #[test]
+    fn a5_b5_manual_online_resets_backoff_and_allows_worker_probe_immediately() {
+        let slots = DialSlots::new();
+        let req = DialRequest {
+            url: "http://127.0.0.1:9".into(),
+            jwt: None,
+            endpoint: None,
+            mode: SlotMode::OnlyIfEmpty,
+        };
+        let mut releases = Vec::new();
+        for _ in 0..crate::socket::dial_slot::MAX_RUNNING {
+            let (rel_tx, rel_rx) = mpsc::channel::<()>();
+            let (tx, rx) = mpsc::channel();
+            assert_eq!(
+                slots.launch(
+                    Channel::Cloud,
+                    req.clone(),
+                    Duration::from_millis(10),
+                    move |_| {
+                        let _ = rel_rx.recv();
+                        Err::<(), String>("hung".into())
+                    },
+                    move |l, out| {
+                        let _ = l.settle(false);
+                        let _ = tx.send(out);
+                    },
+                ),
+                Launch::Started
+            );
+            assert!(matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), Err(Fail::TimedOut)));
+            releases.push(rel_tx);
+        }
+        // Trigger WorkerLimit cooldown while online -> then toggle offline/network-change/online.
+        assert_eq!(
+            slots.launch(
+                Channel::Cloud,
+                req.clone(),
+                Duration::from_millis(10),
+                |_| Ok(()),
+                |l, _| {
+                    let _ = l.settle(false);
+                },
+            ),
+            Launch::WorkerLimit
+        );
+
+        let reset_calls = std::sync::Mutex::new(Vec::<Channel>::new());
+        on_back_online_with(
+            &slots,
+            |ch| reset_calls.lock().unwrap().push(ch),
+            || {},
+            || {},
+        );
+        assert_eq!(
+            *reset_calls.lock().unwrap(),
+            vec![Channel::Lan, Channel::Cloud],
+            "A5 Part A: coming back online must reset stale redial backoff on both channels"
+        );
+
+        let (ok_tx, ok_rx) = mpsc::channel();
+        let launched = slots.launch(
+            Channel::Cloud,
+            req,
+            Duration::from_secs(5),
+            |_| Ok(()),
+            move |l, out| {
+                let _ = l.settle(out.is_ok());
+                let _ = ok_tx.send(out.is_ok());
+            },
+        );
+        assert_eq!(
+            launched,
+            Launch::Started,
+            "B5 / A5 Part B: coming back online must allow an immediate probe past worker cooldown"
+        );
+        assert!(ok_rx.recv_timeout(Duration::from_secs(5)).unwrap());
+        for rel in releases {
+            let _ = rel.send(());
+        }
+    }
 }

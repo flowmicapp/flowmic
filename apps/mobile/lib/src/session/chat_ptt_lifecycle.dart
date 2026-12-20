@@ -46,6 +46,10 @@
 part of 'chat_controller.dart';
 
 extension ChatPttLifecycle on ChatController {
+  /// The clientId minted for the in-flight utterance pressed via [pttDown],
+  /// cleared once handed to the timeline store (read-only view for FB-2).
+  String? get activeUtteranceClientId => _activeClientId;
+
   /// The active row's text. While an utterance is being transformed this is
   /// the REAL partial LLM output (GA-01), not a spinner and not the source
   /// text — showing the source during a translate run would look exactly like
@@ -215,7 +219,18 @@ extension ChatPttLifecycle on ChatController {
   /// sentence straight to the PC instead of appending it to the draft being
   /// edited. Zero protocol change: `sendPolicy` is an existing frame field and
   /// `manual` a legal value; delivery remains client-driven either way.
-  Future<bool> pttDown({bool foldIntoBuffer = false}) async {
+  ///
+  /// [forceDirect] (FB-2): the floating button has no draft buffer to fold
+  /// into, so an utterance started from it pins the snapshot to direct — the
+  /// mirror image of [foldIntoBuffer]. Mutually exclusive with [foldIntoBuffer].
+  Future<bool> pttDown({
+    bool foldIntoBuffer = false,
+    bool forceDirect = false,
+  }) async {
+    assert(
+      !(foldIntoBuffer && forceDirect),
+      'foldIntoBuffer and forceDirect are mutually exclusive',
+    );
     if (!canPtt) return false;
     // A fresh recording supersedes any stale auto-stop / stall notice —
     // 🔴 G-20: but only THIS screen's (§2.5.1: an action on this screen may
@@ -237,7 +252,9 @@ extension ChatPttLifecycle on ChatController {
     // §4.0 B rhythm: the send policy is fixed for THIS utterance at audio:start,
     // exactly like delivery and mode. Flipping ➤/⚡ mid-sentence must not change
     // how the sentence already being spoken is delivered.
-    _activeSendPolicy = foldIntoBuffer ? SendPolicy.manual : _sendPolicy;
+    _activeSendPolicy = foldIntoBuffer
+        ? SendPolicy.manual
+        : (forceDirect ? SendPolicy.direct : _sendPolicy);
     session.timings.begin(mode: _activeMode.name, policy: _activeSendPolicy.name, delivery: _activeDelivery.name, route: session.serverChannel.value == ServerChannel.lan ? 'lan' : session.serverChannel.value == ServerChannel.cloudRelay ? 'cloud' : '-');
     _liveText = '';
     recording.reset();
@@ -329,6 +346,7 @@ extension ChatPttLifecycle on ChatController {
   /// before it clears the account; null when nothing needs acknowledging.
   /// See `yieldRecoveryForAccountChange`.
   Future<void>? stopRecordingForAccountChange() {
+    imageSend.abortForAccountChange();
     session.articles.attempts.accountChanging();
     final RecoveryAttemptLedger attempts = session.articles.attempts;
     if (attempts.wireAttemptInFlight) {

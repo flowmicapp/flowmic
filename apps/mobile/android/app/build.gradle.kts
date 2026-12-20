@@ -1,3 +1,4 @@
+import java.io.File
 import java.io.FileInputStream
 import java.util.Properties
 
@@ -11,9 +12,22 @@ plugins {
 // Internal release keystore (repo `.local/` is gitignored; regenerate with
 // `node scripts/gen-keystore.mjs`). storeFile inside key.properties is
 // repo-root-relative.
+// NR-236: FLOWMIC_KEYSTORE_DIR names the directory holding key.properties and
+// the .jks, so a lane slot can sign a release from the main checkout's
+// keystore without a copy of it; storeFile is then looked up in that directory
+// by file name. Unset, nothing changes.
 val repoRoot = rootProject.projectDir.resolve("../../..").normalize()
+val keystoreDirOverride = System.getenv("FLOWMIC_KEYSTORE_DIR")?.takeIf { it.isNotBlank() }?.let { file(it) }
 val keystoreProperties = Properties()
-val keystorePropertiesFile = repoRoot.resolve(".local/keystore/key.properties")
+val keystorePropertiesFile = (keystoreDirOverride ?: repoRoot.resolve(".local/keystore")).resolve("key.properties")
+fun keystoreStoreFile(prop: String): File {
+    val f = File(prop)
+    return when {
+        f.isAbsolute -> f
+        keystoreDirOverride != null -> keystoreDirOverride.resolve(f.name)
+        else -> repoRoot.resolve(prop)
+    }
+}
 if (keystorePropertiesFile.exists()) {
     FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
 }
@@ -197,7 +211,7 @@ android {
             if (keystorePropertiesFile.exists()) {
                 keyAlias = keystoreProperties.getProperty("keyAlias")
                 keyPassword = keystoreProperties.getProperty("keyPassword")
-                storeFile = repoRoot.resolve(keystoreProperties.getProperty("storeFile"))
+                storeFile = keystoreStoreFile(keystoreProperties.getProperty("storeFile"))
                 storePassword = keystoreProperties.getProperty("storePassword")
             }
         }
@@ -216,7 +230,8 @@ android {
             if (!keystorePropertiesFile.exists()) {
                 if (wantsRelease) {
                     throw GradleException(
-                        "release keystore missing: run `node scripts/gen-keystore.mjs` " +
+                        "release keystore missing: run `node scripts/gen-keystore.mjs`, " +
+                            "or set FLOWMIC_KEYSTORE_DIR to a directory holding key.properties " +
                             "(expected ${keystorePropertiesFile})"
                     )
                 }

@@ -262,12 +262,14 @@ class RecordingPanel extends StatelessWidget {
           // something honest to say (unhealthy link / a second segment).
           if (showMeta) ...<Widget>[
             const SizedBox(height: 4),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
+            // NR-98 — Wrap: at 296 dp the two chips do not fit one line in
+            // every locale (recording_panel_narrow_test.dart).
+            Wrap(
+              alignment: WrapAlignment.end,
+              spacing: 10,
+              runSpacing: 4,
               children: <Widget>[
                 if (link != RecordingLink.ok) _linkFace(),
-                if (link != RecordingLink.ok && segmentCount >= 2)
-                  const SizedBox(width: 10),
                 if (segmentCount >= 2)
                   _honestyChip(
                     child: Row(
@@ -279,11 +281,13 @@ class RecordingPanel extends StatelessWidget {
                           color: FlowMicDockColors.sub,
                         ),
                         const SizedBox(width: 5),
-                        Text(
-                          strings.recSegments(segmentCount),
-                          style: TextStyle(
-                            color: FlowMicDockColors.sub,
-                            fontSize: 11,
+                        Flexible(
+                          child: Text(
+                            strings.recSegments(segmentCount),
+                            style: TextStyle(
+                              color: FlowMicDockColors.sub,
+                              fontSize: 11,
+                            ),
                           ),
                         ),
                       ],
@@ -355,9 +359,11 @@ class RecordingPanel extends StatelessWidget {
             decoration: BoxDecoration(color: dot, shape: BoxShape.circle),
           ),
           const SizedBox(width: 5),
-          Text(
-            label,
-            style: TextStyle(color: FlowMicDockColors.sub, fontSize: 11),
+          Flexible(
+            child: Text(
+              label,
+              style: TextStyle(color: FlowMicDockColors.sub, fontSize: 11),
+            ),
           ),
         ],
       ),

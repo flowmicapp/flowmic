@@ -32,9 +32,11 @@ export function bootPolishSpeculative(env: NodeJS.ProcessEnv = process.env): boo
  * the switch is on; polish is armed for this session (which already excludes
  * integrator rooms, stt-factory.ts EMB-15); realtime mode — translate and
  * organize get a polished final too, so they are kept identical by this test and
- * not by default; and the session is on the SEG-1 contract — continuous
- * recordings and recovery legs (`segmentKeepsPreSeg1Contract`) never speculate.
+ * not by default; the session did not opt into `polish_when: 'needed'` (04 §3.3-e,
+ * which skips clean lines without calling or metering the model); and the session
+ * is on the SEG-1 contract — continuous recordings and recovery legs
+ * (`segmentKeepsPreSeg1Contract`) never speculate.
  */
-export function speculationArmed(a: { switchOn: boolean; polishArmed: boolean; mode: string; continuous?: boolean; recoveryLeg?: boolean }): boolean {
-  return a.switchOn && a.polishArmed && a.mode === 'realtime' && a.continuous !== true && a.recoveryLeg !== true;
+export function speculationArmed(a: { switchOn: boolean; polishArmed: boolean; mode: string; continuous?: boolean; recoveryLeg?: boolean; polishWhen?: 'needed' }): boolean {
+  return a.switchOn && a.polishArmed && a.mode === 'realtime' && a.continuous !== true && a.recoveryLeg !== true && a.polishWhen !== 'needed';
 }

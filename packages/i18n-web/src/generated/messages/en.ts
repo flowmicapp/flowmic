@@ -410,4 +410,5 @@ export const EN = {
   "pcAdmissionRefusalNote_INJECT_TARGET_NOT_READY": "The target is not ready yet. This item remains queued and will retry automatically.",
   "sttStallIntegratorQuotaExceeded": "This website has used up its voice transcription allowance, so this recording was not transcribed",
   "integratorVoiceUnavailable": "Voice input is not available on this page.",
+  "recordingStoppedLinkLoss": "The connection was lost, so recording stopped",
 } as const;

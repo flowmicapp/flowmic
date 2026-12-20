@@ -15,7 +15,7 @@
 
 "NSCameraUsageDescription" = "FlowMic uses the camera to scan the pairing QR code on your computer and the sign-in QR code on the FlowMic website.";
 
-"NSPhotoLibraryUsageDescription" = "FlowMic reads only the photo you pick to send it to your computer or save it on your phone.";
+"NSPhotoLibraryUsageDescription" = "FlowMic reads only the photos you pick to send them to your computer or save them on your phone.";
 
 /* Local network: the LAN channel dials the PC directly on the same network.
    Saying so plainly is the point — this is the one permission whose purpose a

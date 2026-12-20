@@ -51,12 +51,17 @@ pub fn connection_snapshot(state: State<'_, SocketState>) -> Vec<ConnectionSnaps
         Ok(g) => g,
         Err(p) => p.into_inner(),
     };
+    let usable = [
+        guard.lan.as_ref().is_some_and(crate::socket::DesktopSocket::is_usable),
+        guard.cloud.as_ref().is_some_and(crate::socket::DesktopSocket::is_usable),
+    ];
+    let primary = guard.admission.primary_for(usable);
     let mut out = Vec::new();
     for channel in [crate::socket::Channel::Lan, crate::socket::Channel::Cloud] {
         // A channel with no session is NOT reported as disconnected — it is not
         // resident at all, and inventing a row for it would put a 「not connected」 card
         // on screen for a channel the user never configured.
-        let Some(sock) = guard.slot(channel) else { continue };
+        let Some(sock) = guard.slot(channel).filter(|s| s.is_usable()) else { continue };
         let creds = sock.credentials();
         out.push(ConnectionSnapshot {
             connected: sock.is_connected(),
@@ -76,7 +81,7 @@ pub fn connection_snapshot(state: State<'_, SocketState>) -> Vec<ConnectionSnaps
             mobiles: sock.connected_mobiles(),
             reason: "snapshot",
             channel: channel.tag(),
-            primary: guard.admission.is_primary(channel),
+            primary: primary == channel,
         });
     }
     out

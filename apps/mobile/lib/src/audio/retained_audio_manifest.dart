@@ -144,6 +144,8 @@ class JournalAttempt {
   static const String outcomeSettled = 'settled';
   static const String outcomeSettledUnverified = 'settled_unverified';
   static const String outcomeFailed = 'failed';
+  static const String kindUserRetranscribe = 'user_retranscribe';
+  static const String failureCodeEmptyResult = 'emptyResult';
 
   final String attemptId;
   final int startedAtMs;
@@ -173,6 +175,12 @@ class JournalAttempt {
   ///   grep -rn "failureCode" apps/mobile/lib
   final String? failureCode;
 
+  /// Explicit `empty_reason` carried on the closing terminal final.
+  final String? emptyReason;
+
+  /// Whether an error or stall occurred on this attempt before closing.
+  final bool sawError;
+
   /// NR-137 round 10b — rows this attempt withdrew (proven or not). A later
   /// release re-proves them gone (`recovery_leg_rows.dart` `_withdrawnEarlier`).
   final List<String> withdrawnRowIds;
@@ -185,12 +193,16 @@ class JournalAttempt {
     this.operationId,
     this.kind,
     this.failureCode,
+    this.emptyReason,
+    this.sawError = false,
     this.withdrawnRowIds = const <String>[],
   });
 
   JournalAttempt closedWith({
     required String outcome,
     String? failureCode,
+    String? emptyReason,
+    bool sawError = false,
   }) =>
       JournalAttempt(
         attemptId: attemptId,
@@ -200,12 +212,15 @@ class JournalAttempt {
         operationId: operationId,
         kind: kind,
         failureCode: failureCode,
+        emptyReason: emptyReason ?? this.emptyReason,
+        sawError: sawError || this.sawError,
         withdrawnRowIds: withdrawnRowIds,
       );
 
   JournalAttempt withWithdrawn(Iterable<String> ids) => JournalAttempt(
       attemptId: attemptId, startedAtMs: startedAtMs, outcome: outcome,
       jobId: jobId, operationId: operationId, kind: kind, failureCode: failureCode,
+      emptyReason: emptyReason, sawError: sawError,
       withdrawnRowIds: <String>{...withdrawnRowIds, ...ids}.toList());
 
   Map<String, Object?> toJson() => <String, Object?>{
@@ -216,6 +231,8 @@ class JournalAttempt {
         if (operationId != null) 'operationId': operationId,
         if (kind != null) 'kind': kind,
         if (failureCode != null) 'failureCode': failureCode,
+        if (emptyReason != null) 'emptyReason': emptyReason,
+        if (sawError) 'sawError': true,
         if (withdrawnRowIds.isNotEmpty) 'withdrawnRowIds': withdrawnRowIds,
       };
 
@@ -227,6 +244,8 @@ class JournalAttempt {
         operationId: _str(j['operationId']),
         kind: _str(j['kind']),
         failureCode: _str(j['failureCode']),
+        emptyReason: _str(j['emptyReason']),
+        sawError: j['sawError'] == true,
         withdrawnRowIds: <String>[
           if (j['withdrawnRowIds'] case final List<Object?> ids)
             for (final Object? id in ids) if (id is String) id,
@@ -357,6 +376,22 @@ class RecordingManifest {
   /// the version QUARANTINES rather than guesses (§A3-8).
   static const int currentFormatVersion = 1;
 
+  /// Whether this manifest's format and version match [expected].
+  bool matchesFormat(AudioJournalFormat expected) =>
+      format.sameAs(expected) && formatVersion == currentFormatVersion;
+
+  /// Whether this manifest's format and version match the current build.
+  bool get matchesCurrentFormat => matchesFormat(AudioJournalFormat.current);
+
+  /// Empty terminal `empty_reason` values eligible for silence checks.
+  static const String emptyReasonNoVoice = 'no_voice';
+  static const String emptyReasonHeardNoWords = 'heard_no_words';
+
+  /// Whether [emptyReason] is an explicit `'no_voice'` or `'heard_no_words'`.
+  static bool isExplicitSilenceEmptyReason(String? emptyReason) =>
+      emptyReason == emptyReasonNoVoice ||
+      emptyReason == emptyReasonHeardNoWords;
+
   /// Card LK-1 — the ON-DISK name for 「this press transcribed and the words
   /// were persisted; the only thing missing is a proof this server cannot
   /// give」.
@@ -378,6 +413,7 @@ class RecordingManifest {
   /// and this is not that).
   static const String recoveryStateTranscribedUnverified =
       'transcribed_unverified';
+  static const String recoveryStateSettledUnverified = 'settled_unverified';
 
   final String recordingId;
   final AudioJournalFormat format;

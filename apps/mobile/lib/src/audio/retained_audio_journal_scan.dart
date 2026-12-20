@@ -23,7 +23,9 @@ import 'retained_audio_journal.dart';
 
 // 🔴 NOT re-exported by the journal (it imports this one privately), so the
 // scan asks for it by name. Card RF-2 — see [_publishManifest].
+import 'pcm_frame_level.dart' show pcmBytesDurationMs;
 import 'retained_audio_deleted.dart';
+import 'retained_audio_junk.dart';
 
 /// What the startup scan concluded about one recording. §A3-8 requires the
 /// three quantities to be NAMED SEPARATELY; this class is that requirement.
@@ -123,6 +125,10 @@ class RecordingScan {
   /// range — one `audio:start`, one operation (review B1). 0 when unknown.
   final int verifiedEnd;
 
+  /// Set when [committedClaim] exceeds an absent PCM file (`observedLength == 0`)
+  /// for a finished RECL junk state awaiting final manifest cleanup.
+  final bool bytesReleased;
+
   /// `[0, verifiedEnd)`; empty when [verifiedEnd] is 0.
   JournalByteRange get wholeRange => verifiedEnd > 0
       ? JournalByteRange(0, verifiedEnd)
@@ -141,6 +147,7 @@ class RecordingScan {
     this.quarantined = false,
     this.manifestMissing = false,
     this.formatMismatch = false,
+    this.bytesReleased = false,
     this.cancelled = false,
     this.liveSettlePending = false,
     this.owedRange,
@@ -197,6 +204,7 @@ class RetainedAudioJournalScan {
     int Function()? clock,
     void Function(JournalNotice notice)? onNotice,
     DeletedRecordings? deleted,
+    Future<bool?> Function(RecordingManifest)? hasWords,
   }) async {
     final int Function() now =
         clock ?? (() => DateTime.now().millisecondsSinceEpoch);
@@ -225,26 +233,22 @@ class RetainedAudioJournalScan {
         now: now,
         onNotice: onNotice,
         deleted: deleted,
+        hasWords: hasWords,
       ));
     }
     return out;
   }
 
-  /// The PCM's length, 0 when absent. 🔴 A FILE THAT GOES BETWEEN THE TWO
-  /// QUESTIONS IS ABSENT, NOT AN ERROR: `exists` then `lengthOf` is a
-  /// check-then-read, and the PCM can be deleted in between — a live settle's
-  /// delete runs outside the recovery latch, and so does a test teardown.
-  /// Measured (Mac full suite, 2026-10-05, `_dispatch/2026-10-05-flutter-344-
-  /// switch.report.md`): `PathNotFoundException` from `lengthOf`, thrown out
-  /// of `BackfillRunner._armRetry`'s scan into an unawaited sweep. A file
-  /// that is still there and cannot be read still throws.
-  static Future<int> _lengthIfPresent(
+  /// The PCM's presence and length, `(exists: false, length: 0)` when absent.
+  /// Distinguishing an absent file from an existing 0-byte file keeps RECL's
+  /// crash-partial release from hiding a 0-byte `.pcm` recording.
+  static Future<({bool exists, int length})> _pcmStateIfPresent(
       JournalFileSystem fs, String pcmPath) async {
-    if (!await fs.exists(pcmPath)) return 0;
+    if (!await fs.exists(pcmPath)) return (exists: false, length: 0);
     try {
-      return await fs.lengthOf(pcmPath);
+      return (exists: true, length: await fs.lengthOf(pcmPath));
     } on Object {
-      if (!await fs.exists(pcmPath)) return 0;
+      if (!await fs.exists(pcmPath)) return (exists: false, length: 0);
       rethrow;
     }
   }
@@ -257,17 +261,20 @@ class RetainedAudioJournalScan {
     required int Function() now,
     void Function(JournalNotice notice)? onNotice,
     DeletedRecordings? deleted,
+    Future<bool?> Function(RecordingManifest)? hasWords,
   }) async {
     final String pcmPath = '$base${RetainedAudioJournal.pcmSuffix}';
     final String manifestPath = '$base${RetainedAudioJournal.manifestSuffix}';
-    final int observed = await _lengthIfPresent(fs, pcmPath);
+    final ({bool exists, int length}) pcmState =
+        await _pcmStateIfPresent(fs, pcmPath);
+    final int observed = pcmState.length;
     final bool odd = observed.isOdd;
 
     void notice(JournalNotice n) => onNotice?.call(n);
 
-    if (!await fs.exists(manifestPath)) {
-      // Orphan PCM. Everything on disk is unverified, but it is also all we
-      // have, so it is offered as a tail — flagged, never silently trusted.
+    // Orphan PCM. Everything on disk is unverified, but it is also all we
+    // have, so it is offered as a tail — flagged, never silently trusted.
+    RecordingScan orphan(int observed) {
       final int end = _floorEven(observed, expected.bytesPerFrame);
       return RecordingScan(
         recordingId: id,
@@ -277,16 +284,21 @@ class RetainedAudioJournalScan {
         verifiedRecoverableRange: JournalByteRange(0, end),
         unverifiedTail: observed > 0,
         tailRecovered: end > 0,
-        oddTrailingByte: odd,
+        oddTrailingByte: observed.isOdd,
         manifestMissing: true,
         note: 'no manifest (owner ruling O-7 owns the disposition)',
       );
     }
 
+    if (!await fs.exists(manifestPath)) return orphan(observed);
+
     RecordingManifest parsed;
     try {
-      parsed = RecordingManifest.decode(
-          String.fromCharCodes(await fs.readBytes(manifestPath)));
+      parsed = await _readManifestRetrying(fs, manifestPath);
+    } on _ManifestGone {
+      // NR-167 — deleted between `exists` and the read (a user's delete, a
+      // settle): not a broken file. Seen as the delete left it.
+      return orphan((await _pcmStateIfPresent(fs, pcmPath)).length);
     } on Object catch (e) {
       // §A3-8: quarantine by RENAME. Zero deletes, and the PCM is not touched.
       final String parked = '$base${RetainedAudioJournal.quarantineSuffix}';
@@ -313,8 +325,7 @@ class RetainedAudioJournalScan {
       );
     }
 
-    if (!parsed.format.sameAs(expected) ||
-        parsed.formatVersion != RecordingManifest.currentFormatVersion) {
+    if (!parsed.matchesFormat(expected)) {
       // §A3-2a / format_mismatch_refuse_test: refuse and KEEP the bytes.
       return RecordingScan(
         recordingId: id,
@@ -352,6 +363,31 @@ class RetainedAudioJournalScan {
         cancelled: parsed.cancelled,
         note: 'settled; bytes released (card LS-1b)',
       );
+    }
+
+    if (claim > observed && !pcmState.exists && observed == 0) {
+      final int claimMs = pcmBytesDurationMs(
+        claim,
+        sampleRate: parsed.format.sampleRate,
+        bytesPerFrame: parsed.format.bytesPerFrame,
+      );
+      final JunkManifestVerdict? junk =
+          classifyJunkManifest(parsed, durationMs: claimMs);
+      final bool clearOfWords = junk != null &&
+          (parsed.cancelled ||
+              (hasWords != null && (await hasWords(parsed)) == false));
+      if (clearOfWords) {
+        return RecordingScan(
+          recordingId: id,
+          manifest: parsed,
+          committedClaim: claim,
+          observedLength: 0,
+          verifiedRecoverableRange: JournalByteRange.empty,
+          cancelled: parsed.cancelled,
+          bytesReleased: true,
+          note: 'junk; bytes released',
+        );
+      }
     }
 
     if (claim > observed) {
@@ -564,5 +600,30 @@ class _Owed {
     if (owed.isEmpty) return const _Owed(JournalByteRange.empty, null, 0, 0);
     return _Owed(RetainedAudioJournalScan._afterPrefix(owed.first, end, frame),
         owed.first, owed.length, bytes);
+  }
+}
+
+/// NR-167 — the manifest vanished between `exists` and the read.
+class _ManifestGone implements Exception {
+  const _ManifestGone();
+}
+
+/// NR-167 — read and decode [path]. A read that throws on a file that is no
+/// longer there is [_ManifestGone]; a read that throws on a file that is
+/// still there is tried twice more, 50 and 100 ms apart, before the error
+/// stands (and the caller quarantines). A decode error stands at once.
+Future<RecordingManifest> _readManifestRetrying(
+    JournalFileSystem fs, String path) async {
+  for (int attempt = 0;; attempt++) {
+    final Uint8List bytes;
+    try {
+      bytes = await fs.readBytes(path);
+    } on Object {
+      if (!await fs.exists(path)) throw const _ManifestGone();
+      if (attempt >= 2) rethrow;
+      await Future<void>.delayed(Duration(milliseconds: 50 * (attempt + 1)));
+      continue;
+    }
+    return RecordingManifest.decode(String.fromCharCodes(bytes));
   }
 }

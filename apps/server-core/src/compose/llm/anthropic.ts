@@ -19,6 +19,7 @@ import {
   parseSseStream,
   stripTrailingSlash,
 } from './types';
+import { DialRefusedError, userEndpointFetch } from '../../net/endpoint-dial';
 
 const ANTHROPIC_VERSION = '2023-06-01';
 /** Unknown models and third-party "Anthropic-compatible" proxies: unchanged
@@ -196,7 +197,8 @@ function telemetryFinishReason(stopReason: string | null): LlmFinishReason {
 }
 
 export async function* streamAnthropic(opts: LlmStreamOpts): AsyncGenerator<LlmEvent> {
-  const fetchImpl = opts.fetch ?? globalThis.fetch;
+  // NR-15: a user-authored config on the relay dials only a checked address, test seam or not.
+  const fetchImpl = userEndpointFetch(opts.cfg) ?? opts.fetch ?? globalThis.fetch;
   const url = anthropicMessagesUrl(opts.cfg.endpoint);
   const body = buildBody(opts);
 
@@ -206,11 +208,13 @@ export async function* streamAnthropic(opts: LlmStreamOpts): AsyncGenerator<LlmE
     if (opts.signal) init.signal = opts.signal;
     res = await fetchImpl(url, init);
   } catch (err) {
+    // NR-15: 「the specified model is unavailable」 is true of a refused address; a timeout is not.
+    if (err instanceof DialRefusedError) return void (yield { kind: 'error', code: 'LLM_INVALID_MODEL', message: err.message });
     yield { kind: 'error', code: 'LLM_TIMEOUT', message: (err as Error)?.message ?? 'fetch failed' };
     return;
   }
 
-  if (!res.ok) return void (yield { kind: 'error', ...mapHttpStatus(res.status) });
+  if (!res.ok) return void (yield { kind: 'error', ...mapHttpStatus(res.status), status: res.status }); // status: LLM-FALLBACK (types.ts LlmError)
   if (!res.body) return void (yield { kind: 'error', code: 'LLM_TIMEOUT', message: 'response body missing' });
 
   let full = '';

@@ -98,7 +98,10 @@ fn paste_guard() -> MutexGuard<'static, ()> {
 pub(crate) const PASTE_HOLD: Duration = Duration::from_millis(1500);
 // L-4 real GTK target: its event loop blocked 1600ms still read the new text
 // within this 2500ms offer. This bounded compatibility delay is not a receipt
-// and cannot guarantee arbitrarily stalled targets. Never shorten on requests.
+// and cannot guarantee arbitrarily stalled targets. NR-126: it ends early only
+// once the target's own X client has read the text in full through a toolkit
+// that reads when it pastes, plus a margin (`x11_paste_evidence::hold_may_end`,
+// `read_ends_hold_early`); no other read shortens it.
 #[cfg(target_os = "linux")]
 pub(crate) const PASTE_HOLD: Duration = Duration::from_millis(2500);
 

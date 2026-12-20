@@ -49,6 +49,8 @@ use crate::socket::channel::Channel;
 pub struct SessionGenerations {
     lan: AtomicU64,
     cloud: AtomicU64,
+    lan_withdrawn: AtomicU64,
+    cloud_withdrawn: AtomicU64,
 }
 
 impl SessionGenerations {
@@ -60,6 +62,13 @@ impl SessionGenerations {
         match channel {
             Channel::Lan => &self.lan,
             Channel::Cloud => &self.cloud,
+        }
+    }
+
+    fn withdrawn_cell(&self, channel: Channel) -> &AtomicU64 {
+        match channel {
+            Channel::Lan => &self.lan_withdrawn,
+            Channel::Cloud => &self.cloud_withdrawn,
         }
     }
 
@@ -79,6 +88,16 @@ impl SessionGenerations {
     /// higher generation, so it is not touched.
     pub(crate) fn supersede(&self, channel: Channel) {
         self.cell(channel).fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Mark all live/dialing sessions built so far on `channel` withdrawn immediately
+    /// without conflating with `constructed()` bumps from subsequent redials.
+    pub(crate) fn withdraw(&self, channel: Channel) {
+        self.withdrawn_cell(channel).fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub(crate) fn withdrawn_gen(&self, channel: Channel) -> u64 {
+        self.withdrawn_cell(channel).load(Ordering::SeqCst)
     }
 }
 
@@ -136,8 +155,11 @@ pub(super) fn closing_is_final(
     latest_generation: u64,
     transient: bool,
 ) -> bool {
-    // A successor exists (F-3 Fix#1, forever), or the identity was withdrawn.
-    latest_generation > my_generation
+    // An unfinished dial (`mark_constructed` never ran) was never installed,
+    // so it must end its polling thread even on the first LAN dial (`0 == 0`).
+    my_generation == 0
+        // A successor exists (F-3 Fix#1, forever), or the identity was withdrawn.
+        || latest_generation > my_generation
         // Cloud, and nobody marked this close as a redial attempt: deliberate
         // (Cloud Key refused/removed, not dialable).
         || (channel != Channel::Lan && !transient)

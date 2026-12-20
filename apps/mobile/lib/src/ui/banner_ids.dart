@@ -63,6 +63,11 @@ class BannerIds {
   /// a text failure overwrite an image failure the user still has to act on.
   static const String imageSend = 'image_send';
 
+  /// End-of-batch image summary when at least one photo failed or the batch
+  /// stopped with unstarted items (multi-pick up to 5 photos). Persistent until
+  /// dismissed by the user or superseded by a fresh pick.
+  static const String imageBatchSummary = 'image_batch_summary';
+
   /// Card PAIR-SUCCESS (owner 2026-08-25, 「这非常重要」): a DELIBERATE entry into
   /// the chat page just succeeded. EVENT-type — raised by the connections
   /// page's entry funnel only, never by a reconnect edge — and auto-hidden by

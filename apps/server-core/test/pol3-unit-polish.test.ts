@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { log } from '../src/log';
 import { __resetPolishCacheForTest, POLISH_SYSTEM_PROMPT } from '../src/stt/stt-polish';
 import { contextSystemPrompt, seamEcho, UNIT_CONTEXT_RULE, UNIT_DICTATED_PUNCT_RULE, UNIT_OPEN_END_RULE } from '../src/stt/stt-polish-piece';
-import { contextForUnit, UNIT_CONTEXT_MAX, unitPolishFor } from '../src/engine/stt-session-units';
+import { contextForUnit, UNIT_CONTEXT_MAX, UnitPolish, unitPolishFor } from '../src/engine/stt-session-units';
 import { keepOpenEnd } from '../src/stt/seam-artifact';
 
 /** The ONE stage-1 strip (SEAM-2's), as a context-mode stage-1 row calls it: the row is open. */
@@ -346,5 +346,108 @@ describe('card POL-3 × SEAM-2 — context-mode rows feed the delivered-seam rea
     await rig.release('done');
     expect(rig.finals()[0]!.text).toBe('We went down to the'); // the one strip (keepOpenEnd) took the added "."
     expect(unitOf(llm.calls[1]!.user)).toBe('and then we left'); // DeliveredSeam read row 0 as delivered
+  });
+});
+
+describe('card POL-3 — UnitPolish throw resilience', () => {
+  beforeEach(() => {
+    __resetPolishCacheForTest();
+    for (const level of ['info', 'warn', 'error'] as const) vi.spyOn(log, level).mockImplementation(() => {});
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('segment emits pure text with skipped(llm_error) and meters tokens when openEnd throws', async () => {
+    const units = new UnitPolish();
+    const emitted: { text: string; rest: Record<string, unknown> }[] = [];
+    const metered: { tokensIn: number; tokensOut: number }[] = [];
+    const llm = scriptedLlm(() => ({ full: 'Hello world.', usage: { tokens_in: 15, tokens_out: 5 } }));
+    let filledFrame: (() => void) | null = null;
+    const base = { confidence: 1, language: 123 as unknown as string, segment_idx: 0, is_segment: true, duration_ms: 500 };
+    units.segment(
+      {
+        polish: { llm: { cfg: { protocol: 'openai-compatible', endpoint: 'http://test.invalid/v1', api_key: 'EMPTY', model: 'test-model' }, source: 'user' }, deps: { streamerFor: llm.streamerFor } },
+        userId: 'u',
+        meter: (_p, r) => { if (r.usage) metered.push(r.usage); },
+        disposed: () => false,
+        emitFinal: (text, rest) => emitted.push({ text, rest }),
+        kickRefine: () => undefined,
+      },
+      'hello world',
+      base,
+      (frame) => { filledFrame = frame; },
+    );
+    for (let i = 0; i < 20 && filledFrame === null; i += 1) await sleep(10);
+    expect(filledFrame).not.toBeNull();
+    filledFrame!();
+    expect(emitted).toEqual([{ text: 'hello world', rest: { ...base, polish: 'skipped', polish_reason: 'llm_error' } }]);
+    expect(metered).toEqual([{ tokensIn: 15, tokensOut: 5 }]);
+  });
+
+  it('segment still fills outbox with pure text when unit setup throws synchronously', () => {
+    const units = new UnitPolish();
+    const emitted: { text: string; rest: Record<string, unknown> }[] = [];
+    let filledFrame: (() => void) | null = null;
+    const base = { confidence: 1, language: 'en', segment_idx: 0, is_segment: true, duration_ms: 500 };
+    units.segment(
+      {
+        polish: {
+          llm: { cfg: { protocol: 'openai-compatible', endpoint: 'http://test.invalid/v1', api_key: 'EMPTY', model: 'test-model' }, source: 'user' },
+          get deps(): never { throw new Error('unit deps setup boom'); },
+        },
+        userId: 'u',
+        meter: () => undefined,
+        disposed: () => false,
+        emitFinal: (text, rest) => emitted.push({ text, rest }),
+        kickRefine: () => undefined,
+      },
+      'hello unit',
+      base,
+      (frame) => { filledFrame = frame; },
+    );
+    expect(filledFrame).not.toBeNull();
+    filledFrame!();
+    expect(emitted).toEqual([{ text: 'hello unit', rest: { ...base, polish: 'skipped', polish_reason: 'llm_error' } }]);
+  });
+
+  it('tail delivers pure text with skipped(llm_error) instead of rejecting when unit setup throws', async () => {
+    const units = new UnitPolish();
+    const emitted: { text: string; rest: Record<string, unknown> }[] = [];
+    const refined: string[] = [];
+    const base = { confidence: 1, language: 'en', segment_idx: 1, is_segment: false, duration_ms: 500 };
+    await units.tail(
+      {
+        polish: {
+          llm: { cfg: { protocol: 'openai-compatible', endpoint: 'http://test.invalid/v1', api_key: 'EMPTY', model: 'test-model' }, source: 'user' },
+          get deps(): never { throw new Error('unit tail setup boom'); },
+        },
+        userId: 'u',
+        meter: () => undefined,
+        disposed: () => false,
+        emitFinal: (text, rest) => emitted.push({ text, rest }),
+        kickRefine: (text) => refined.push(text),
+      },
+      'tail text',
+      base,
+    );
+    expect(emitted).toEqual([{ text: 'tail text', rest: { ...base, polish: 'skipped', polish_reason: 'llm_error' } }]);
+    expect(refined).toEqual(['tail text']);
+  });
+
+  it('tail emits pure text with skipped(llm_error) exactly once when a ctx getter throws', async () => {
+    const units = new UnitPolish();
+    const emitted: { text: string; rest: Record<string, unknown> }[] = [];
+    const refined: string[] = [];
+    const base = { confidence: 1, language: 'en', segment_idx: 1, is_segment: false, duration_ms: 500 };
+    const ctx = {
+      get polish(): never { throw new Error('ctx polish getter boom'); },
+      userId: 'u',
+      meter: () => undefined,
+      disposed: () => false,
+      emitFinal: (text: string, rest: Record<string, unknown>) => emitted.push({ text, rest }),
+      kickRefine: (text: string) => refined.push(text),
+    };
+    await units.tail(ctx, 'tail text', base);
+    expect(emitted).toEqual([{ text: 'tail text', rest: { ...base, polish: 'skipped', polish_reason: 'llm_error' } }]);
+    expect(refined).toEqual(['tail text']);
   });
 });

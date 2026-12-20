@@ -158,6 +158,7 @@ fn linux_paste_real_gtk_buffer_delayed_target_and_restore() {
     let start = Instant::now();
     let result = owner
         .paste(
+            &mut None,
             "delayed 中文 😀",
             inject::clipboard_paste::PASTE_HOLD,
             target,
@@ -304,4 +305,282 @@ fn linux_submission_real_xerror_after_keys_is_uncertain_without_duplicate() {
         "original 中文 😀".as_bytes()
     );
     println!("GTK_UNCERTAIN: real X error after actual keys; pipeline reports uncertain; one exact buffer copy; original clipboard restored");
+}
+
+/// Another client that owns `selection` with `text`, as the user's own copy
+/// or selection would, served until dropped.
+struct UserSelection(Option<std::sync::mpsc::Sender<()>>, Option<std::thread::JoinHandle<()>>);
+impl UserSelection {
+    fn own(selection: &'static str, text: &'static str) -> Self {
+        let (stop, stop_rx) = std::sync::mpsc::channel::<()>();
+        let (ready, ready_rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let mut user = Owner::open_selection(selection).unwrap();
+            user.write_text(text).unwrap();
+            ready.send(()).unwrap();
+            while let Err(std::sync::mpsc::TryRecvError::Empty) = stop_rx.try_recv() {
+                let _ = user.pump();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        });
+        ready_rx.recv().unwrap();
+        Self(Some(stop), Some(handle))
+    }
+}
+impl Drop for UserSelection {
+    fn drop(&mut self) {
+        drop(self.0.take());
+        let _ = self.1.take().map(|h| h.join());
+    }
+}
+
+/// Does `selection` currently offer `needle` (read by a fresh client)?
+fn offers(selection: &str, needle: &[u8], serve: &mut [&mut Owner]) -> bool {
+    let (send, receive) = std::sync::mpsc::channel();
+    let selection = selection.to_string();
+    let needle = needle.to_vec();
+    let reader = std::thread::spawn(move || {
+        let mut reader = Owner::open_selection(&selection).unwrap();
+        let found = reader.save().is_ok_and(|s| {
+            s.formats.iter().any(|(_, b)| b.windows(needle.len()).any(|w| w == needle))
+        });
+        let _ = send.send(found);
+    });
+    let found = loop {
+        for owner in serve.iter_mut() {
+            owner.pump().unwrap();
+        }
+        match receive.try_recv() {
+            Ok(found) => break found,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => panic!("selection reader failed"),
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    reader.join().unwrap();
+    found
+}
+
+/// DL-1 fixture, set up by the operator under Xvfb: FLOWMIC_PASTE_XID is a
+/// real xterm or VS Code window with keyboard focus; Ctrl+FLOWMIC_PASTE_PROBE_KEY
+/// makes it write what it holds to FLOWMIC_PASTE_PROBE (a bash binding that
+/// dumps $READLINE_LINE, or the editor's save). FLOWMIC_PASTE_KIND is `xterm`
+/// or `vscode`. The user's CLIPBOARD and PRIMARY hold other text throughout.
+#[test]
+#[ignore = "requires a real xterm or VS Code fixture under an X server"]
+fn linux_shift_insert_paste_lands_and_restores_clipboard_and_primary() {
+    use crate::inject::x11_paste_chord::{classify_x11_paste_target, X11PasteTarget};
+    let required = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("missing {name}"));
+    let xid: u64 = required("FLOWMIC_PASTE_XID").parse().expect("decimal XID");
+    let probe = std::path::PathBuf::from(required("FLOWMIC_PASTE_PROBE"));
+    let key = required("FLOWMIC_PASTE_PROBE_KEY").bytes().next().expect("probe key") as u16;
+    let kind = required("FLOWMIC_PASTE_KIND");
+    let text = std::env::var("FLOWMIC_PASTE_TEXT").unwrap_or_else(|_| "fm-dl1 pasted line".into());
+    let _ = std::fs::remove_file(&probe);
+    let _clipboard = UserSelection::own("CLIPBOARD", "user clipboard keeps this");
+    let _primary = UserSelection::own("PRIMARY", "user selection keeps this");
+    let mut owner = Owner::open().unwrap();
+    let identity = crate::focus::linux::window_identity_with(&owner.connection, xid);
+    let expected = if kind == "xterm" { X11PasteTarget::TerminalWithoutClipboardKey } else { X11PasteTarget::VsCodeFamily };
+    assert_eq!(classify_x11_paste_target(&identity), expected, "{identity:?}");
+    assert!(owner.connection.contains_focus(xid as _).unwrap(), "fixture holds keyboard focus");
+    let mut primary = None;
+    let snapshot = owner.save().unwrap();
+    let start = Instant::now();
+    let result = owner.paste(&mut primary, &text, inject::clipboard_paste::PASTE_HOLD, xid);
+    let wall = start.elapsed();
+    owner.restore(snapshot).unwrap();
+    let mut second = primary.expect("the PRIMARY owner was opened");
+    for (at, target, requestor) in owner.requests.iter().map(|r| ("CLIPBOARD", r)).chain(second.requests.iter().map(|r| ("PRIMARY", r))).map(|(sel, (at, t, r))| (at.saturating_duration_since(start).as_millis(), format!("{sel}/{t}"), *r)) {
+        println!("X11_SELECTION_REQUEST at={at}ms target={target} requestor={requestor:#x} target_client={}", crate::inject::x11_paste_chord::same_x_client(requestor, xid));
+    }
+    let outcome = result.expect("a paste the target read is not uncertain");
+    inject::send_chords(&[inject::KeyChord { vk: key, modifiers: vec![crate::inject::x11_paste_chord::XK_CONTROL_L] }], xid).expect("probe key");
+    let landed = loop {
+        if let Ok(bytes) = std::fs::read(&probe) {
+            if !bytes.is_empty() {
+                break String::from_utf8_lossy(&bytes).into_owned();
+            }
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "probe never written");
+        owner.pump().unwrap();
+        second.pump().unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(landed.trim_end_matches('\n'), text, "the target holds exactly the pasted text");
+    assert!(offers("CLIPBOARD", b"user clipboard keeps this", &mut [&mut owner, &mut second]), "CLIPBOARD restored");
+    assert!(offers("PRIMARY", b"user selection keeps this", &mut [&mut owner, &mut second]), "PRIMARY restored");
+    println!("PASS DL-1 {kind}: Shift+Insert landed {text:?}; held={}ms wall={}ms; CLIPBOARD and PRIMARY restored", outcome.held_ms, wall.as_millis());
+}
+
+/// NR-126: an idle GTK target takes the text at once, so the hold ends a
+/// margin after that read instead of after the whole `PASTE_HOLD`; the text is
+/// ours and the user's clipboard comes back.
+#[test]
+#[ignore = "requires a real GTK X11 peer and exclusive keyboard focus"]
+fn linux_paste_real_gtk_idle_target_ends_the_hold_early_and_restores() {
+    let peer = Peer::start();
+    let mut owner = Owner::open().unwrap();
+    // Under a window manager the map is asynchronous; focusing an unviewable
+    // window is a BadMatch.
+    std::thread::sleep(Duration::from_millis(500));
+    let target = activate(&peer, &mut owner);
+    let mut held = Vec::new();
+    for round in 0..5 {
+        buffer(&peer, &mut owner, "");
+        let text = format!("early {round} 中文");
+        let start = Instant::now();
+        let result = ClipboardFallbackClient::for_linux_target(target).paste_text(&text).unwrap();
+        let wall = start.elapsed().as_millis();
+        text_is(&peer, &text);
+        assert_eq!(peer.read(&mut owner, "UTF8_STRING").0, "original 中文 😀".as_bytes());
+        assert!(
+            u128::from(result.held_ms) < inject::clipboard_paste::PASTE_HOLD.as_millis() / 2,
+            "round {round}: held {}ms",
+            result.held_ms
+        );
+        held.push((result.held_ms, wall));
+    }
+    println!("PASS NR-126 GTK: five idle pastes landed exactly, original restored; (held, wall) ms = {held:?}");
+}
+
+/// NR-126 race guard: another client (a bridge we cannot recognise) copies
+/// the text at once while the target is busy. That read must not end the
+/// hold: the target, reading 1600 ms later, still gets our text and never the
+/// user's old clipboard (the 2026-08-22 P0 shape).
+#[test]
+#[ignore = "requires a real GTK X11 peer and exclusive keyboard focus"]
+fn linux_paste_a_bridge_read_does_not_end_the_hold_before_a_busy_target() {
+    let peer = Peer::start();
+    let mut owner = Owner::open().unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let target = activate(&peer, &mut owner);
+    buffer(&peer, &mut owner, "");
+    // The user's clipboard belongs to another client than the busy peer:
+    // reading a blocked previous owner would stall the paste before its keys.
+    let _user = UserSelection::own("CLIPBOARD", "user clipboard keeps this");
+    let snapshot = owner.save().unwrap();
+    let (bridge, ready, stop) = super::super::terminal_paste_tests::copying_client(
+        false,
+        "busy target 中文",
+        Some(owner.window),
+        false,
+    );
+    ready.recv().unwrap();
+    peer.command("block:1600");
+    peer.wait_file("blocked");
+    owner.requests.clear();
+    let start = Instant::now();
+    let result = owner.paste(&mut None, "busy target 中文", inject::clipboard_paste::PASTE_HOLD, target);
+    for (at, name, requestor) in &owner.requests {
+        println!("X11_SELECTION_REQUEST at={}ms target={name} requestor={requestor:#x} paste_target={target:#x}", at.saturating_duration_since(start).as_millis());
+    }
+    owner.restore(snapshot).unwrap();
+    stop.send(()).unwrap();
+    assert!(bridge.join().unwrap(), "the bridge fixture must really have copied the text");
+    let result = result.expect("the target read the text");
+    let wait = Instant::now();
+    loop {
+        owner.pump().unwrap();
+        let got = std::fs::read(peer.directory.join("buffer")).unwrap_or_default();
+        if got == "busy target 中文".as_bytes() {
+            break;
+        }
+        assert!(wait.elapsed() < Duration::from_secs(4), "busy target got {:?}", String::from_utf8_lossy(&got));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(offers("CLIPBOARD", b"user clipboard keeps this", &mut [&mut owner]), "CLIPBOARD restored");
+    assert!(result.held_ms >= 1500, "held {}ms: ended before the busy target read", result.held_ms);
+    println!("PASS NR-126 BRIDGE: an immediate non-target read did not end the hold; busy target pasted our text; held={}ms", result.held_ms);
+}
+
+/// DL-2: a busy Chromium or Electron renderer still pastes our text, not the
+/// user's clipboard. Fixture: FLOWMIC_PASTE_XID is such a window with keyboard
+/// focus whose page blocks its renderer FLOWMIC_PASTE_BLOCK_MS on the paste
+/// key's keydown, then puts `fm-dl2 <seq> <json>` in its title with the
+/// textarea's `value` after the paste and its epoch millis when the renderer
+/// was free again (`free`). Only Chromium's browser process talks to X, and it
+/// reads the text at the key on its own; with the hold ending 150 ms after
+/// that read (DL-1) this was red, 20 of 20 runs pasting the user's clipboard.
+/// The page is `chromium_busy_paste_page.html?block=<ms>`, opened with
+/// `chrome --app=file://...`; for VS Code the same listeners were installed
+/// into its workbench page over the DevTools protocol. The same page in
+/// Firefox 162 (content process blocked) is green with the early end, 30 of 30.
+#[test]
+#[ignore = "requires a real Chromium or Electron fixture under an X server"]
+fn linux_paste_busy_chromium_renderer_pastes_our_text() {
+    let required = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("missing {name}"));
+    let xid: u64 = required("FLOWMIC_PASTE_XID").parse().expect("decimal XID");
+    let block: u64 = required("FLOWMIC_PASTE_BLOCK_MS").parse().expect("block ms");
+    let runs: usize = std::env::var("FLOWMIC_PASTE_RUNS").map_or(10, |r| r.parse().expect("runs"));
+    let epoch = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let _clipboard = UserSelection::own("CLIPBOARD", "user clipboard keeps this");
+    let _primary = UserSelection::own("PRIMARY", "user selection keeps this");
+    let mut arrived = Vec::new();
+    // One owner for all runs, as production's persistent actor: dropping it
+    // would leave the restored clipboard with no owner at all.
+    let mut owner = Owner::open().unwrap();
+    let mut second: Option<Owner> = None;
+    for run in 0..runs {
+        let text = format!("fm-dl2 run {run} block {block}");
+        let seq_before = crate::focus::current_window_title(xid);
+        assert!(owner.connection.contains_focus(xid as _).unwrap(), "fixture holds keyboard focus");
+        let snapshot = owner.save().unwrap();
+        owner.requests.clear();
+        if let Some(p) = second.as_mut() {
+            p.requests.clear();
+        }
+        let (start, start_epoch) = (Instant::now(), epoch());
+        let result = owner.paste(&mut second, &text, inject::clipboard_paste::PASTE_HOLD, xid);
+        let hold_end = start.elapsed().as_millis();
+        owner.restore(snapshot).unwrap();
+        let report = loop {
+            let title = crate::focus::current_window_title(xid);
+            if title != seq_before && title.starts_with("fm-dl2 ") && title.contains("\"value\"") {
+                break Some(title);
+            }
+            if start.elapsed() > Duration::from_secs(6) {
+                break None;
+            }
+            owner.pump().unwrap();
+            if let Some(p) = second.as_mut() {
+                p.pump().unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let json: serde_json::Value = report
+            .as_deref()
+            // Firefox appends its own name after the page title.
+            .and_then(|t| Some(&t[t.find('{')?..=t.rfind('}')?]))
+            .and_then(|j| serde_json::from_str(j).ok())
+            .unwrap_or_default();
+        let free = json["free"].as_i64().map(|f| f - start_epoch);
+        let value = json["value"].as_str().unwrap_or("<no input event>").to_string();
+        let reads: Vec<String> = owner.requests.iter().map(|r| ("CLIPBOARD", r))
+            .chain(second.iter().flat_map(|p| p.requests.iter().map(|r| ("PRIMARY", r))))
+            .map(|(sel, (at, name, requestor))| format!(
+                "{sel}/{name}@{}ms{}",
+                at.saturating_duration_since(start).as_millis(),
+                if crate::inject::x11_paste_chord::same_x_client(*requestor, xid) { "" } else { "(other client)" },
+            ))
+            .collect();
+        println!(
+            "DL2_RUN block={block} run={run} result={} hold_end={hold_end}ms renderer_free={}ms arrived={value:?} reads=[{}]",
+            result.as_ref().map_or_else(|e| format!("{e:?}"), |o| format!("ok held={}ms", o.held_ms)),
+            free.map_or("?".into(), |f| f.to_string()),
+            reads.join(" "),
+        );
+        arrived.push((run, value == text, value));
+        let idle = Instant::now();
+        while idle.elapsed() < Duration::from_millis(300) {
+            owner.pump().unwrap();
+            if let Some(p) = second.as_mut() {
+                p.pump().unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    let wrong: Vec<_> = arrived.iter().filter(|(_, ok, _)| !ok).collect();
+    assert!(wrong.is_empty(), "block={block}: {} of {runs} pastes did not get our text: {wrong:?}", wrong.len());
+    println!("PASS DL-2 block={block}: {runs} of {runs} pastes got our text");
 }

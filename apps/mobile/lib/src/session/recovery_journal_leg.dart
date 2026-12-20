@@ -30,6 +30,8 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 
 import '../audio/article_replay.dart';
+import '../audio/recovery_attempt_ledger.dart' show RecoveryAttemptLedger;
+import '../audio/pcm_frame_level.dart';
 import '../audio/recording_account.dart';
 import '../audio/retained_audio_journal.dart';
 import '../audio/retained_audio_spill.dart';
@@ -51,11 +53,13 @@ import 'recovery_backoff.dart';
 import 'recovery_gate.dart';
 import 'recovery_identity.dart';
 import 'pending_recovery.dart';
+import 'recording_words.dart' show recordingMayHaveWords;
 import 'pending_recovery_store.dart' show PendingRecoveryStore;
 import 'recovery_leg_policy.dart';
 import 'recovery_settle.dart';
 import 'recovery_relevant_projection.dart';
 import 'recording_route.dart';
+import 'route_engine_watch.dart';
 
 export 'recovery_leg_policy.dart';
 
@@ -66,6 +70,8 @@ part 'recovery_leg_attempt.dart';
 part 'recovery_leg_settle.dart';
 part 'recovery_leg_kept_words.dart'; // NR-137
 part 'recovery_leg_rows.dart'; // NR-137 round 5
+part 'recovery_leg_silence.dart'; // KL-1
+part 'recovery_leg_engine.dart'; // KL-3
 
 /// The journal-sourced recovery. One instance per [BackfillRunner].
 class RecoveryJournalLeg {
@@ -145,6 +151,10 @@ class RecoveryJournalLeg {
     caps: _session.reconnect.serverCapabilities,
     metered: _metered(), verifier: _legacyVerifier,
   ).tier;
+
+  /// Re-tally outstanding journal debt without sending any wire traffic.
+  Future<RecoveryLegOutcome> tallyOnly() async =>
+      _tally(currentTier, await _scanCandidates(), stopEarly: false);
 
   Future<RecoveryLegOutcome> run({
     required String fallbackSourceLang,
@@ -309,7 +319,8 @@ class RecoveryJournalLeg {
   bool _heldForRoute(_Candidate c) =>
       recordingRouteHoldOf(c.manifest,
               channel: _session.serverChannel.value,
-              pcMachineUid: _session.pcMachineUid) !=
+              pcMachineUid: _session.pcMachineUid,
+              engineNow: _engineNow) != // KL-3
           RecordingRouteHold.none ||
       routeUnknownNow(c.manifest, _session.serverChannel.value);
 
@@ -476,6 +487,7 @@ class RecoveryJournalLeg {
             currentAccount: _spill.recordingAccount.currentDigest(),
             channel: _session.serverChannel.value,
             pcMachineUid: _session.pcMachineUid,
+            engineNow: _engineNow,
           );
           bySession[key] = SessionDebtBytes(
             recoveryItem: was.waitingAuto ? was.recoveryItem : item,
@@ -540,6 +552,7 @@ class RecoveryJournalLeg {
       // while a retry is starting lands here far more often than in the
       // writes further down. Same registry the journal handle consults.
       deleted: _spill.deletedRecordings,
+      hasWords: (RecordingManifest m) => recordingMayHaveWords(_timeline, m),
     );
     final List<_Candidate> out = <_Candidate>[];
     for (final RecordingScan s in scans) {

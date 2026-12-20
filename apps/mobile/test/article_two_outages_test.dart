@@ -134,6 +134,12 @@ class _Relay extends FakeSocketTransport {
     if (event == FlowMicEvents.audioStart && payload is Map<String, Object?>) {
       starts.add(payload);
       chunks = 0;
+      // KL-3: the relay names its engine on every start (orchestrator-spawn.ts
+      // `loading`, orchestrator-core.ts `ready`); a replay waits for it.
+      if (_isRecovery(payload)) {
+        Future<void>.microtask(() => pushIncoming(FlowMicEvents.sttEngineStatus,
+            <String, Object?>{'provider': 'soniox', 'status': 'ready'}));
+      }
     }
     if (event == FlowMicEvents.audioStop && starts.isNotEmpty) {
       final Map<String, Object?> s = starts.last;

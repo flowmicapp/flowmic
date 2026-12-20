@@ -37,6 +37,8 @@ import { makeTokenReadThrough, type TokenReadThrough } from './token-read-throug
 import { applyTokenResolution } from './token-rows';
 import { installRevocationHint, type RevocationHint } from './revocation-hint';
 import { makeRevocationFollower, type RevocationFollower } from './revocation-follower';
+import { makeForwardingPcAbsenceRecorder } from './pc-absence-forward';
+import { makeLocalPcAbsenceRecorder, type PcAbsenceRecorder } from '../room/pc-absence';
 import {
   makePcIdentityClock, makePcIdentityForwarder, type NotePcIdentity, type PcIdentityClock,
 } from './pc-identity-forward';
@@ -142,6 +144,11 @@ export interface NodeRuntime {
    * diagnosis of this gap was wrong and what measuring the read path changed.
    */
   stampPresence: ((pcId: string, isOnline: boolean, lastSeenAtMs: number) => void) | null;
+
+  /** NR-212 — where the 「why is this PC absent」 writes go (room/pc-absence.ts).
+   *  NEVER null: a single node and a writer write the row; a replica writes its
+   *  row AND forwards the fact, because the next pull replaces its rows. */
+  pcAbsence: PcAbsenceRecorder;
 
   /**
    * card NR-131 — what a PC declared about itself (machine uid, client /
@@ -576,6 +583,10 @@ export function wireNodeRuntime(deps: NodeRuntimeDeps): NodeRuntime {
       // would be one fact with two authors.
       : null;
 
+  const pcAbsence: PcAbsenceRecorder = replicaOutbox && nodeConfig.nodeId !== null
+    ? makeForwardingPcAbsenceRecorder({ pcs: db.pcs, outbox: replicaOutbox, nodeId: nodeConfig.nodeId, log, ...(deps.now ? { now: deps.now } : {}) })
+    : makeLocalPcAbsenceRecorder(db.pcs, deps.now);
+
   // card NR-131 — see the two fields' doc on NodeRuntime.
   const pcIdentityClock = nodeConfig.role === 'writer' ? makePcIdentityClock() : null;
   const now = deps.now ?? Date.now;
@@ -668,7 +679,7 @@ export function wireNodeRuntime(deps: NodeRuntimeDeps): NodeRuntime {
 
   return {
     nodeConfig, usageTracker, outboxDrainer, replicaPuller, revocationHint, revocationFollower, snapshot, opsSnapshot, replayUsage,
-    wrapQuota, stampHomeNode, stampPresence, notePcIdentity, pcIdentityClock, writerOnly, mintCodeOnWriter,
+    wrapQuota, stampHomeNode, stampPresence, pcAbsence, notePcIdentity, pcIdentityClock, writerOnly, mintCodeOnWriter,
     resolveTokenOnWriter, forwardSyncOnWriter, forwardReleaseMobileOnWriter,
     forwardUnpairMobileOnWriter, forwardSettingsUpdateOnWriter,
   };

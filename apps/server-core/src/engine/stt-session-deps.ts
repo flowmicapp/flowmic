@@ -15,6 +15,7 @@ import type { VadGate } from '../stt/vad-gate';
 import type { BuiltOrchestrator } from '../stt/engine-factory';
 import type { FinalTextTransform } from '../stt/final-text-pipeline';
 import type { PolishDeps, PolishSkipReason } from '../stt/stt-polish';
+import type { PolishNeedGate } from '../stt/polish-need';
 import type { RefineLlmDeps } from '../stt/stt-refine-llm';
 import type { SelectedLlmConfig } from '../compose/llm-config';
 import type { RecoveryEcho } from './stt-session-receipt';
@@ -162,7 +163,7 @@ export interface SttSessionDeps {
    *  LlmConfig — the bridge cannot hold the polish config without holding the
    *  answer to "who provided it", so the metering flag below is physically derived from
    *  the SAME selection that produced the config. */
-  polish?: { llm: SelectedLlmConfig; deps?: PolishDeps };
+  polish?: { llm: SelectedLlmConfig; deps?: PolishDeps; /** 04 §3.3-e — present ⇔ the session opted in (`polish_when:'needed'`); read by stt-session-polish.ts `runPolishedFinal`. */ need?: PolishNeedGate };
   /** card SEG-1 — `audio:start.continuous === true` (a long recording, card RC-1).
    *  Read ONLY to keep such a recording's soft-segment finals on the pre-SEG-1
    *  contract (emitted at once, unpolished, no polish field): polishing every

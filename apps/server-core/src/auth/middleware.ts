@@ -34,6 +34,9 @@ import type { PayerReason } from './metering-principal';
 import { isValidTokenShape } from './token';
 import { verifyJwt, JwtError } from './jwt';
 import { logAuthRefusal } from './refusal-log';
+import {
+  handshakeClientFacts, type ClientHandshakeLike, type HandshakeClientFacts,
+} from '../socket/handshake-client';
 
 /** GRANT-1 (2026-08-11): 'web' is the THIRD kind — a browser session holding a
  *  valid account JWT and no device credential. It exists so the timeline grant
@@ -173,7 +176,7 @@ export function negotiateSchemaVer(
 }
 
 interface HandshakeShape {
-  handshake?: { auth?: Record<string, unknown> };
+  handshake?: ClientHandshakeLike;
   data?: Record<string, unknown>;
 }
 type Next = (err?: Error) => void;
@@ -204,7 +207,10 @@ interface AccountData {
  * so nothing ever logged the moment the JWT itself failed to verify. `kind` is
  * deliberately null here: at this point in the handshake the socket has not
  * yet declared/resolved pc vs mobile vs web. */
-function resolveHandshakeJwt(rawJwt: unknown, jwt: JwtHandshakeConfig, data: Record<string, unknown>, nodeId?: string | null): void {
+function resolveHandshakeJwt(
+  rawJwt: unknown, jwt: JwtHandshakeConfig, data: Record<string, unknown>, nodeId?: string | null,
+  client?: HandshakeClientFacts,
+): void {
   if (typeof rawJwt !== 'string' || rawJwt.length === 0) return; // no JWT → not an account socket
   try {
     const claims = verifyJwt(rawJwt, { secret: jwt.secret, now: jwt.nowMs ?? Date.now });
@@ -213,7 +219,7 @@ function resolveHandshakeJwt(rawJwt: unknown, jwt: JwtHandshakeConfig, data: Rec
     data.account = null;
     const code = err instanceof JwtError && err.code === 'JWT_EXPIRED' ? 'AUTH_TOKEN_EXPIRED' : 'AUTH_TOKEN_INVALID';
     data.accountAuthError = code;
-    logAuthRefusal({ code, where: 'handshake-jwt', kind: null, node: nodeId, token: rawJwt });
+    logAuthRefusal({ code, where: 'handshake-jwt', kind: null, node: nodeId, token: rawJwt, client });
   }
 }
 
@@ -262,7 +268,9 @@ export function authMiddleware(
     // saas: resolve the optional account JWT first (sets data.account or records
     // the failure). The opaque device/mobile token path below is independent and
     // owns the next() call — a standalone reconnect is entirely unaffected.
-    if (jwt) resolveHandshakeJwt(socket.handshake?.auth?.jwt, jwt, data, nodeId);
+    // NR-207: what the handshake says about the client, for refusal lines only.
+    const client = handshakeClientFacts(socket.handshake);
+    if (jwt) resolveHandshakeJwt(socket.handshake?.auth?.jwt, jwt, data, nodeId, client);
     const rawToken = socket.handshake?.auth?.token;
 
     // No token → register / pair flows connect first (auth stays null)…
@@ -312,7 +320,7 @@ export function authMiddleware(
     // for `resolveLocally` to say pc vs mobile.
     const tokenForLog = typeof rawToken === 'string' ? rawToken : null;
     const refuseWithLog = (code: 'AUTH_TOKEN_INVALID' | 'AUTH_TOKEN_UNVERIFIABLE'): void => {
-      logAuthRefusal({ code, where: 'handshake-token', kind: null, node: nodeId, token: tokenForLog });
+      logAuthRefusal({ code, where: 'handshake-token', kind: null, node: nodeId, token: tokenForLog, client });
     };
     if (!isValidTokenShape(rawToken)) {
       refuseWithLog('AUTH_TOKEN_INVALID');

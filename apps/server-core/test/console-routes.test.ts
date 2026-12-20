@@ -513,6 +513,16 @@ describe('console: stt-routings BYOK editor face (WP-W1b)', () => {
     expect(String(loop.json.message)).toMatch(/loopback/i);
   });
 
+  it('RL-3: TEST is braked per account in the real server (the 11th press in a minute is 429)', async () => {
+    const { url } = await saasServer();
+    const { token } = await registerUser(url, 'byok-brake@b.co');
+    const routing = { language: 'en', engine_id: 'custom-openai-compatible', endpoint: 'http://127.0.0.1:9/v1' };
+    const statuses: number[] = [];
+    for (let i = 0; i < 11; i++) statuses.push((await post(`${url}/api/cloud/stt-routings/test`, { routing }, bearer(token))).status);
+    expect(statuses.slice(0, 10).every((s) => s === 400)).toBe(true);
+    expect(statuses[10]).toBe(429);
+  });
+
   it('POST fans out settings:updated to the owning PC socket (save-as-you-edit cross-channel sync)', async () => {
     const { url, handle } = await saasServer();
     const { token, id } = await registerUser(url, 'byokfan@b.co');

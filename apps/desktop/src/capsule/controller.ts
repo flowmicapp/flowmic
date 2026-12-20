@@ -243,10 +243,14 @@ function onInterim(p: unknown): void {
   // producing, so the cell says ready (see engine-retry.ts for why finals are not used).
   if (state.engineStatus === 'reconnecting' || state.engineSilent) { state.engineStatus = 'ready'; state.engineKnown = true; }
   state.engineSilent = false; state.engineRetry = null;
+  // Invariant: the capsule is never in the speaking form without a live watchdog.
+  // If frames resume after latch starvation, re-arm the watchdog before re-entering speaking.
+  const now = Date.now();
+  if (!watchdog.isArmed()) watchdog.start(now);
   morph.onSpeakingStart();
   utteranceView.onInterim(num(pick(p, 'segment_idx')), str(pick(p, 'text')));
   publishUtteranceView();
-  watchdog.signal(Date.now());
+  watchdog.signal(now);
 }
 function onFinal(p: unknown): void {
   // `is_segment` is what tells a mid-hold boundary from the one that closes the
@@ -545,6 +549,9 @@ function onLatchStarved(): void {
   // Clear the GREY half only: a starved latch means no more frames are coming,
   // not that the segments the server already finalised were untrue.
   state.interim = '';
+  // Stop showing the elapsed clock on give-up; leave utteranceHadAudio intact so
+  // the clock comes back accurately if frames resume in the same utterance.
+  state.speakElapsedMs = null;
   appendForensic('capsule', 'latch-watchdog force-clear (6s signal starvation)');
 }
 
@@ -604,7 +611,11 @@ function tick(): void {
   // than a timer of its own: a second clock would be a second answer to 「how
   // long has this been running」, and the two would disagree the moment one of
   // them was paused, cleared or forgotten.
-  state.speakElapsedMs = speakingElapsedMs({ hadAudio: utteranceHadAudio, startedAt: speakStart, now });
+  state.speakElapsedMs = speakingElapsedMs({
+    hadAudio: utteranceHadAudio && morph.state(now) === 'speaking',
+    startedAt: speakStart,
+    now,
+  });
   morph.setHistoryCount(state.recent.length);
   morph.drawerOpen = state.diagOpen;
 

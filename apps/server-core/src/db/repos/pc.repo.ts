@@ -62,6 +62,11 @@ export interface PcRecord {
   is_online: 0 | 1;
   last_seen_at: string | null;
   created_at: string;
+  /** NR-212 — why this PC is not in its room (book 18 §7.3.2); read through
+   *  room/pc-absence.ts `absentReasonOf`. Optional because a row built from the
+   *  writer's JSON (node/token-rows.ts) does not carry it; `toRecord` always does. */
+  absent_reason?: string | null;
+  absent_reason_at?: string | null;
 }
 
 export interface PcInsertInput {
@@ -199,6 +204,10 @@ export interface PcRepo {
    * An unknown id updates 0 rows, which is what the ledger path did too.
    */
   setPresenceIfNewer(id: string, online: boolean, when: string): void;
+  /** NR-212 — write (reason) or erase (null) the absence reason, only if `at`
+   *  (ISO-8601, `toISOString()`) is not older than the row's `absent_reason_at`:
+   *  a forwarded write can arrive after a newer local one. */
+  setAbsentReasonIfNewer(id: string, reason: string | null, at: string): void;
   setDeviceName(id: string, name: string): void;
   setShortCode(id: string, code: string): void;
   setToken(id: string, token: string): void;
@@ -296,6 +305,8 @@ function toRecord(r: Record<string, unknown>): PcRecord {
     is_online: (r.is_online as number) === 1 ? 1 : 0,
     last_seen_at: (r.last_seen_at as string | null) ?? null,
     created_at: r.created_at as string,
+    absent_reason: (r.absent_reason as string | null) ?? null,
+    absent_reason_at: (r.absent_reason_at as string | null) ?? null,
   };
 }
 
@@ -365,6 +376,9 @@ export function makePcRepo(db: DatabaseSync): PcRepo {
   const touchSeenStmt = db.prepare('UPDATE pc_devices SET last_seen_at=? WHERE id=?');
   const presenceIfNewerStmt = db.prepare(
     'UPDATE pc_devices SET is_online=?, last_seen_at=? WHERE id=? AND (last_seen_at IS NULL OR last_seen_at <= ?)',
+  );
+  const absentIfNewerStmt = db.prepare(
+    'UPDATE pc_devices SET absent_reason=?, absent_reason_at=? WHERE id=? AND (absent_reason_at IS NULL OR absent_reason_at <= ?)',
   );
   const setNameStmt = db.prepare('UPDATE pc_devices SET device_name=? WHERE id=?');
   const setCodeStmt = db.prepare('UPDATE pc_devices SET short_code=? WHERE id=?');
@@ -488,6 +502,9 @@ export function makePcRepo(db: DatabaseSync): PcRepo {
     },
     setPresenceIfNewer(id, online, when): void {
       presenceIfNewerStmt.run(online ? 1 : 0, when, id, when);
+    },
+    setAbsentReasonIfNewer(id, reason, at): void {
+      absentIfNewerStmt.run(reason, at, id, at);
     },
     setDeviceName(id, name): void {
       setNameStmt.run(name, id);

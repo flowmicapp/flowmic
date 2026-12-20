@@ -102,7 +102,7 @@ let clock = 1_700_000_000_000;
  *  satisfies structurally in bootstrap, so the gate under test does a real row
  *  read and not a stub's opinion. */
 function wireMobile(socket: FakeSocket, mode: 'standalone' | 'saas' = 'standalone', actingUserId = USER): FakeSocket {
-  registerMobileHandlers(socket as unknown as Socket, { writerOnly: NODE_CAN_WRITE,
+  registerMobileHandlers(socket as unknown as Socket, { sessions: { closeRotated: () => ({ evicted: 0, pairings: [], pcs: [] }) }, writerOnly: NODE_CAN_WRITE,
     io: {} as Server,
     registry,
     store,

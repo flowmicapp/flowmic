@@ -51,41 +51,53 @@ console.log('=== §4 HTML demo files get the looser cap via the isHtml flag ==='
   check(html.kind === 'ok', 'an HTML file under TEST_HTML_MAX is fine even over SRC_MAX', JSON.stringify(html));
 }
 
+// §5-§9 drive the pinned-entry rules with a FIXTURE baseline passed in, not
+// with entry [0] of the real map: the real map is allowed to be empty (card
+// PH-5 paid the last debt on 2026-12-16), and the rules must stay proven then.
+const PINNED_PATH = 'apps/mobile/lib/src/fixture/pinned_bloat.dart';
+const PINNED_LINES = SRC_MAX + 60;
+const FIXTURE = new Map([[PINNED_PATH, PINNED_LINES]]);
+
 console.log('=== §5 a pinned translation-bloat entry: at or under its pinned ceiling is ok-pinned ===');
 {
-  const [pinnedPath, pinnedLines] = [...TRANSLATION_BLOAT_BASELINE.entries()][0];
-  const ev = evaluateFile(pinnedPath, pinnedLines, {});
+  const ev = evaluateFile(PINNED_PATH, PINNED_LINES, { baseline: FIXTURE });
   check(ev.kind === 'ok-pinned', 'exactly at its pinned debt ceiling is fine', JSON.stringify(ev));
+  const unpinned = evaluateFile(PINNED_PATH, PINNED_LINES, { baseline: new Map() });
+  check(unpinned.kind === 'over', 'POSITIVE CONTROL: the same file with no pin is over the real cap', JSON.stringify(unpinned));
 }
 
 console.log('=== §6 REVERSE CONTROL: one line OVER a pinned ceiling is over-pin (debt may shrink, never grow) ===');
 {
-  const [pinnedPath, pinnedLines] = [...TRANSLATION_BLOAT_BASELINE.entries()][0];
-  const ev = evaluateFile(pinnedPath, pinnedLines + 1, {});
+  const ev = evaluateFile(PINNED_PATH, PINNED_LINES + 1, { baseline: FIXTURE });
   check(ev.kind === 'over-pin', 'one line beyond the pinned ceiling is reported as growing debt', JSON.stringify(ev));
-  check(ev.message.includes('never grow'), 'the message states the ratchet direction', ev.message);
+  check(ev.message?.includes('never grow'), 'the message states the ratchet direction', ev.message);
 }
 
 console.log('=== §7 REVERSE CONTROL: a pinned file back under the REAL cap is stale-pin, not silently ok ===');
 {
-  const [pinnedPath] = [...TRANSLATION_BLOAT_BASELINE.entries()][0];
-  const ev = evaluateFile(pinnedPath, SRC_MAX - 5, {});
+  const ev = evaluateFile(PINNED_PATH, SRC_MAX - 5, { baseline: FIXTURE });
   check(ev.kind === 'stale-pin', 'a pinned file that shrank back under the real cap is reported, not silently accepted', JSON.stringify(ev));
-  check(ev.message.includes('delete its baseline entry'), 'the message tells the reader what to do', ev.message);
+  check(ev.message?.includes('delete its baseline entry'), 'the message tells the reader what to do', ev.message);
 }
 
 console.log('=== §8 unseenPinnedEntries: a baseline path never scanned (renamed/deleted) is reported (positive control) ===');
 {
-  const seen = new Set(); // simulate a walk that never visited any pinned path
-  const stale = unseenPinnedEntries(seen);
-  check(stale.length === TRANSLATION_BLOAT_BASELINE.size, 'every pinned entry is reported when none were seen', JSON.stringify(stale));
+  const stale = unseenPinnedEntries(new Set(), FIXTURE);
+  check(stale.length === 1 && stale[0].startsWith(PINNED_PATH), 'every pinned entry is reported when none were seen', JSON.stringify(stale));
 }
 
 console.log('=== §9 negative control: unseenPinnedEntries reports nothing when every pinned path was seen ===');
 {
-  const seen = new Set(TRANSLATION_BLOAT_BASELINE.keys());
-  const stale = unseenPinnedEntries(seen);
+  const stale = unseenPinnedEntries(new Set([PINNED_PATH]), FIXTURE);
   check(stale.length === 0, 'no stale entries when the walk visited every pinned path', JSON.stringify(stale));
+}
+
+console.log('=== §9b an EMPTY baseline is a legal state ===');
+{
+  check(unseenPinnedEntries(new Set(), new Map()).length === 0, 'an empty baseline reports no stale pin');
+  check(evaluateFile('apps/desktop/src/lib/x.ts', SRC_MAX, { baseline: new Map() }).kind === 'ok', 'an empty baseline leaves the real cap in force (at cap: ok)');
+  check(evaluateFile('apps/desktop/src/lib/x.ts', SRC_MAX + 1, { baseline: new Map() }).kind === 'over', '...and over it: over');
+  check(TRANSLATION_BLOAT_BASELINE instanceof Map, `the real baseline is a Map (${TRANSLATION_BLOAT_BASELINE.size} entr${TRANSLATION_BLOAT_BASELINE.size === 1 ? 'y' : 'ies'} today)`);
 }
 
 console.log('=== §10 the lint itself runs on the real repo and answers ===');

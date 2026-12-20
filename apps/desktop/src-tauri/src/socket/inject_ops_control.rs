@@ -135,12 +135,16 @@ pub(super) fn run_control_key_with(
         } else {
             ControlOutcome::SendFailed
         };
-        // NR-267-F1: the pipeline's UIPI refusal (`uipi::refusal_for`) travels as
-        // itself — the same code the text path answers — not as the generic
-        // `failed` that `SendFailed` collapses to. The receipt has no `mode` field;
+        // NR-267-F1 / DW-2: the pipeline's UIPI refusal (`uipi::refusal_for`) and
+        // password-box refusal (`field_check`) travel as themselves — the same
+        // codes the text path answers — not as the generic `failed` that
+        // `SendFailed` collapses to. The receipt has no `mode` field;
         // `mode=cached` is in the forensic line above.
         let receipt = match outcome.error_code {
-            Some(code @ error_codes::INJECT_TARGET_ELEVATED) if locked.is_some() => KeyReceipt::NamedRefusal(code),
+            Some(
+                code @ (error_codes::INJECT_TARGET_ELEVATED
+                | error_codes::INJECT_SECURE_INPUT_ACTIVE),
+            ) if locked.is_some() => KeyReceipt::NamedRefusal(code),
             _ => KeyReceipt::from_outcome(as_outcome),
         };
         // 🔴 `row: None` IS UNCHANGED — a punctuation press still mints no row

@@ -7,8 +7,9 @@
 // i18n catalogues, and these sentences are not i18n keys. So the Linux artifact
 // path refuses them itself, at every place a Linux portable zip is made or
 // carried toward a user:
-//   - package-linux-local.mjs, on the launcher bytes and rendered README, before
-//     the output directory is claimed (this is also publish-linux.mjs's path);
+//   - package-linux-local.mjs, on the launcher bytes, rendered README, and final
+//     extracted .zip (publish-linux.mjs verifies the actual extracted .deb and
+//     .zip bytes through linux-shipped-bytes-gate.mjs);
 //   - adopt-artifact.mjs, on a linux-x64 portable zip arriving from WSL;
 //   - publish.mjs and publish-github-release.mjs, on every linux-x64 portable
 //     zip in publish/ before anything is uploaded.

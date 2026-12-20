@@ -3,7 +3,7 @@
 //
 // SPEC-REF:
 //   docs/rebuild/22-METERING-AND-BILLING-BASELINE.md §4.11 「The bound on a free replay」
-//   apps/server-core/src/node/forwarding-usage-tracker.ts (`operationRecordId`, the NR-151 note)
+//   apps/server-core/src/node/forwarding-usage-tracker.ts (the NR-208 note: a fresh record id per call)
 //   apps/server-core/src/node/forward-ledger.ts (the writer's transport dedupe, 7-day retention)
 //   test/claimed-operation-replay-bound.test.ts (the direct leg this file compares against)
 //
@@ -12,8 +12,11 @@
 // 「duplicate」 for each replay inside its 7-day retention and the NR-138 bound never ran: free at any length, any
 // number of times.
 //
-// Both legs run the PRODUCTION audio handler (`registerAudioHandlers`), so `attempt_id` must really travel from the
-// `audio:start` frame to the record id. The direct leg meters on the writer; the replica leg meters through
+// NR-208: the NR-151 fix put the attempt into a deterministic record id, so a replay that reused an attempt_id (or
+// sent none) still spelled a repeated id and was still free. Every forwarded call now gets a fresh id and the writer's
+// `usage_effects` claim is the only dedupe across calls; the outbox's own retry keeps the stored id.
+//
+// Both legs run the PRODUCTION audio handler (`registerAudioHandlers`). The direct leg meters on the writer; the replica leg meters through
 // `makeForwardingUsageTracker`, and its outbox records are delivered to a second writer through the production
 // receive path (`makeForwardReceiver` → `forward-ledger.once` → `parseForwardedWrite` → a replay tracker built the
 // way node-runtime.ts builds `replayUsage`). Assertions are on the PERSISTED minutes of each writer.
@@ -35,10 +38,13 @@ import { currentMonth } from '../src/db/repos/usage.repo';
 import { claimInCallerTransaction } from '../src/db/repos/usage-effects.repo';
 import { RoomStore } from '../src/room/store';
 import { registerAudioHandlers } from '../src/socket/handlers/audio.handler';
-import { makeForwardingUsageTracker, operationRecordId } from '../src/node/forwarding-usage-tracker';
+import { makeForwardingUsageTracker } from '../src/node/forwarding-usage-tracker';
 import { makeForwardLedger } from '../src/node/forward-ledger';
 import { makeForwardReceiver } from '../src/node/forward-receiver';
-import type { OutboxRecord } from '../src/db/replica-outbox';
+import { ReplicaOutbox, type OutboxRecord } from '../src/db/replica-outbox';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const USER = 'u-nr151';
 const NOW = Date.parse('2026-10-10T00:00:00.000Z');
@@ -49,10 +55,11 @@ const BINDING = { recording_id: 'run-151__seg-0', job_id: 'job-151', range_start
 
 /** One automatic retry's frame: same recording, job, range and (derived) operation; a fresh attempt each time. */
 let attemptSeq = 0;
-function frame(attempt = `a-${++attemptSeq}`): Record<string, unknown> {
+function frame(attempt: string | null = `a-${++attemptSeq}`): Record<string, unknown> {
   return {
     sample_rate: 16000, channels: 1, encoding: 'pcm_s16le', mode: 'realtime', delivery: 'none', source_lang: 'en',
-    ...BINDING, attempt_id: attempt, operation_id: 'o-151', attempt_kind: 'auto_retry', audio_format_version: 1,
+    ...BINDING, ...(attempt === null ? {} : { attempt_id: attempt }), operation_id: 'o-151', attempt_kind: 'auto_retry',
+    audio_format_version: 1,
   };
 }
 
@@ -123,7 +130,7 @@ function replicaLeg() {
       usage: makeUsageTracker(writerDb.usage, {
         mode: 'saas', now: () => NOW, periodKeyFor: () => MONTH, operations: claimInCallerTransaction(writerDb.usageEffects),
       }),
-      setHomeNode: () => {}, setPresence: () => {}, setPcIdentity: () => {},
+      setHomeNode: () => {}, setPresence: () => {}, setPcIdentity: () => {}, setPcAbsence: () => {},
     },
   });
   const onReplica = relay(replicaDb, forwarding);
@@ -163,15 +170,29 @@ describe('NR-151 — a replay forwarded via the replica is capped exactly like a
     expect(seen).toEqual([1, 1, 1, 1, 1, 1, 2, 3.5]);
   });
 
+  for (const [label, attempt] of [['the SAME attempt_id', 'a-reused'], ['NO attempt_id', null]] as const) {
+    it(`NR-208: seven replays carrying ${label} — the sixth is billed in full on both legs`, () => {
+      const direct = directLeg();
+      const replica = replicaLeg();
+      const seen: number[] = [];
+      for (let i = 0; i < 7; i += 1) {
+        const f = frame(attempt);
+        expect(direct.attempt(f, 60_000)).toMatchObject({ ok: true });
+        expect(replica.attempt({ ...f }, 60_000)).toMatchObject({ ok: true });
+        seen.push(Number(replica.minutes().toFixed(6)));
+        expect(replica.minutes(), `call ${i + 1}: replica leg vs direct leg`).toBeCloseTo(direct.minutes(), 6);
+      }
+      expect(seen).toEqual([1, 1, 1, 1, 1, 1, 2]);
+    });
+  }
+
   it('a lost-ack retry of ONE forwarded record is still a transport duplicate, not a second replay', () => {
     const replica = replicaLeg();
     replica.attempt(frame(), 60_000);
-    const f = frame();
-    replica.attemptOnly(f, 60_000);
+    replica.attemptOnly(frame(), 60_000);
     expect(replica.owed).toHaveLength(1);
     const rec = replica.owed[0]!;
-    // Positive control: the production handler put THIS frame's attempt into the id.
-    expect(rec.id).toBe(operationRecordId(USER, 'o-151', 'stt', false, f.attempt_id as string));
+    expect(rec.id).toBe('random-2'); // one fresh id per call
     expect(replica.receive([rec])).toEqual({ [rec.id]: 'accepted' });
     expect(replica.receive([rec]), 'the outbox re-sent the record it stored').toEqual({ [rec.id]: 'duplicate' });
     expect(replica.minutes()).toBeCloseTo(1, 6);
@@ -182,7 +203,7 @@ describe('NR-151 deploy order — old and new record ids meet on one writer with
   it('an old-format record (no attempt in the id) performed first, then new-format replays of the same operation', () => {
     const replica = replicaLeg();
     // What an un-updated replica sent for the first attempt: the pre-NR-151 spelling and body.
-    const old = operationRecordId(USER, 'o-151', 'stt', false);
+    const old = `op|${USER}|o-151|stt|platform`;
     const body = {
       kind: 'usage.stt', user_id: USER, engine: { is_byok: false }, duration_ms: 60_000, chars: CHARS,
       operation_id: 'o-151', operation_binding: BINDING,
@@ -196,11 +217,45 @@ describe('NR-151 deploy order — old and new record ids meet on one writer with
     replica.attempt(frame(), 60_000);
     expect(replica.minutes(), 'the sixth replay is billed').toBeCloseTo(2, 6);
   });
+});
 
-  it('a frame with no attempt_id keeps the old id byte for byte (older phones, records already queued)', () => {
-    expect(operationRecordId(USER, 'o-151', 'stt', false, undefined)).toBe(`op|${USER}|o-151|stt|platform`);
-    expect(operationRecordId(USER, 'o-151', 'stt', false, '')).toBe(`op|${USER}|o-151|stt|platform`);
-    // Injective across the two spellings: an attempt cannot be forged into another operation's id.
-    expect(operationRecordId(USER, 'o-151', 'stt', false, 'x')).not.toBe(operationRecordId(USER, 'o-151|a=x', 'stt', false));
+describe('NR-208 retry direction — the outbox re-sends a call under the id it stored', () => {
+  it('an ordinary press (no operation) whose ack was lost is applied once, not twice', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nr208-'));
+    try {
+      const writerDb = freshDb();
+      const outbox = new ReplicaOutbox(join(dir, 'outbox.jsonl'));
+      let n = 0;
+      const forwarding = makeForwardingUsageTracker({ outbox, nodeId: 'srvjp', newId: () => `random-${++n}` });
+      const receive = makeForwardReceiver({
+        ledger: makeForwardLedger(writerDb.raw),
+        targets: {
+          usage: makeUsageTracker(writerDb.usage, {
+            mode: 'saas', now: () => NOW, periodKeyFor: () => MONTH, operations: claimInCallerTransaction(writerDb.usageEffects),
+          }),
+          setHomeNode: () => {}, setPresence: () => {}, setPcIdentity: () => {}, setPcAbsence: () => {},
+        },
+      });
+      // No operation_id: nothing but the transport id stands between a retry and a second charge.
+      forwarding.recordSttUsage(USER, { is_byok: false }, 60_000, CHARS, {});
+      const sent: string[] = [];
+      // First drain: the writer applies the record, but the answer never comes back.
+      await outbox.drainBatch(async (owed) => {
+        for (const r of owed) sent.push(r.id);
+        receive(owed, 'srvjp');
+        return new Map(owed.map((r) => [r.id, false]));
+      });
+      // Second drain: the same record again; the writer's answer now arrives.
+      await outbox.drainBatch(async (owed) => {
+        for (const r of owed) sent.push(r.id);
+        const verdicts = receive(owed, 'srvjp');
+        return new Map(owed.map((r) => [r.id, verdicts[r.id] === 'accepted' || verdicts[r.id] === 'duplicate']));
+      });
+      expect(minutesOf(writerDb), 'charged once').toBeCloseTo(1, 6);
+      expect(sent).toEqual(['random-1', 'random-1']);
+      expect(outbox.pending()).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

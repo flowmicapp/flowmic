@@ -320,7 +320,7 @@ Future<bool> runMobileReconnect({
     // again. Nothing is reported as connected that is not.
     //
     // 🔴 AND `invalid` GOES FALSE WITH IT, WHICH IS THE POINT RATHER THAN A SIDE
-    // EFFECT. `invalid` is what makes `PttSession._authValid` false, and that
+    // EFFECT. `invalid` is what makes `PttSession.authValid` false, and that
     // flag STOPS THE RECONNECT LADDER (`shouldReconnect`). Suppressing the
     // deletion while still stopping the ladder would leave a phone holding a
     // valid token that nothing will ever re-present — a quieter version of the

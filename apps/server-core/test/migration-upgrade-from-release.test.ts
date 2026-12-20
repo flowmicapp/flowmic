@@ -130,6 +130,7 @@ describe('the current schema opens over a previous release s schema', () => {
       'schema-recovery.ts',
       'schema-site.ts',
       'schema-trial.ts',
+      'schema-usage-events.ts',
     ]) {
       sources.set(name, readFileSync(join(dbDir, name), 'utf8'));
     }

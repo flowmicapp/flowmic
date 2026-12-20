@@ -76,13 +76,13 @@ thrice first second third fourth fifth sixth seventh eighth ninth tenth half app
 
 // A word the output wrote as a symbol was rewritten, not lost (review round):
 // 5 euros -> €5, minus 5 -> -5, 30 degrees -> 30°, 5 percent -> 5%.
-const WRITTEN_AS: Readonly<Record<string, string>> = {
-  dollar: '$', euro: '€', pound: '£', percent: '%', degree: '°', minus: '-−', plus: '+',
-  point: '.', at: '@', dot: '.', hashtag: '#',
-};
+const WRITTEN_AS: ReadonlyMap<string, string> = new Map([
+  ['dollar', '$'], ['euro', '€'], ['pound', '£'], ['percent', '%'], ['degree', '°'],
+  ['minus', '-−'], ['plus', '+'], ['point', '.'], ['at', '@'], ['dot', '.'], ['hashtag', '#'],
+]);
 
 function writtenAsSymbol(w: string, raw: string, polished: string): boolean {
-  const symbols = WRITTEN_AS[w] ?? WRITTEN_AS[stem(w)];
+  const symbols = WRITTEN_AS.get(w) ?? WRITTEN_AS.get(stem(w));
   if (symbols === undefined) return false;
   const count = (s: string): number => [...s].filter((c) => symbols.includes(c)).length;
   return count(polished) > count(raw);
@@ -204,14 +204,20 @@ function hunks(a: readonly Token[], b: readonly Token[]): { hunks: Hunk[]; rawHu
   return { hunks: out, rawHunk };
 }
 
+const termRegExp = (term: string): RegExp => new RegExp(term.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&'), 'giu');
+
 function introducedTerms(raw: string, polished: string, terms: readonly string[]): string[] {
-  const r = raw.toLowerCase();
-  const p = polished.toLowerCase();
+  const seen = new Set<string>();
   const out: string[] = [];
   for (const t of terms) {
-    const term = t.trim().toLowerCase();
-    if (term.length === 0 || r.includes(term) || !p.includes(term)) continue;
-    out.push(term);
+    const term = t.trim();
+    const low = term.toLowerCase();
+    if (term.length === 0 || seen.has(low)) continue;
+    seen.add(low);
+    const re = termRegExp(term);
+    if (re.test(raw)) continue;
+    re.lastIndex = 0;
+    if (re.test(polished)) out.push(term);
   }
   return out;
 }
@@ -294,9 +300,10 @@ export function contentDrift(
     // real words passed for a term (cloud -> Claude, angle -> Angular).
     const rawSpelling = rawWords.filter((x) => /^\p{Script=Latin}/u.test(x)).join('');
     const byTerm = introduced.some((t) => {
-      const spelling = t.replace(/[^\p{L}\p{N}]/gu, '');
-      return (polText.includes(t) || polWords.join('').includes(spelling))
-        && rawLetters <= 3 * t.length + 3
+      const tl = t.toLowerCase();
+      const spelling = tl.replace(/[^\p{L}\p{N}]/gu, '');
+      return (polText.includes(tl) || polWords.join('').includes(spelling))
+        && rawLetters <= 3 * tl.length + 3
         && editDistance(rawSpelling, spelling) <= Math.ceil(0.4 * Math.max(rawSpelling.length, spelling.length));
     });
     // A misheard Han word transcribed as one Latin word (Jung -> 用): the
@@ -326,10 +333,9 @@ export function contentDrift(
 /** Where, in `polished`, each known term the output introduced sits (UTF-16
  *  offsets, case-insensitive). Used by the §3.1 open-class count. */
 export function introducedTermSpans(raw: string, polished: string, terms: readonly string[]): [number, number][] {
-  const p = polished.toLowerCase();
   const spans: [number, number][] = [];
   for (const term of introducedTerms(raw, polished, terms)) {
-    for (let at = p.indexOf(term); at >= 0; at = p.indexOf(term, at + term.length)) spans.push([at, at + term.length]);
+    for (const m of polished.matchAll(termRegExp(term))) spans.push([m.index, m.index + m[0].length]);
   }
   return spans;
 }

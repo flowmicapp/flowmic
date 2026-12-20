@@ -4424,6 +4424,90 @@
       "name": "INJECT_SUBMISSION_UNCERTAIN"
     },
     {
+      "key": "injectFailReasonFull.INJECT_FOCUS_LOST",
+      "shard": "capsule",
+      "kind": "string",
+      "name": "INJECT_FOCUS_LOST"
+    },
+    {
+      "key": "injectFailReasonFull.INJECT_TARGET_INVALID",
+      "shard": "capsule",
+      "kind": "string",
+      "name": "INJECT_TARGET_INVALID"
+    },
+    {
+      "key": "injectFailReasonFull.INJECT_CLIPBOARD_FAIL",
+      "shard": "capsule",
+      "kind": "string",
+      "name": "INJECT_CLIPBOARD_FAIL"
+    },
+    {
+      "key": "injectFailReasonFull.INJECT_SENDINPUT_FAIL",
+      "shard": "capsule",
+      "kind": "string",
+      "name": "INJECT_SENDINPUT_FAIL"
+    },
+    {
+      "key": "injectFailReasonFull.INJECT_DEFERRED_NOT_AUTOINJECTED",
+      "shard": "capsule",
+      "kind": "string",
+      "name": "INJECT_DEFERRED_NOT_AUTOINJECTED"
+    },
+    {
+      "key": "injectFailReasonFull.INJECT_SELF_WINDOW_NO_INPUT",
+      "shard": "capsule",
+      "kind": "string",
+      "name": "INJECT_SELF_WINDOW_NO_INPUT"
+    },
+    {
+      "key": "injectFailReasonFull.INJECT_NO_TEXT_TARGET",
+      "shard": "capsule",
+      "kind": "string",
+      "name": "INJECT_NO_TEXT_TARGET"
+    },
+    {
+      "key": "injectFailReasonFull.INJECT_IMAGE_UNSUPPORTED",
+      "shard": "capsule",
+      "kind": "string",
+      "name": "INJECT_IMAGE_UNSUPPORTED"
+    },
+    {
+      "key": "injectFailReasonFull.INJECT_SECURE_INPUT_ACTIVE",
+      "shard": "capsule",
+      "kind": "string",
+      "name": "INJECT_SECURE_INPUT_ACTIVE"
+    },
+    {
+      "key": "injectFailReasonFull.INJECT_NO_ACCESSIBILITY",
+      "shard": "capsule",
+      "kind": "string",
+      "name": "INJECT_NO_ACCESSIBILITY"
+    },
+    {
+      "key": "injectFailReasonFull.INJECT_TARGET_ELEVATED",
+      "shard": "capsule",
+      "kind": "string",
+      "name": "INJECT_TARGET_ELEVATED"
+    },
+    {
+      "key": "injectFailReasonFull.INJECT_WAYLAND_UNSUPPORTED",
+      "shard": "capsule",
+      "kind": "string",
+      "name": "INJECT_WAYLAND_UNSUPPORTED"
+    },
+    {
+      "key": "injectFailReasonFull.INJECT_DISPLAY_UNAVAILABLE",
+      "shard": "capsule",
+      "kind": "string",
+      "name": "INJECT_DISPLAY_UNAVAILABLE"
+    },
+    {
+      "key": "injectFailReasonFull.INJECT_SUBMISSION_UNCERTAIN",
+      "shard": "capsule",
+      "kind": "string",
+      "name": "INJECT_SUBMISSION_UNCERTAIN"
+    },
+    {
       "key": "openSourceLicenses",
       "shard": "settings",
       "kind": "string",

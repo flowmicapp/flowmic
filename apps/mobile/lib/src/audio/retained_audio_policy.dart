@@ -140,3 +140,269 @@ Future<void> _dropAllFiles(RetainedAudioStore store) async {
   store._retainedBytes = 0;
   store._capAnnounced.clear();
 }
+
+Future<T> _serializeStoreSweep<T>(
+  RetainedAudioStore store,
+  Future<T> Function() work,
+) async {
+  final Future<void>? prev = store._sweepOp;
+  final Completer<void> gate = Completer<void>();
+  final Future<void> mine = gate.future;
+  store._sweepOp = mine;
+  try {
+    if (prev != null) await prev.catchError((Object _) {});
+    return await work();
+  } finally {
+    if (identical(store._sweepOp, mine)) store._sweepOp = null;
+    gate.complete();
+  }
+}
+
+Future<T> _serializeStoreJournalDelete<T>(
+  RetainedAudioStore store,
+  String recordingId,
+  Future<T> Function() action,
+) async {
+  final Future<void>? prev = store._journalDeleteOps[recordingId];
+  final Completer<void> gate = Completer<void>();
+  final Future<void> mine = gate.future;
+  store._journalDeleteOps[recordingId] = mine;
+  try {
+    if (prev != null) await prev.catchError((Object _) {});
+    return await action();
+  } finally {
+    if (identical(store._journalDeleteOps[recordingId], mine)) {
+      unawaited(store._journalDeleteOps.remove(recordingId));
+    }
+    gate.complete();
+  }
+}
+
+class _SweepDisposition {
+  const _SweepDisposition({
+    required this.state,
+    required this.reason,
+    required this.durationMs,
+  });
+
+  final String state;
+  final String reason;
+  final int durationMs;
+}
+
+const Duration kJunkSweepRecentGuard = Duration(seconds: 60);
+
+Future<bool> _modifiedWithin(
+  String manifestPath,
+  String pcmPath,
+  int nowMs,
+  Duration guard,
+) async {
+  final int guardMs = guard.inMilliseconds;
+  for (final String path in <String>[manifestPath, pcmPath]) {
+    try {
+      final FileStat st = await File(path).stat();
+      if (st.type == FileSystemEntityType.notFound) continue;
+      if (nowMs - st.modified.millisecondsSinceEpoch < guardMs) {
+        return true;
+      }
+    } on FileSystemException {
+      return true;
+    }
+  }
+  return false;
+}
+
+Future<int> _sweepJunk(
+  RetainedAudioStore store, {
+  DeletedRecordings? deleted,
+  Future<bool?> Function(RecordingManifest)? hasWords,
+  bool Function(String recordingId)? shouldSkip,
+  JournalFileSystem? journalFs,
+  void Function()? onDiskChange,
+}) async {
+  final JournalFileSystem fs = journalFs ?? const IoJournalFileSystem();
+  int deletedCount = 0;
+  for (final File m in await store._manifestFiles()) {
+    final String name = m.uri.pathSegments.last;
+    if (!name.endsWith(RetainedAudioJournal.manifestSuffix)) continue;
+    final String id = name.substring(
+      0,
+      name.length - RetainedAudioJournal.manifestSuffix.length,
+    );
+    if (id.isEmpty) continue;
+    if (deleted?.contains(id) == true) continue;
+    if (shouldSkip?.call(id) == true) continue;
+
+    await store.serializeJournalDelete(id, () async {
+      if (deleted?.contains(id) == true) return;
+      if (shouldSkip?.call(id) == true) return;
+      if (!await fs.exists(m.path)) return;
+      if (await _modifiedWithin(
+          m.path, store._pcmPathFor(id), store._clock(), kJunkSweepRecentGuard)) {
+        return;
+      }
+      final RecordingManifest latest;
+      try {
+        latest =
+            RecordingManifest.decode(utf8.decode(await fs.readBytes(m.path)));
+      } on Object {
+        return;
+      }
+      if (latest.recordingId != id) return;
+      final _SweepDisposition? disposition = await _classifyJunkSweep(
+        store,
+        latest,
+        fs: fs,
+        hasWords: hasWords,
+      );
+      if (disposition == null) return;
+      if (deleted?.contains(id) == true) return;
+      if (shouldSkip?.call(id) == true) return;
+      final bool removed = await _deleteJunkRecording(
+        store,
+        recordingId: id,
+        manifestPath: m.path,
+        fs: fs,
+        deleted: deleted,
+        disposition: disposition,
+        onDiskChange: onDiskChange,
+      );
+      if (removed) deletedCount += 1;
+    });
+  }
+  return deletedCount;
+}
+
+Future<_SweepDisposition?> _classifyJunkSweep(
+  RetainedAudioStore store,
+  RecordingManifest parsed, {
+  required JournalFileSystem fs,
+  required Future<bool?> Function(RecordingManifest)? hasWords,
+}) async {
+  if (parsed.settled || !parsed.matchesCurrentFormat) return null;
+  final String pcmPath = store._pcmPathFor(parsed.recordingId);
+  final bool pcmExists = await fs.exists(pcmPath);
+
+  if (parsed.cancelled) {
+    int pcmLen = 0;
+    if (pcmExists) {
+      try {
+        pcmLen = await fs.lengthOf(pcmPath);
+      } on Object catch (_) {}
+    }
+    final int measuredBytes = pcmLen > parsed.committedClaimBytes
+        ? pcmLen
+        : parsed.committedClaimBytes;
+    final int durationMs = pcmBytesDurationMs(
+      measuredBytes,
+      sampleRate: parsed.format.sampleRate,
+      bytesPerFrame: parsed.format.bytesPerFrame,
+    );
+    final JunkManifestVerdict? verdict =
+        classifyJunkManifest(parsed, durationMs: durationMs);
+    if (verdict == null) return null;
+    return _SweepDisposition(
+      state: verdict.state,
+      reason: verdict.reason,
+      durationMs: durationMs,
+    );
+  }
+
+  final int len;
+  if (pcmExists) {
+    try {
+      len = await fs.lengthOf(pcmPath);
+    } on Object catch (_) {
+      return null;
+    }
+    if (len <= 0 || len != parsed.committedClaimBytes) return null;
+  } else {
+    len = 0;
+  }
+
+  final int measuredBytes = pcmExists
+      ? (len > parsed.committedClaimBytes ? len : parsed.committedClaimBytes)
+      : parsed.committedClaimBytes;
+  final int durationMs = pcmBytesDurationMs(
+    measuredBytes,
+    sampleRate: parsed.format.sampleRate,
+    bytesPerFrame: parsed.format.bytesPerFrame,
+  );
+  final JunkManifestVerdict? verdict =
+      classifyJunkManifest(parsed, durationMs: durationMs);
+  if (verdict == null) return null;
+
+  if (hasWords == null || (await hasWords(parsed)) != false) return null;
+
+  if (pcmExists) {
+    final bool hasSpeech =
+        await pcmRangeHasSpeechLikeAudio(fs, pcmPath, start: 0, end: len);
+    if (hasSpeech) return null;
+  }
+
+  return _SweepDisposition(
+    state: verdict.state,
+    reason: verdict.reason,
+    durationMs: durationMs,
+  );
+}
+
+Future<bool> _deleteJunkRecording(
+  RetainedAudioStore store, {
+  required String recordingId,
+  required String manifestPath,
+  required JournalFileSystem fs,
+  required DeletedRecordings? deleted,
+  required _SweepDisposition disposition,
+  void Function()? onDiskChange,
+}) async {
+  final Object? claim = deleted?.tryClaim(recordingId);
+  if (deleted != null && claim == null) return false;
+
+  final String pcmPath = store._pcmPathFor(recordingId);
+  bool hadPcm = false;
+  try {
+    hadPcm = await fs.exists(pcmPath);
+    await deleteJournalFileIfPresent(fs, pcmPath);
+  } on Object catch (e) {
+    deleted?.releaseClaim(recordingId, claim);
+    diag('audio.sweep.delete_failed', <String, Object?>{
+      'recording_id': recordingId,
+      'state': disposition.state,
+      'stage': 'pcm',
+      'reason': disposition.reason,
+      'error': '$e',
+    });
+    return false;
+  }
+  if (hadPcm) onDiskChange?.call();
+
+  if (deleted != null && !deleted.ownsClaim(recordingId, claim)) {
+    return false;
+  }
+
+  try {
+    await deleteJournalFileIfPresent(fs, manifestPath);
+  } on Object catch (e) {
+    // .pcm is already absent or unlinked above; keep the deletedRecordings
+    // mark so no writer republishes this recording before next start finishes.
+    diag('audio.sweep.delete_failed', <String, Object?>{
+      'recording_id': recordingId,
+      'state': disposition.state,
+      'stage': 'manifest',
+      'reason': disposition.reason,
+      'error': '$e',
+    });
+    return false;
+  }
+  onDiskChange?.call();
+
+  diag('audio.sweep.deleted', <String, Object?>{
+    'recording_id': recordingId,
+    'state': disposition.state,
+    'duration_ms': disposition.durationMs,
+    'reason': disposition.reason,
+  });
+  return true;
+}

@@ -1,0 +1,1827 @@
+{
+ "recorded_on": "origin/integ/solo-relay 93e052ef9",
+ "with_vocabulary": {
+  "vt-zh-001": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-002": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-003": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-004": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-005": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-006": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-007": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-008": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-009": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-010": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-011": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-012": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-013": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-014": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-015": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-016": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-017": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-018": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-019": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-020": {
+   "strict": "refuse",
+   "smooth": "accept"
+  },
+  "vt-zh-021": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-022": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-023": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-024": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-025": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-026": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-027": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-028": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-029": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-030": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-031": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-032": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-033": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-034": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-035": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-036": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-037": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-038": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-039": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-040": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-041": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-042": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-043": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-044": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-045": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-046": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-047": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-048": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-049": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-050": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-051": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-052": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-053": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-054": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-055": {
+   "strict": "refuse",
+   "smooth": "accept"
+  },
+  "vt-zh-056": {
+   "strict": "refuse",
+   "smooth": "accept"
+  },
+  "vt-zh-057": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-058": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-059": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-060": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-061": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-062": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-063": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-064": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-065": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-066": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-067": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-068": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-069": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-070": {
+   "strict": "refuse",
+   "smooth": "accept"
+  },
+  "vt-zh-071": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-072": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-073": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-074": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-075": {
+   "strict": "refuse",
+   "smooth": "accept"
+  },
+  "vt-zh-076": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-077": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-078": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-079": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-080": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-081": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-082": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-083": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-084": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-085": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-086": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-087": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-088": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-089": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-090": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-091": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-092": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-093": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-094": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-095": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-096": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-097": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-098": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-099": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-100": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-101": {
+   "strict": "refuse",
+   "smooth": "accept"
+  },
+  "vt-zh-102": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-103": {
+   "strict": "refuse"
+  },
+  "vt-zh-104": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-105": {
+   "strict": "refuse"
+  },
+  "vt-zh-106": {
+   "strict": "refuse"
+  },
+  "vt-zh-107": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-108": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-109": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-110": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-111": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-112": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-113": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-114": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-115": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-116": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-117": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-118": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-119": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-120": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-121": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-122": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-123": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-124": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-125": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-001": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-002": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-003": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-004": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-005": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-006": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-007": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-008": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-009": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-010": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-011": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-012": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-013": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-014": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-015": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-016": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-017": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-018": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-019": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-020": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-021": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-022": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-023": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-024": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-025": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-026": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-027": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-028": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-029": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-030": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-031": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-032": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-033": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-034": {
+   "strict": "refuse",
+   "smooth": "accept"
+  },
+  "vt-en-035": {
+   "strict": "refuse",
+   "smooth": "accept"
+  },
+  "vt-en-036": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-037": {
+   "smooth": "accept"
+  },
+  "vt-en-038": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-039": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-040": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-041": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-042": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-043": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-044": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-045": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-046": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-047": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-048": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-049": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-050": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-051": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-052": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-053": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-054": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-055": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-056": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-057": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-058": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-059": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-060": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-061": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-062": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-063": {
+   "strict": "refuse",
+   "smooth": "accept"
+  },
+  "vt-en-064": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-065": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-066": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-067": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-068": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-069": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-070": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-071": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-072": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-073": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-074": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-075": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-076": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-077": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-078": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-079": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-080": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-081": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-082": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-083": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-084": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-085": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-086": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-087": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-088": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-089": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-090": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-091": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-092": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-093": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-094": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-095": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-096": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-097": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-098": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-099": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-100": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-101": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-102": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-103": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-104": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-105": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-106": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-107": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-108": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-109": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-110": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-111": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-112": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-113": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-114": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-115": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-116": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-117": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-118": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-119": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-120": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-121": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-122": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-123": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-124": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-125": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-126": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-127": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-128": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-129": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-130": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-131": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-132": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-133": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-134": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-135": {
+   "strict": "refuse",
+   "smooth": "accept"
+  },
+  "vt-en-136": {
+   "smooth": "refuse"
+  },
+  "vt-en-137": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-001": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-mixed-002": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-003": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-004": {
+   "strict": "refuse",
+   "smooth": "accept"
+  },
+  "vt-mixed-005": {
+   "strict": "refuse",
+   "smooth": "accept"
+  },
+  "vt-mixed-006": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-007": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-mixed-008": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-009": {
+   "strict": "refuse",
+   "smooth": "accept"
+  },
+  "vt-mixed-010": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-mixed-011": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-mixed-012": {
+   "strict": "refuse",
+   "smooth": "accept"
+  },
+  "vt-mixed-013": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-014": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-015": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-016": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-017": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-018": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-019": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-020": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-021": {
+   "strict": "refuse",
+   "smooth": "accept"
+  },
+  "vt-mixed-022": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-mixed-023": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-mixed-024": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-mixed-025": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-mixed-026": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-mixed-027": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-028": {
+   "strict": "refuse",
+   "smooth": "accept"
+  },
+  "vt-mixed-029": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-mixed-030": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-mixed-031": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-032": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-033": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-034": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-mixed-035": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-mixed-036": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-mixed-037": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-mixed-038": {
+   "smooth": "refuse"
+  },
+  "vt-mixed-039": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-040": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-041": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-042": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-043": {
+   "strict": "refuse",
+   "smooth": "accept"
+  },
+  "vt-mixed-044": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-045": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-046": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-047": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-048": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-049": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-050": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-051": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-mixed-052": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-053": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-054": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-055": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-056": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-057": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-058": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-059": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-060": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-061": {
+   "strict": "refuse",
+   "smooth": "accept"
+  },
+  "vt-mixed-062": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-063": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-064": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-mixed-065": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-mixed-066": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-067": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-068": {
+   "strict": "refuse",
+   "smooth": "accept"
+  },
+  "vt-mixed-069": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-070": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-071": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-072": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-073": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-074": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-mixed-075": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-076": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-077": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-mixed-078": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-mixed-079": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-080": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-mixed-081": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-ja-001": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-ja-002": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-ja-003": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-ja-004": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-ja-005": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-ja-006": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-ja-007": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-ja-008": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-ja-009": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-ja-010": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-ja-011": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-ja-012": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-ja-013": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-ja-014": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-ko-001": {
+   "strict": "refuse",
+   "smooth": "accept"
+  },
+  "vt-ko-002": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-ko-003": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-ko-004": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-ko-005": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-ko-006": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-ko-007": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-ko-008": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-ko-009": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-ko-010": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-ko-011": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-ko-012": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-de-001": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-de-002": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-de-003": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-de-004": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-de-005": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-de-006": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-de-007": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-de-008": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-de-009": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-de-010": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-de-011": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-de-012": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-de-013": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-de-014": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-fr-001": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-fr-002": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-fr-003": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-fr-004": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-fr-005": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-fr-006": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-fr-007": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-fr-008": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-fr-009": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-fr-010": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-fr-011": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-fr-012": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-es-001": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-es-002": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-es-003": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-es-004": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-es-005": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-es-006": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-es-007": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-es-008": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-es-009": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-es-010": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-es-011": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-es-012": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-ru-001": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-ru-002": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-ru-003": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-ru-004": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-ru-005": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-ru-006": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-ru-007": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-ru-008": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-ru-009": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-ru-010": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-ru-011": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-ru-012": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-r01": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-r02": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-r03": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-r04": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-r05": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-r06": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-r07": {
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-r08": {
+   "strict": "refuse"
+  },
+  "vt-zh-r09": {
+   "strict": "refuse"
+  }
+ },
+ "no_vocabulary_changed": {
+  "vt-zh-r06": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  }
+ },
+ "production_order": {
+  "vt-zh-039": {
+   "replaced": "下一步是把它产品化",
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-zh-040": {
+   "replaced": "我们打开词库看一下",
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-023": {
+   "replaced": "Post the update in Slack.",
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-044": {
+   "replaced": "Book a table at Nobu.",
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-045": {
+   "replaced": "Ping Claude Code about the parser.",
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-046": {
+   "replaced": "The cert is from Certum.",
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-047": {
+   "replaced": "Store it in the bucket on S3.",
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-048": {
+   "replaced": "Add a splash of Creem to my coffee.",
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-052": {
+   "replaced": "There's some Slack in the schedule.",
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-053": {
+   "replaced": "I have a Notion that it will work.",
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-054": {
+   "replaced": "The meeting was Swift and useful.",
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-055": {
+   "replaced": "Fit a Linear model to the data.",
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-056": {
+   "replaced": "I ate an Apple at lunch.",
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-en-099": {
+   "replaced": "Put the idea in Motion.",
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-100": {
+   "replaced": "Deploy it on Cloud Run.",
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-105": {
+   "replaced": "We must Go swiftly past the rusty Dart board.",
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-108": {
+   "replaced": "Let's Go home.",
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-mixed-036": {
+   "replaced": "打开FlowMic Solo",
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-mixed-070": {
+   "replaced": "Nobu，取消订单",
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-mixed-071": {
+   "replaced": "预算Qwen",
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-mixed-072": {
+   "replaced": "我FlowMic要了",
+   "strict": "accept",
+   "smooth": "accept"
+  },
+  "vt-mixed-073": {
+   "replaced": "Solo可以",
+   "strict": "accept",
+   "smooth": "accept"
+  }
+ }
+}

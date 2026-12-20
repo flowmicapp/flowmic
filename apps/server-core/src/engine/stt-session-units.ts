@@ -107,6 +107,15 @@ export function contextForUnit(earlier: readonly LedgerRow[], max: number = UNIT
 
 function cpLen(s: string): number { return [...s].length; }
 
+function safeLogError(msg: string, err: unknown): void {
+  try { log.error(msg, { error: err instanceof Error ? err.message : String(err) }); } catch { /* Logging cannot drop final delivery. */ }
+}
+
+function isDisposed(ctx: Pick<PolishedFinalContext, 'disposed'>): boolean {
+  try { return ctx.disposed(); }
+  catch (err) { safeLogError('stt.polish unit disposed check failed unexpectedly', err); return false; }
+}
+
 /**
  * The bridge's unit polisher for ONE press. Holds the frozen ledger; every method
  * is reached from a one-line delegation in stt-session.ts.
@@ -133,44 +142,60 @@ export class UnitPolish {
    */
   segment(ctx: PolishedFinalContext, pure: string, base: UnitBase, fill: (frame: () => void) => void): void {
     const row: LedgerRow = { raw: pure, frozen: null };
-    const context = contextForUnit(this.rows);
-    this.rows.push(row);
-    const ctrl = new AbortController();
-    const polish = this.request(ctx, pure, context, 'unit-open', ctrl.signal, SEGMENT_HOLD_CAP_MS);
     let decided = false;
+    let cap: ReturnType<typeof setTimeout> | undefined;
     const commit = (text: string, rest: Record<string, unknown>, capHit: boolean): void => {
       decided = true;
-      clearTimeout(cap);
+      if (cap !== undefined) clearTimeout(cap);
       row.frozen = text;
-      if (ctx.clock !== undefined) ctx.clock.holdCapHit = capHit;
+      try { if (ctx.clock !== undefined) ctx.clock.holdCapHit = capHit; } catch { /* Observation only. */ }
       fill(() => ctx.emitFinal(text, rest));
     };
-    const cap = setTimeout(() => {
-      if (decided) return;
-      ctrl.abort();
-      commit(pure, { ...base, polish: 'skipped', polish_reason: 'timeout' }, true);
-    }, SEGMENT_HOLD_CAP_MS);
-    void runPolishedFinal(
-      {
-        ...ctx,
-        polish,
-        emitFinal: (text, rest): void => {
-          if (decided) return; // after the cap: never emitted (logged once, as late_after_cap, by runPolishedFinal)
-          // hold_cap_hit says the CAP fired, nothing else: a provider-side timeout that answered first is
-          // skipped/timeout with hold_cap_hit false (the cap timer is armed before the request, so at
-          // equal deadlines the cap fires first and takes the branch above).
-          commit(text, rest, false); // runPolishedFinal already applied keepOpenEnd (openEnd = true below)
+    try {
+      const context = contextForUnit(this.rows);
+      this.rows.push(row);
+      const ctrl = new AbortController();
+      const polish = this.request(ctx, pure, context, 'unit-open', ctrl.signal, SEGMENT_HOLD_CAP_MS);
+      cap = setTimeout(() => {
+        if (decided) return;
+        try { ctrl.abort(); } catch (err) { safeLogError('stt.polish unit segment abort failed unexpectedly', err); }
+        commit(pure, { ...base, polish: 'skipped', polish_reason: 'timeout' }, true);
+      }, SEGMENT_HOLD_CAP_MS);
+      void runPolishedFinal(
+        {
+          ...ctx,
+          polish,
+          emitFinal: (text, rest): void => {
+            if (decided) return; // after the cap: never emitted (logged once, as late_after_cap, by runPolishedFinal)
+            // hold_cap_hit says the CAP fired, nothing else: a provider-side timeout that answered first is
+            // skipped/timeout with hold_cap_hit false (the cap timer is armed before the request, so at
+            // equal deadlines the cap fires first and takes the branch above).
+            commit(text, rest, false); // runPolishedFinal already applied keepOpenEnd (openEnd = true below)
+          },
+          kickRefine: (): void => undefined, // the second pass smooths the terminal utterance only (SEG-1)
         },
-        kickRefine: (): void => undefined, // the second pass smooths the terminal utterance only (SEG-1)
-      },
-      pure,
-      base,
-      true, // stage 1: the row is open — the one strip, stt/seam-artifact.ts keepOpenEnd
-    ).catch((err: unknown) => {
-      log.error('stt.polish unit segment failed unexpectedly', { error: err instanceof Error ? err.message : String(err) });
-    }).finally(() => {
-      if (!decided) { decided = true; clearTimeout(cap); fill(() => undefined); }
-    });
+        pure,
+        base,
+        true, // stage 1: the row is open — the one strip, stt/seam-artifact.ts keepOpenEnd
+      ).catch((err: unknown) => {
+        safeLogError('stt.polish unit segment failed unexpectedly', err);
+        if (!decided && !isDisposed(ctx)) {
+          commit(pure, { ...base, polish: 'skipped', polish_reason: 'llm_error' }, false);
+        }
+      }).finally(() => {
+        if (!decided) { decided = true; if (cap !== undefined) clearTimeout(cap); fill(() => undefined); }
+      });
+    } catch (err: unknown) {
+      if (!this.rows.includes(row)) this.rows.push(row);
+      safeLogError('stt.polish unit segment failed unexpectedly', err);
+      if (!decided && !isDisposed(ctx)) {
+        commit(pure, { ...base, polish: 'skipped', polish_reason: 'llm_error' }, false);
+      } else if (!decided) {
+        decided = true;
+        if (cap !== undefined) clearTimeout(cap);
+        fill(() => undefined);
+      }
+    }
   }
 
   /**
@@ -180,8 +205,28 @@ export class UnitPolish {
    * no hold cap): this is today's terminal call plus a context block. An arrow
    * property so the bridge can pick it in place of `runPolishedFinal` in one line.
    */
-  readonly tail = (ctx: PolishedFinalContext, pure: string, base: UnitBase): Promise<void> =>
-    runPolishedFinal({ ...ctx, polish: this.request(ctx, pure, contextForUnit(this.rows), 'unit') }, pure, base);
+  readonly tail = async (ctx: PolishedFinalContext, pure: string, base: UnitBase): Promise<void> => {
+    let emitted = false;
+    try {
+      const trackedCtx: PolishedFinalContext = {
+        ...ctx,
+        emitFinal: (text, rest): void => {
+          if (emitted) return;
+          emitted = true;
+          ctx.emitFinal(text, rest);
+        },
+      };
+      const polish = this.request(ctx, pure, contextForUnit(this.rows), 'unit');
+      await runPolishedFinal({ ...trackedCtx, polish }, pure, base);
+    } catch (err: unknown) {
+      safeLogError('stt.polish unit tail failed unexpectedly', err);
+      if (!emitted && !isDisposed(ctx)) {
+        emitted = true;
+        ctx.emitFinal(pure, { ...base, polish: 'skipped', polish_reason: 'llm_error' });
+        try { ctx.kickRefine(pure); } catch (kickErr) { safeLogError('stt.polish unit tail kickRefine failed unexpectedly', kickErr); }
+      }
+    }
+  };
 
   /** The polish dep for one unit, and the clock's context fields (measured, so
    *  present — a unit with no earlier rows records 0, not absence). The context

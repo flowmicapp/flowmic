@@ -33,18 +33,32 @@ part of 'backfill_runner.dart';
 //   · B4 — the fold's removals are awaited and read back; if they do not
 //     complete, the press reports `failed` and no byte is released.
 
+/// NR-166 — how long a press waits for a late seal's deletes to end before
+/// it says failed (the list corrects itself when they do).
+const Duration kLegacySealWait = Duration(seconds: 10);
+
 /// The recording id one kept-words press names on the wire.
 String legacyKeptRecordingId(String sessionKey) => '${sessionKey}__kept';
+
+/// NR-165 — the kept segments of [key] a press may feed: kept unverified,
+/// still on disk, and not already held by a re-transcribed note
+/// (`RetainedAudioStore.coveredSegments`). Null when that record is
+/// unreadable: nothing may be fed. One answer for the press and the list.
+Future<List<int>?> legacyUncoveredKept(RetainedAudioStore store, String key) async {
+  final Set<int>? covered = await store.coveredSegments(key);
+  if (covered == null) return null;
+  final Set<int> marked = await store.unverifiedSegments(key);
+  return <int>[
+    for (final int idx in await store.pendingSegments(
+        session: key, includeUnverified: true))
+      if (marked.contains(idx) && !covered.contains(idx)) idx,
+  ];
+}
 
 extension _BackfillLegacyKept on BackfillRunner {
   Future<PendingRetryOutcome> _retranscribeLegacyKept(
       RetainedAudioStore store, String key, String sourceLang) async {
-    final Set<int> marked = await store.unverifiedSegments(key);
-    final List<int> kept = <int>[
-      for (final int idx in await store.pendingSegments(
-          session: key, includeUnverified: true))
-        if (marked.contains(idx)) idx,
-    ];
+    final List<int> kept = await legacyUncoveredKept(store, key) ?? const <int>[];
     final BytesBuilder audio = BytesBuilder(copy: false);
     final List<int> fed = <int>[];
     for (final int idx in kept) {
@@ -152,31 +166,30 @@ extension _BackfillLegacyKept on BackfillRunner {
         // anything freed ⇒ the release took effect ⇒ `done` (the note holds
         // the words); nothing freed ⇒ `failed`, audio kept.
         if (verdict != TimelineReleaseVerdict.released && sealing != null) {
-          await sealing!.catchError((Object _) {});
-          final Set<int> left = (await store.pendingSegments(
-                  session: key, includeUnverified: true))
-              .toSet();
-          final List<int> kept = <int>[
-            for (final int idx in fed)
-              if (left.contains(idx)) idx,
-          ];
-          if (kept.length < fed.length) {
-            // A delete that failed outright is tried once more: the release
-            // already took effect, and a segment left behind would be offered
-            // for another press of words the note already holds.
-            for (final int idx in kept) {
-              try {
-                await store.settle(idx, session: key);
-              } on Object {
-                // Stays on disk, listed for the user's own delete.
-              }
-            }
-            diag('audio.recovery.kept_words_release_late', <String, Object?>{
+          // NR-166 — bounded: a native delete that never returns used to hold
+          // the press spinner forever. Past the bound the press says failed,
+          // and the list corrects itself when the delete does land (the F-1
+          // rule — read the bytes once it has ended — runs then).
+          final Future<void> issued = sealing!;
+          final bool ended = await issued
+              .then((_) => true, onError: (Object _) => true)
+              .timeout(kLegacySealWait, onTimeout: () => false);
+          if (!ended) {
+            diag('audio.recovery.kept_words_release_slow', <String, Object?>{
               'session': key,
               'verdict': verdict.name,
-              'segments': fed.length,
-              'kept_before_retry': kept.length,
+              'bound_ms': kLegacySealWait.inMilliseconds,
             });
+            unawaited(issued
+                .then((_) {}, onError: (Object _) {})
+                .whenComplete(() async {
+              await _finishLateSeal(store, key, fed, verdict);
+              await _clearKeptSessionIfEmpty(store, key);
+              await _publish(store, running: isBusy);
+            }));
+            return PendingRetryOutcome.failed;
+          }
+          if (await _finishLateSeal(store, key, fed, verdict)) {
             return PendingRetryOutcome.done;
           }
         }
@@ -190,13 +203,55 @@ extension _BackfillLegacyKept on BackfillRunner {
       }
       return PendingRetryOutcome.done;
     } finally {
-      if ((await store.pendingSegments(session: key, includeUnverified: true))
-          .isEmpty) {
-        await store.clearLegacyRetry(key);
-        await store.clearWithdrawnRows(key); // round 10b
+      try {
+        await _clearKeptSessionIfEmpty(store, key);
+      } finally {
+        await _publishIdle(store);
       }
-      await _publish(store, running: false);
     }
+  }
+
+  Future<void> _clearKeptSessionIfEmpty(RetainedAudioStore store, String key) async {
+    if ((await store.pendingSegments(session: key, includeUnverified: true))
+        .isEmpty) {
+      await store.clearLegacyRetry(key);
+      await store.clearWithdrawnRows(key); // round 10b
+      await store.clearCoveredSegments(key); // NR-165
+    }
+  }
+
+  /// NR-157 F-1 — after every issued delete has ended, the status is read
+  /// from the bytes: true when anything was freed (the release took effect,
+  /// the note holds the words). A delete that failed outright is tried once
+  /// more, and what still stays is recorded as held by the note (NR-165).
+  Future<bool> _finishLateSeal(RetainedAudioStore store, String key,
+      List<int> fed, TimelineReleaseVerdict verdict) async {
+    final Set<int> left = (await store.pendingSegments(
+            session: key, includeUnverified: true))
+        .toSet();
+    final List<int> kept = <int>[
+      for (final int idx in fed)
+        if (left.contains(idx)) idx,
+    ];
+    if (kept.length == fed.length) return false;
+    // A segment left behind would be offered for another press of words the
+    // note already holds.
+    final List<int> stuck = <int>[];
+    for (final int idx in kept) {
+      try {
+        await store.settle(idx, session: key);
+      } on Object {
+        stuck.add(idx); // stays on disk, listed for the user's delete
+      }
+    }
+    if (stuck.isNotEmpty) await store.recordCoveredSegments(key, stuck);
+    diag('audio.recovery.kept_words_release_late', <String, Object?>{
+      'session': key,
+      'verdict': verdict.name,
+      'segments': fed.length,
+      'kept_before_retry': kept.length,
+    });
+    return true;
   }
 
 }

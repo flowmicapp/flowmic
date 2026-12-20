@@ -34,6 +34,7 @@ import {
   composeDictionary,
   type ScenarioCard,
   aliasesOf,
+  heardAsOf,
   termOf,
 } from '@flowmic/protocol';
 import type { SettingRow, SettingsRepo } from '../db/repos/settings.repo';
@@ -41,6 +42,7 @@ import { ServerError } from '../errors';
 import type { ResolvedDescriptor } from './scenario-inference';
 import type { ScenarioContext } from './scenario';
 import type { TermRule } from './dictionary-replace';
+import { isOrdinaryWord } from '../stt/stt-polish-guard-ordinary';
 
 // Upper bound on preferred-terminology entries injected into the prompt. The
 // packs/dictionary are already capped at 300 upstream; this keeps the block
@@ -105,6 +107,24 @@ export function resolveScenarioContext(
   // block lists canonical spellings only, exactly as before.
   const cardTerms = card.terms.map(termOf);
   const terms = dedupeNonEmpty([...cardTerms, ...packTerms]).slice(0, MAX_PROMPT_TERMS);
+  // Card R2 (04 §3.3-d): `heard_as` hints, keyed by the trimmed canonical the
+  // block lists. Only built when some term has hints, so a card without them
+  // yields exactly the context it always did. First entry of a term wins,
+  // like dedupeNonEmpty.
+  // A Map, not a plain object: the keys are the user's own terms, and a term
+  // named toString / constructor / __proto__ must neither find Object.prototype
+  // nor set it (integration review finding 5). Turned into an object with
+  // Object.fromEntries, which defines own properties even for "__proto__".
+  const heardAs = new Map<string, string[]>();
+  for (const t of card.terms) {
+    const key = termOf(t).trim();
+    // A hint that is itself an everyday word ("cream" for Creem) is dropped
+    // from the prompt: R2 measured the model turning such words into the term
+    // where they already made sense. The check still gets every form
+    // (resolveReplacementRules below -> declaredFormsOf). 04 §3.3-d.
+    const hints = heardAsOf(t).filter((h) => !isOrdinaryWord(h));
+    if (key.length > 0 && hints.length > 0 && !heardAs.has(key) && terms.includes(key)) heardAs.set(key, [...hints]);
+  }
   // The SOURCE (override/builtin/inferred) is deliberately NOT rendered: the
   // block is a stable prompt prefix, and making its bytes depend on where a
   // descriptor came from would cost a prefix-cache miss to tell the model
@@ -116,6 +136,7 @@ export function resolveScenarioContext(
     domains: dedupeNonEmpty(card.domains),
     ...(appContext !== undefined ? { appContext } : {}),
     terms,
+    ...(heardAs.size > 0 ? { heardAs: Object.fromEntries(heardAs) } : {}),
   };
 }
 
@@ -147,7 +168,11 @@ export function resolveReplacementRules(repo: SettingsRepo, userId: string): Ter
     // personal dictionary's alias list now lives here. No weight — the
     // consumer's default applies, same as a bare card term.
     const aliases = aliasesOf(t).map((a) => a.trim()).filter((a) => a.length > 0);
-    rules.push({ canonical, ...(aliases.length > 0 ? { aliases } : {}) });
+    // Card R2: `heard_as` rides the rule as a HINT. The replacer never reads it
+    // (dictionary-replace.ts); the polish check gets it as a declared wrong
+    // form (engine/stt-factory.ts declaredFormsOf).
+    const heardAs = [...heardAsOf(t)];
+    rules.push({ canonical, ...(aliases.length > 0 ? { aliases } : {}), ...(heardAs.length > 0 ? { heardAs } : {}) });
   }
   for (const e of composeDictionary(card.packs)) {
     rules.push({

@@ -39,7 +39,7 @@
 // Exit: 0 = every planned step succeeded. Non-zero otherwise.
 
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, openSync, readFileSync, writeFileSync, createWriteStream } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, createWriteStream } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -47,6 +47,7 @@ import { fileURLToPath } from 'node:url';
 import { KEEP_FLAG } from './publish-adopted-artifact-gate.mjs';
 import { DEFERRED_FLAG } from './publish-manifest-deferred.mjs';
 import { adoptedKeepDecision } from './ship-adopted.mjs';
+import { startExternalWatch } from './ship-external-watch.mjs';
 import { siblingRepos } from './ship-preflight.mjs';
 import { publishPlanFlags } from './ship-publish-flags.mjs';
 
@@ -150,9 +151,12 @@ const SPEC = [
   // free by the time it ends. It is also the only step here that writes into a
   // directory other steps read, which is precisely why nothing else may run
   // while it does.
+  // It also rebuilds packages/stt-cloud/dist (NR-189): the relay deploy reads
+  // that bundle's commit stamp, and a slot's copy built before the bump carried
+  // `.dirty` and was refused at NY in the 0.3.121 round.
   { name: 'DIST', target: null, needs: ['PRE'], heavy: false, priority: 0, tool: 'pnpm',
-    args: ['verify:protocol-dist'], cwd: 'root',
-    note: 'builds packages/protocol/dist ONCE and stamps it; GATE and BUILD_DESKTOP both read that dist and both wait here' },
+    args: ['ship:dist'], cwd: 'root',
+    note: 'builds packages/protocol/dist ONCE and stamps it, then stt-cloud dist; GATE and BUILD_DESKTOP both read the protocol dist and both wait here' },
 
   { name: 'GATE', target: null, needs: ['PRE', 'DIST'], heavy: true, priority: 0, tool: 'pnpm',
     args: ['verify:delivery:release', '--dist-ready'], cwd: 'root',
@@ -595,45 +599,8 @@ export function attachCommands(nodes, { root = REPO_ROOT, tools, logDir, note, f
 
 // ── handing the four outside queues to somebody who can wait (SC-9) ──────────
 //
-// §3.2: Apple's notary service, TestFlight processing, the public repo's CI and
-// the download centre's rotation all finish on somebody else's clock, and none of
-// them is allowed to hold the eight-minute line. So the last thing this file does
-// is start `scripts/ship-watch.mjs` DETACHED and stop caring about it.
-//
-// 🔴 It is started, not awaited, and its first pass is not run here. A `--once`
-// pass costs two ssh round trips to the Mac plus a GitHub call — small, but it is
-// time spent inside the very window this whole design exists to shrink, buying an
-// answer that is guaranteed to be PENDING (nothing external can have finished in
-// the seconds since PUBLISH). The watcher writes its four PENDING rows the moment
-// it starts, so the file exists immediately either way.
-//
-// 🔴 --adopt is NOT passed. Adoption uploads bytes to the download centre; it is
-// an action, and actions belong to a person who typed them. A watcher left
-// running by an orchestrator must be safe to forget about.
-function startExternalWatch({ root, sha, version, logDir }) {
-  const watcher = join(root, 'scripts', 'ship-watch.mjs');
-  if (!existsSync(watcher)) {
-    // The IT-33 treatment: "this capability was never shipped to you" and "this
-    // step failed" are different sentences, and only one of them needs acting on.
-    console.log('EXTERNAL not watched — scripts/ship-watch.mjs is not in this tree (the export omits the internal watcher).');
-    return null;
-  }
-  try {
-    const out = openSync(join(logDir, 'ship-watch.log'), 'a');
-    const child = spawn(process.execPath, [watcher, sha, '--version', version], {
-      cwd: root, detached: true, windowsHide: true, stdio: ['ignore', out, out],
-    });
-    child.unref();
-    console.log(`EXTERNAL watching MAC, TESTFLIGHT, PUBLIC_CI, DC_ROTATION (pid ${child.pid}) -> ${join(root, '.local', 'ship', sha, 'external.status')}`);
-    console.log('         read it any time with: node scripts/release-status.mjs');
-    return child;
-  } catch (err) {
-    // Failing to start the watcher must not fail a release that actually shipped
-    // — but it must not go quiet either, because the four queues are then nobody's.
-    console.log(`EXTERNAL not watched — could not start ship-watch.mjs: ${err?.message ?? err}. Start it by hand: node scripts/ship-watch.mjs ${sha} --version ${version}`);
-    return null;
-  }
-}
+// Moved to scripts/ship-external-watch.mjs on 2026-12-16 (this file hit the 800-line cap).
+// `startExternalWatch` is imported at the top of this file; main() calls it last.
 
 // ── CLI ──────────────────────────────────────────────────────────────────────
 

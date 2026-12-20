@@ -146,7 +146,7 @@ function wirePc(
   writerOnly: WriterOnlyGuard,
   mintCodeOnWriter?: PcMint,
 ): FakeSocket {
-  registerPcHandlers(socket as unknown as Socket, {
+  registerPcHandlers(socket as unknown as Socket, { sessions: { closeRotated: () => ({ evicted: 0, pairings: [], pcs: [] }) }, pcAbsence: { note: () => {}, clear: () => {} },
     io,
     registry: node.registry,
     store: node.store as RoomStore<Socket>,

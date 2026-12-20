@@ -95,6 +95,9 @@ class UtteranceComposeController {
 
   bool get isRunning => _entryId != null;
 
+  /// Row id currently undergoing utterance compose, or null when idle.
+  String? get activeEntryId => _entryId;
+
   /// The task in flight (drives the 「翻译中…」 ("translating…") / 「整理中…」
   /// ("organizing…") face), or null.
   ComposeTask? get task => _task;

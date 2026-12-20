@@ -35,6 +35,7 @@ import { fileURLToPath } from 'node:url';
 import { readFile, readdir, stat } from 'node:fs/promises';
 
 import { maskMarkdown, isIdentifierLiteral } from '../verify/lint/outward-voice.mjs';
+import { collectLearnArticles } from './copy-scent-learn.mjs';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -253,6 +254,12 @@ export const WEB_COPY_DIRS = [
   // EMB-10: the English developer guide at /docs/web-voice keeps its words in one
   // `en.ts` outside src/i18n (it is not localized), so the first row cannot see it.
   { dir: 'src/views/forsites/copy', shape: 'flat', what: 'web voice developer guide (English only)' },
+  // LEARN-A1: the words around the /learn articles (section name, group names,
+  // FAQ heading). `keyPrefix` puts them under the same `learn.` key family as
+  // the articles themselves (collected by scripts/copy-scent-learn.mjs, below),
+  // so `--key '^learn\.'` selects the whole section. `_chrome` cannot collide
+  // with an article: a slug is lowercase letters, digits and hyphens.
+  { dir: 'src/views/learn/copy', shape: 'nested', keyPrefix: 'learn._chrome.', what: '/learn section chrome' },
 ];
 
 /** A TS/JS string or template literal, as source. Shared by both sweeps. */
@@ -380,7 +387,7 @@ async function collectWeb({ webRoot, locales, want = () => true }) {
   const units = [];
   const notes = [];
   let readAny = false;
-  for (const { dir, shape, surface = 'site' } of WEB_COPY_DIRS) {
+  for (const { dir, shape, surface = 'site', keyPrefix = '' } of WEB_COPY_DIRS) {
     // Only the rows of a requested surface: `--surface console` must not
     // report the guide directories as unreadable, and `--surface site` must
     // not quietly include console copy under a name it did not ask for.
@@ -400,12 +407,20 @@ async function collectWeb({ webRoot, locales, want = () => true }) {
       const locale = m[1];
       if (locales && !locales.includes(locale)) continue;
       const src = maskTsComments(await readSource(path.join(abs, name)));
-      for (const { key, raw, index } of shape === 'nested' ? sweepNested(src) : sweepFlat(src)) {
+      for (const { key: leaf, raw, index } of shape === 'nested' ? sweepNested(src) : sweepFlat(src)) {
+        const key = `${keyPrefix}${leaf}`;
         const text = raw[0] === '`' ? raw.slice(1, -1) : decodeLiteral(raw);
         if (text === null || !isAuditableText(text)) continue;
         units.push({ id: `web/${dir}/${locale}#${key}@${index}`, surface, locale, file: `web/${dir}/${name}`, key, text });
       }
     }
+  }
+  // The /learn articles are Markdown, not a catalogue, so no row above can
+  // reach them (LEARN-A1). Their units carry a context block; see that module.
+  if (want('site') && readAny) {
+    const learn = await collectLearnArticles({ webRoot, locales, isAuditable: isAuditableText, readdir, readSource });
+    notes.push(...learn.notes);
+    units.push(...learn.units);
   }
   // One unreadable directory is a hole in a surface that still reports units,
   // which is exactly the shape that gets read as coverage. Say it out loud.

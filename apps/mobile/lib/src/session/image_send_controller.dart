@@ -38,13 +38,14 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show ValueNotifier;
 
 import 'compose_gate.dart';
+import 'delivery_outbox.dart';
 import 'image_downscale.dart';
-import 'instance_probe.dart' show ServerChannel;
 import 'image_payload.dart';
 import 'image_thumbnail.dart';
 import 'image_upload.dart';
 import 'manual_delivery.dart';
 import 'outbox_blob_store.dart';
+import 'outbox_destination.dart';
 import 'outbox_item.dart';
 import 'row_image_lookup.dart';
 import 'platform_device_info.dart';
@@ -69,6 +70,14 @@ part 'image_send_http.dart';
 // same reason as the part above (800-line cap), same rule: it adds no emission
 // point, it ends in `_send` like every other picture delivery.
 part 'image_send_stored.dart';
+// PH-5 — the cloud light-note save (no wire at all) moved VERBATIM to its own
+// `part`, same convention as the two above.
+part 'image_send_local_note.dart';
+// Multi-picture sequential batch sender (up to 5 photos, single-image memory,
+// per-item progress/isolation, focus-lost pause, target/account/screen abort).
+part 'image_send_batch.dart';
+part 'image_send_batch_guards.dart';
+part 'image_send_claim.dart';
 
 /// Where an in-flight image delivery currently is — the top progress bar's
 /// model (owner 2026-07-30:「图片传输要增加进度条在界面的TOP上」 ("add a progress bar
@@ -99,9 +108,21 @@ bool imageSendStageIsWaiting(ImageSendStage? s) =>
     s == ImageSendStage.waitingSocketAck;
 
 class ImageSendProgress {
-  const ImageSendProgress(this.stage, {this.fraction});
+  const ImageSendProgress(
+    this.stage, {
+    this.fraction,
+    this.index,
+    this.total,
+  });
   final ImageSendStage stage;
   final double? fraction;
+
+  /// 1-based index of the current picture in a batch (>1 pictures), or null
+  /// when sending a single picture.
+  final int? index;
+
+  /// Total pictures in the current batch (>1 pictures), or null for single.
+  final int? total;
 }
 
 /// The DI default for the channel seam: 「不知道」("don't know").
@@ -140,6 +161,8 @@ class ImageSendController {
     // activity that can sit open for minutes, so the channel has to be readable
     // AT SEND TIME, not at construction.
     ServerChannel? Function()? liveChannel,
+    LiveConnection Function()? liveConnection,
+    String? Function()? accountIdentity,
     // REQ-12-09 09-I/09-J — the ROW's picture store (outbox_blob_store.dart's
     // header: the bytes belong to the row, the queue is one user of them).
     //
@@ -151,6 +174,8 @@ class ImageSendController {
     // exposes, so this is one identity being handed over, not a second store.
     required OutboxBlobStore rowImages,
   }) : _liveChannel = liveChannel ?? _noChannel,
+       _liveConnection = liveConnection,
+       _accountIdentity = accountIdentity,
        _host = host,
        _gate = gate,
        _delivery = delivery,
@@ -169,6 +194,8 @@ class ImageSendController {
   final ImageDownscaler _downscaler;
   final ImageUploadPoster? _uploadPoster;
   final ServerChannel? Function() _liveChannel;
+  final LiveConnection Function()? _liveConnection;
+  final String? Function()? _accountIdentity;
 
   /// The top progress bar's state; null = no image delivery in flight.
   ///
@@ -185,6 +212,76 @@ class ImageSendController {
   /// stage updates belong to the SAME delivery, so re-stamping them would let a
   /// 20 s socket wait re-scope itself onto whatever screen the user switched to.
   String? _progressInstanceId;
+  String? _progressRequestId;
+  String? _progressEntryId;
+  int? _progressBatchIndex;
+  int? _progressBatchTotal;
+
+  // Multi-image batch coordination state (`image_send_batch.dart`).
+  bool _inBatchMode = false;
+  bool _disposed = false;
+  int _sendEpoch = 0;
+  _BatchRun? _activeBatch;
+  final Map<String, Completer<InjectResult?>> _socketVerdictWaiters =
+      <String, Completer<InjectResult?>>{};
+  final Map<String, String> _entryToRequestId = <String, String>{};
+  final Map<String, String> _batchSummaryPendingEntryToReq = <String, String>{};
+  final Map<String, InjectResult> _batchSettledVerdicts = <String, InjectResult>{};
+  String? _batchSummaryInFlightEntryId;
+  String? _batchSummaryInFlightReqId;
+  Timer? _batchSummaryInFlightTimer;
+  _BatchEmitResult? _lastBatchItemOutcome;
+  Completer<InjectResult?>? _lastItemSocketWaiter;
+  String? _lastItemRequestId;
+  String? _lastItemEntryId;
+  int _screenClosedSerial = 0;
+  int _accountChangeSerial = 0;
+  ImageBatchSummary? _batchSummary;
+  String? _batchSummaryAccountId;
+  ImageBatchFocusLostPrompt? _focusLostPrompt;
+
+  /// End-of-batch failure/stop summary for the current screen/instance.
+  ImageBatchSummary? get batchSummaryOnScreen => _batchSummaryOnScreenRouted(this);
+
+  /// End-of-batch abort summary for [ConnectionsPage] (e.g. after closing
+  /// `ChatFlowPage` mid-batch clears `connectedInstanceId`).
+  ImageBatchSummary? get batchSummaryForConnections =>
+      _batchSummaryForConnectionsRouted(this);
+
+  /// Active focus-lost pause question for the current instance, if any.
+  ImageBatchFocusLostPrompt? get focusLostPromptOnScreen =>
+      _focusLostPromptOnScreenRouted(this);
+
+  /// True when [prompt] is still the live paused focus-lost prompt (even if
+  /// `deliveryInstanceId` cleared while the dialog was closing).
+  bool isActiveFocusLostPrompt(ImageBatchFocusLostPrompt prompt) =>
+      _focusLostPrompt == prompt;
+
+  void dismissBatchSummary() {
+    if (_batchSummary == null) return;
+    _clearBatchSummaryState(this, notify: true);
+  }
+
+  /// Re-check active batch environment (computer, channel, account) when
+  /// session or destination state changes.
+  void checkActiveBatchEnvironment() => _checkActiveBatchEnvironmentRouted(this);
+
+  /// Answer a focus-lost pause question (`continueBatch`: true to resume with
+  /// remaining unstarted pictures, false to stop and leave them on the phone).
+  void resolveFocusLostStop({required bool continueBatch}) =>
+      _resolveBatchFocusLost(this, continueBatch: continueBatch);
+
+  /// Stop any unstarted pictures in an active batch when the screen closes.
+  void abortForScreenClose({bool deferNotify = false}) =>
+      _abortActiveBatch(
+        this,
+        ImageBatchAbortReason.screenClosed,
+        deferNotify: deferNotify,
+      );
+
+  /// Stop any unstarted pictures in an active batch when the account changes.
+  void abortForAccountChange() =>
+      _abortActiveBatch(this, ImageBatchAbortReason.accountChanged);
 
   /// The progress **for the instance whose screen is asking** — hidden while
   /// the transfer belongs to another instance's screen, never dropped (its own
@@ -196,77 +293,62 @@ class ImageSendController {
       : null;
 
   void _setProgress(ImageSendProgress? p) {
+    if (_disposed) return;
     if (p == null) {
       _progressInstanceId = null;
-    } else if (progress.value == null) {
-      // G-20 ⑥: scope read at the START of the delivery (§2.5.1 fourth rule).
-      _progressInstanceId = _host.deliveryInstanceId;
+      _progressRequestId = null;
+      _progressEntryId = null;
+      progress.value = null;
+    } else {
+      if (progress.value == null) {
+        // G-20 ⑥: scope read at the START of the delivery (§2.5.1 fourth rule).
+        _progressInstanceId = _host.deliveryInstanceId;
+      }
+      final int? idx = p.index ?? _progressBatchIndex;
+      final int? tot = p.total ?? _progressBatchTotal;
+      progress.value = ImageSendProgress(
+        p.stage,
+        fraction: p.fraction,
+        index: (tot != null && tot > 1) ? idx : null,
+        total: (tot != null && tot > 1) ? tot : null,
+      );
     }
-    progress.value = p;
     _progressAutoClear?.cancel();
     _progressAutoClear = null;
     if (p != null && imageSendStageIsWaiting(p.stage)) {
       // Either wait ends outside this method (HTTP response / inject:result /
       // ManualDelivery's 20 s watchdog). The bar must not outlive them.
-      _progressAutoClear = Timer(kInjectResultTimeout, () => _setProgress(null));
+      _progressAutoClear = Timer(
+        _delivery.resultTimeout,
+        () => _setProgress(null),
+      );
     }
   }
 
   /// Socket-path inject:result just wrote the row. Retreat the bar, note F3
-  /// ack→visible latency, and retire a watchdog banner that would otherwise
-  /// contradict a late ✓ (one on-screen conclusion per delivery).
+  /// ack→visible latency, complete any waiting batch image step, and retire a
+  /// watchdog banner that would otherwise contradict a late ✓.
   void onInjectSettled(
     InjectResult result,
     ManualDelivery delivery,
     int ackToVisibleMs,
-  ) {
-    if (imageSendStageIsWaiting(progress.value?.stage)) _setProgress(null);
-    // F3: inject:result arrived → row status is on the store (UI rebuilds on
-    // the host notify that follows). Scalars only; no payload interpolation.
-    diag('latency.ack_to_visible_ms', <String, Object?>{'ms': ackToVisibleMs});
-    // ── 🔴 RV-97 ② — A PICTURE THAT LANDED MUST NOT LEAVE 「没有发出」("not sent") STANDING ──
-    //
-    // owner 2026-08-01 real device:「无论本地局域网或中继都会有图中的这个红底的提示，**但
-    // 图是能传到 PC 端且注入到输入框中去的**」("whether on the local LAN or via the
-    // relay, this red-background notice in the picture always shows up, **but
-    // the picture can reach the PC and get injected into the input box**").
-    // Every transport outcome below
-    // ([ImageUploadStatus.pcOffline] / noAnswer / serverRefused / unreachable)
-    // leaves the queue item `queued`, i.e. STILL OWED — the next drain carries
-    // it, the PC pastes it, and the row goes ✓ while a banner underneath it is
-    // still saying the opposite. That is red line F2 in its second direction and it
-    // is settled HERE, at the one place the PC's own verdict arrives, rather
-    // than at four raise sites that cannot know the future.
-    //
-    // Only `ok` retires it: a failed verdict is not a contradiction, and a
-    // verdict for some OTHER delivery must not clear this one's news — hence the
-    // id match rather than a blanket clear.
-    final String? settledId = result.correlationId;
-    if (result.ok &&
-        settledId != null &&
-        _failureCoveredIds.contains(settledId)) {
-      diag('image.banner_retired_by_delivery', <String, Object?>{
-        'correlation': settledId,
-        'reason': _failure?.reason.name,
-      });
-      dismissFailure();
-    }
-    // RV-30: watchdog raised noResult + settled ✗; a late PC ✓ must not leave
-    // that banner standing next to a green row.
-    if (result.ok &&
-        delivery.failure == ComposeSendFailure.noResult) {
-      final String? id = result.correlationId;
-      if (id != null && delivery.lastFailedCoveredIds.contains(id)) {
-        diag('recv.inject_result.late_ok_retires_watchdog', <String, Object?>{
-          'correlation': id,
-        });
-        delivery.dismissFailure();
-      }
-    }
-  }
+  ) => _onInjectSettledRouted(this, result, delivery, ackToVisibleMs);
 
   /// Release the auto-clear timer + notifier (ChatController.dispose).
   void dispose() {
+    _disposed = true;
+    _abortActiveBatch(this, ImageBatchAbortReason.screenClosed);
+    for (final Completer<InjectResult?> c in _socketVerdictWaiters.values) {
+      if (!c.isCompleted) c.complete(null);
+    }
+    _socketVerdictWaiters.clear();
+    _entryToRequestId.clear();
+    _batchSettledVerdicts.clear();
+    _batchSummaryPendingEntryToReq.clear();
+    _batchSummaryInFlightEntryId = null;
+    _batchSummaryInFlightReqId = null;
+    _batchSummaryInFlightTimer?.cancel();
+    _batchSummaryInFlightTimer = null;
     _progressAutoClear?.cancel();
     _progressAutoClear = null;
     progress.dispose();
@@ -365,166 +447,15 @@ class ImageSendController {
   /// the system picker opens — a full-screen activity that can sit there for
   /// minutes — so the channel it saw is not necessarily the channel this
   /// delivery leaves on. The last word has to be at send time.
-  Future<ImageSendFailure?> pickAndSend({bool original = false}) async {
-    if (_sending) return null;
-    final bool localOnly = _host.noPcTarget;
-    final bool cloud = !imageOriginalAllowed(_liveChannel());
-    // PC path still needs the link. Local light-note does not — the row never leaves
-    // the phone (and must not pretend an inject is in flight).
-    if (!localOnly && !_host.canCompose) {
-      return _raise(ImageSendFailure.notConnected);
-    }
+  Future<ImageSendFailure?> pickAndSend({bool original = false}) =>
+      _pickAndSendBatch(this, original: original);
 
-    _sending = true;
-    // 🔴 RV-97 ③ — ONE CONCLUSION ON SCREEN AT A TIME.
-    //
-    // owner's 0.2.35 screenshot has the 「正在传输到电脑」("transferring to the PC")
-    // progress bar and a red
-    // 「图片没有发出」("the picture was not sent") banner up TOGETHER. The bar was
-    // telling the truth about the
-    // send in flight; the banner was a previous attempt's outcome that nothing
-    // ever retired, so the screen asserted two contradictory things about the
-    // same action. A new send supersedes the previous outcome: the user asked
-    // again, and the answer to 「上一次怎么样了」("how did the last one go") is
-    // about to be replaced.
-    _failure = null;
-    _failureCoveredIds = const <String>{};
-    _failureInstanceId = null;
-    _host.deliveryNotify();
-    try {
-      final ImagePickSpec spec = imagePickSpecFor(
-        cloud: cloud,
-        original: original,
-      );
-      final Uint8List? bytes = await _pick(spec);
-      // User cancelled — no row, no banner, no trace. Cancelling is not failing.
-      if (bytes == null) return null;
-      // owner 2026-08-01 cloud 1M. Checked on the REAL bytes, not inferred from
-      // the parameters: 「参数让它天然不超」("the parameters naturally keep it
-      // under") is a design intent, not a measurement,
-      // and this tier's own noise upper bound is ~2 MB. Placed before the row is
-      // built so a refused picture leaves no half-delivery behind it.
-      if (cloud && bytes.length > kCloudImageBytesMax) {
-        return _raise(
-          ImageSendFailure.cloudImageTooLarge,
-          detail: formatBytes(bytes.length),
-        );
-      }
-      _setProgress(const ImageSendProgress(ImageSendStage.preparing));
-      // owner 2026-07-27: the preview is generated BEFORE the row is built, so
-      // the row is born with it. Best-effort — `null` means this picture ships
-      // without a preview, never that it fails to ship.
-      final String? thumb = await _thumbnail(bytes);
-      // await (not a bare return): the finally below drops the isSending guard,
-      // and it must not do so while the rescue ladder is still running.
-      if (localOnly) return await _saveLocal(bytes, thumb);
-      // 🔴 `spec.isOriginal`, NOT the requested `original`. On the cloud leg the
-      // request was overridden, and the rescue ladder must run for the bytes we
-      // ACTUALLY hold. Passing the request here would disable the ladder for a
-      // compressed picture nobody asked to keep untouched.
-      return await _send(bytes, thumb, original: spec.isOriginal);
-    } on ImagePickDenied {
-      return _raise(ImageSendFailure.permissionDenied);
-    } on Object catch (e) {
-      // 🔴 RV-97 banner copy: the platform's raw message goes in the LOG. It is
-      // still carried on the outcome (forensics / test assertions), but the
-      // sentence the user reads no longer interpolates it — an exception string
-      // is not something anyone can act on.
-      diag('image.picker_failed', <String, Object?>{'detail': e.toString()});
-      return _raise(ImageSendFailure.pickerFailed, detail: e.toString());
-    } finally {
-      _sending = false;
-      // A failure banner replaces the bar; only the socket wait stays (its
-      // inject:result / watchdog clears it). HTTP already has its verdict by
-      // the time we get here — keeping waitingHttpVerdict was RV-30's stall.
-      // Local save never arms a wait stage, so the bar clears here too.
-      if (_failure != null ||
-          progress.value?.stage != ImageSendStage.waitingSocketAck) {
-        _setProgress(null);
-      }
-      _host.deliveryNotify();
-    }
-  }
-
-  /// Cloud light note: pick → validate → local noted image row. Reuses sniff / label /
-  /// thumbnail; does NOT reuse the inject state machine (no cached/injected/
-  /// failed faces, no progress beyond preparing, no wire).
-  Future<ImageSendFailure?> _saveLocal(
-    Uint8List bytes,
-    String? thumbB64,
-  ) async {
-    if (bytes.isEmpty) return _raise(ImageSendFailure.emptyFile);
-    final ImageMime? mime = sniffImageMime(bytes);
-    if (mime == null) return _raise(ImageSendFailure.unsupportedFormat);
-    // Wire-budget / downscale do not apply: this row never goes on a wire.
-    //
-    // ── ⚠️ THE GAP BELOW IS CLOSED (REQ-12-09 09-I). Original text kept verbatim
-    //    — it is what named the fix, and it names it correctly. ────────────────
-    //
-    //   「🔴 KNOWN GAP, NAMED RATHER THAN IMPLIED (RV-93). This path keeps ONLY
-    //    the bounded thumb + label, so a light-note picture has ONE size and
-    //    opening the full image
-    //    shows the same 256 px preview the row does. The justification that used
-    //    to sit here — 「original bytes are never kept on the phone (same rule as
-    //    the PC path)」 — died with owner's 2026-08-01 amendment: the PC path now
-    //    keeps its bytes, so this is no longer 「the same rule」, it is the one leg
-    //    that did not get the second size. Deliberately out of scope for RV-93
-    //    (owner's model is about the picture that reaches a PC) and logged for the
-    //    card that closes it: the fix is one `rowImages.put(requestId, bytes,
-    //    ext)` beside the row build below — the reader would find it via
-    //    `pathFor(entry.clientId)` unchanged.」
-    //
-    // 🔴 WHAT CHANGED, AND WHAT DID NOT. owner 2026-08-12 ruled light-note
-    // pictures must be SENDABLE, so the bytes have to exist — the `put` below is
-    // literally the line the block above described. What it does NOT do is reach
-    // backwards: **rows written before this line existed have no bytes and never
-    // will.** They were not deleted, they were never written, so there is nothing
-    // to recover and nothing to migrate. The panel states that on those rows
-    // rather than offering a tick that could only fail
-    // ([AppStrings.lightRecordImageNoOriginal]).
-    final String requestId = _delivery.mintRequestId('i');
-    // 🔴 BEFORE the row is built, on purpose. `pathFor(entry.clientId)` is how
-    // every reader finds a row's picture, so a row that exists while its bytes do
-    // not is a row that momentarily answers 「我没有原图」("I have no original
-    // image") — and 09-G's tick box
-    // reads exactly that answer. Writing first makes the two consistent at every
-    // instant a reader could look.
-    //
-    // ⚠️ A FAILED WRITE IS NOT FATAL AND MUST NOT ABORT THE SAVE — the same rule
-    // `enqueueImage` states on the delivery path. The user asked to keep a note;
-    // losing the note because we could not ALSO keep the full-size copy would
-    // turn a degraded feature into a lost one. It degrades to exactly the
-    // pre-09-I behaviour (thumb + label), which the panel can already describe.
-    final String? blobPath = await _rowImages.put(
-      requestId: requestId,
-      bytes: bytes,
-      extension: imageBlobExtension(mime),
-    );
-    diag('image.note_bytes_kept', <String, Object?>{
-      'request_id': requestId,
-      'durable': blobPath != null,
-      'bytes': bytes.length,
-    });
-    // The store write IS the whole save (it persists + notifies). No handle is
-    // kept: nothing follows it any more — see the retired gate call below.
-    _host.store.buildFromUtterance(
-      clientId: requestId,
-      mode: _host.mode,
-      delivery: Delivery.none,
-      text: imageEntryLabel(mime, bytes.length),
-      origin: 'cloud',
-      entryType: TimelineEntry.kImage,
-      thumbB64: thumbB64,
-    );
-    // 0.2.27: `await _host.syncGate.onEntryBuilt(entry)` ran here. It was always
-    // a no-op for this path (origin:'cloud' ⇒ `shouldSync` false unconditionally)
-    // and was kept so the withhold went through the SAME gate as text. The gate is
-    // retired with the uplink (owner's architecture ruling); a light-note image now
-    // stays on the
-    // phone structurally, which is what the call was there to guarantee.
-    _failure = null;
-    return null;
-  }
+  /// Cloud light note: pick → validate → local noted image row. Body + full
+  /// argument: [imageSendSaveLocalNote] (this file is at the 800-line source
+  /// cap).
+  Future<ImageSendFailure?> _saveLocal(Uint8List bytes, String? thumbB64, {
+    bool Function()? stillValid, void Function()? onAborted,
+  }) => imageSendSaveLocalNote(this, bytes, thumbB64, stillValid: stillValid, onAborted: onAborted);
 
   /// REQ-12-09 09-J — deliver a picture this phone ALREADY has, as its OWN
   /// message and its OWN row. Body + full argument: [imageSendStoredPicture]
@@ -532,89 +463,100 @@ class ImageSendController {
   Future<ImageSendFailure?> sendStoredImage(TimelineEntry note) =>
       imageSendStoredPicture(this, note);
 
-  /// RV-60: the album-away window is EXPLICITLY the picker call — open before
-  /// the platform channel, close when it returns (cancel / deny / bytes). The
-  /// OS will background us and may kill the idle TCP; that drop is expected
-  /// for the duration of this await, and only for that duration (plus the
-  /// [kAlbumAwayCap] hard upper bound on [AlbumAway]).
-  Future<Uint8List?> _pick(ImagePickSpec spec) async {
-    AlbumAway.instance.open();
-    try {
-      return await _picker.pickImage(spec);
-    } finally {
-      AlbumAway.instance.close(reason: 'picker_returned');
-    }
-  }
-
+  /// PH-5 — every way out of a send reports its first frame: a send that ends
+  /// without reporting (an exception) releases its claim here, so a drain may
+  /// send the picture. A no-op for a frame already reported.
   Future<ImageSendFailure?> _send(
     Uint8List bytes,
     String? thumbB64, {
     required bool original,
+    OutboxDestination? expectedDest,
+    String? expectedInstanceId,
+    String? expectedAccount,
+    bool Function()? stillValid,
   }) async {
-    // The bytes that actually become the payload — `bytes` unless the rescue
-    // ladder below shrinks them. Tracked because the QUEUE must persist exactly
-    // what the wire carries: enqueueing the pre-shrink original would put a
-    // different picture on disk from the one this send delivers, and a later
-    // drain would then send something the user never saw go out.
-    Uint8List sendBytes = bytes;
-    ImageEncodeResult encoded = encodeImagePayload(bytes);
-    // 🔴 `!original` — the ladder is a RESCUE, and there is nothing to rescue
-    // when the user asked for the untouched file. Shrinking it here would hand
-    // back a smaller re-encode under the name 「原图」("original image"); the
-    // refusal below says so
-    // instead, and names the one-tap fix.
-    if (!original &&
-        encoded.payload == null &&
-        encoded.rejection == ImageRejection.tooLarge) {
-      // 2026-07-29: the picker's native resize cannot be TRUSTED, only
-      // measured — the owner's real phone shipped un-shrunk originals and every
-      // camera photo died on the wire (zod reject at 5.5M, engine kill past
-      // 8M). Over-budget bytes get one in-app rescue pass — the owner's 1080p
-      // compression ruling applied unconditionally — before the loud refusal.
-      final Uint8List? shrunk = await downscaleToBudget(
+    final List<String> claimed = <String>[];
+    try {
+      return await _sendClaiming(
         bytes,
-        budget: kInjectImageB64Budget,
-        downscaler: _downscaler,
+        thumbB64,
+        original: original,
+        claimed: claimed,
+        expectedDest: expectedDest,
+        expectedInstanceId: expectedInstanceId,
+        expectedAccount: expectedAccount,
+        stillValid: stillValid,
       );
-      if (shrunk != null) {
-        encoded = encodeImagePayload(shrunk);
-        sendBytes = shrunk;
+    } finally {
+      for (final String id in claimed) {
+        unawaited(_firstFrame(id, out: false));
       }
     }
-    final ImagePayload? payload = encoded.payload;
-    if (payload == null) {
-      return switch (encoded.rejection!) {
-        ImageRejection.empty => _raise(ImageSendFailure.emptyFile),
-        ImageRejection.unsupportedFormat => _raise(
-          ImageSendFailure.unsupportedFormat,
-        ),
-        // The user is told the actual size AND the actual ceiling — an
-        // unexplained refusal is indistinguishable from a bug. On the
-        // original-image path
-        // the reason is the tick box, not the picture, so it gets its own code
-        // and its own sentence (see [ImageSendFailure.originalTooLarge]).
-        ImageRejection.tooLarge => _raise(
-          original
-              ? ImageSendFailure.originalTooLarge
-              : ImageSendFailure.tooLarge,
-          detail: formatBytes(encoded.byteLength),
-        ),
-      };
+  }
+
+  Future<ImageSendFailure?> _sendClaiming(
+    Uint8List bytes,
+    String? thumbB64, {
+    required bool original,
+    required List<String> claimed,
+    OutboxDestination? expectedDest,
+    String? expectedInstanceId,
+    String? expectedAccount,
+    bool Function()? stillValid,
+  }) async {
+    final OutboxDestination? capturedDest =
+        expectedDest ?? _host.outbox.captureRedeemableDestination();
+    final String? intendedInstanceId =
+        expectedInstanceId ?? _host.deliveryInstanceId;
+    final String? startAccount = expectedAccount ?? _accountIdentity?.call();
+    final bool startNoPcTarget = _host.noPcTarget;
+    bool isAborted() =>
+        _disposed ||
+        (stillValid != null && !stillValid()) ||
+        _accountIdentity?.call() != startAccount ||
+        _host.noPcTarget != startNoPcTarget;
+    if (isAborted()) return null;
+    if (_destinationSwitchedForSend(this, capturedDest)) {
+      _recordSingleTargetChangedAbort(this, intendedInstanceId, accountId: startAccount);
+      return null;
     }
 
-    // The timeline is the source of truth: the delivery gets its row BEFORE the emit, so the truth has
-    // somewhere to land the instant it returns (D10, identical to a typed
-    // send). `source_text` is the immutable descriptor, and the row carries a
-    // BOUNDED thumbnail — owner 2026-07-27, because a picture row that reads
-    // 「🖼 PNG · 78 KB」 on all three surfaces tells you nothing about which
-    // screenshot it was.
-    //
-    // ⚠️ Correction (RV-93): this used to add 「the full BYTES are still never stored
-    // (they are pasted on the PC and dropped)」. As of owner's 2026-08-01
-    // amendment the delivered bytes ARE kept — the `enqueueImage` below writes
-    // them and nothing deletes them any more — and they are what opening the
-    // full image shows on
-    // both ends. The row's two sizes are the thumbnail here and that file.
+    final ({
+      Uint8List sendBytes,
+      ImagePayload? payload,
+      ImageSendFailure? earlyFailure,
+      bool aborted,
+    }) prepared = await _prepareImagePayloadForSend(
+      this,
+      bytes,
+      original: original,
+      capturedDest: capturedDest,
+      intendedInstanceId: intendedInstanceId,
+      accountId: startAccount,
+      isAborted: isAborted,
+    );
+    if (prepared.aborted) return null;
+    if (prepared.payload == null) return prepared.earlyFailure;
+    final Uint8List sendBytes = prepared.sendBytes;
+    final ImagePayload payload = prepared.payload!;
+
+    // In batch mode on the socket leg, prove the link before minting/enqueueing
+    // so an abort during `ensureLink()` leaves zero phantom outbox items/rows.
+    bool batchSocketLinkChecked = false;
+    bool batchSocketLinkOk = true;
+    if (_inBatchMode && _host.lanImageIngress == null) {
+      _setProgress(const ImageSendProgress(ImageSendStage.uploading));
+      batchSocketLinkOk = await _delivery.ensureLink();
+      batchSocketLinkChecked = true;
+      if (isAborted() || _destinationSwitchedForSend(this, capturedDest)) {
+        return null;
+      }
+    }
+
+    // The timeline is the source of truth: the delivery gets its row BEFORE
+    // the emit, so the truth has somewhere to land the instant it returns
+    // (D10). `source_text` is the descriptor; thumbnail identifies the frame.
+    // owner 2026-08-01 amendment: `enqueueImage` keeps delivered bytes on disk.
     final String requestId = _delivery.mintRequestId('i');
     final TimelineEntry entry = _delivery.buildDeliveryRow(
       clientId: requestId,
@@ -622,160 +564,205 @@ class ImageSendController {
       entryType: TimelineEntry.kImage,
       thumbB64: thumbB64,
     );
+    _lastItemRequestId = requestId;
+    _lastItemEntryId = entry.id;
+    _lastBatchItemOutcome = null;
+    _lastItemSocketWaiter = null;
+    _progressRequestId = requestId;
+    _progressEntryId = entry.id;
 
-    // ── 🔴 write-to-disk-before-sending (design doc §3.1) — THE POINT OF THE
-    //    QUEUE, ON THE ONE PATH THAT NEEDED IT MOST ────────────────────────────
-    //
-    // Every image send passes through the system photo picker, which backgrounds
-    // the app; this handset's OS then severs the idle TCP without the socket
-    // client noticing for up to 30 s (RV-60 / RCA-v3). That is a window in which
-    // the process can die between the emit and the receipt — and a delivery that
-    // exists only in RAM does not survive it. Writing the compressed bytes and
-    // the item to disk FIRST is what makes 「断网后重连要补上」("after a disconnect,
-    // reconnecting must make it up") true for pictures;
-    // 「失败了才入队」("only enqueue after it fails") cannot save this case, so
-    // this ordering is not an
-    // optimisation and must not be relaxed into one.
-    //
-    // ⚠️ A NULL IS NOT FATAL AND MUST NOT ABORT THE SEND. `enqueueImage` returns
-    // null when the blob write failed or the session has no redeemable
-    // destination — both already said out loud in its own diag. The queue is
-    // DURABILITY, not permission: refusing to deliver a picture because we could
-    // not also persist it would turn a degraded retry story into a failed send
-    // the user can see. So we note it and go on to attempt exactly as before.
+    // write-to-disk-before-sending (RV-60 / RCA-v3): persist compressed bytes
+    // before emitting; null return degrades durability rather than refusing.
+    // For single pictures, let PC switch during enqueue/ensureLink freeze PC-A
+    // so existing durable-hold and non-durable `pcUnreachable` contracts hold.
+    bool shouldCancelPersist() => _inBatchMode
+        ? (isAborted() || _destinationSwitchedForSend(this, capturedDest))
+        : isAborted();
+    claimed.add(requestId);
     final OutboxItem? queued = await _host.outbox.enqueueImage(
       requestId: requestId,
       entryId: entry.id,
-      // 🔴 The bytes the WIRE will carry, not the picker's original.
       bytes: sendBytes,
       imageMime: payload.mime.wire,
       extension: imageBlobExtension(payload.mime),
       label: payload.label,
       mode: entry.mode.name,
-      // 🔴 Gate 3 — the row's instant (when the user picked), never `now()`. A drain
-      // days later is still a FIRST delivery of this picture.
       createdAt: entry.createdAt,
       thumbB64: thumbB64,
       deviceLabel: cachedDeviceLabel(),
+      firstFrameByCaller: true,
+      destination: capturedDest,
+      cancelIf: shouldCancelPersist,
     );
+    if (shouldCancelPersist()) {
+      await _retireAbortedBeforeSend(
+        this,
+        requestId: requestId,
+        entryId: entry.id,
+        claimed: claimed,
+      );
+      return null;
+    }
     diag('image.enqueued', <String, Object?>{
       'request_id': requestId,
       'durable': queued != null,
       'bytes': sendBytes.length,
     });
+    final OutboxDestination? frozenDest = queued?.destination ?? capturedDest;
+    if (_releaseIfAlreadySettled(this, entry.id, requestId, durable: queued != null)) {
+      return null;
+    }
 
-    final InjectRequestPayload request = InjectRequestPayload(
-      // The protocol requires `text`; an image carries none. Sending the
-      // descriptor here would make an older PC TYPE 「🖼 PNG · 214 KB」 into the
-      // user's document and call it a delivery, so it stays empty.
-      text: '',
-      source: InjectSource.image,
-      // 🔴 L8 (owner 2026-08-02) — a manual user action. The user just picked this picture
-      // out of the album and pressed send; they are watching for it to land. First
-      // send only: if it does not get through, the queued retry is judged by the
-      // rule in `DeliveryOutbox._attempt`, and an OLD picture pasted into whatever
-      // window happens to be focused is exactly the accident the ruling names.
-      injectOrigin: InjectOrigin.live,
-      requestId: requestId,
-      entryId: entry.id,
-      imageB64: payload.b64,
-      imageMime: payload.mime.wire,
-      // RV-74. A picture row carries a mode like any other row — the phone's own
-      // row above was built with one (`buildDeliveryRow` → `_host.mode`), and
-      // `HistoryItemSchema.mode` is required even for entry_type:'image'. Omit it
-      // and the PC's row builder guesses 'realtime', so a screenshot sent while
-      // the user is in organize files under realtime on the PC and under organize on the phone:
-      // the same picture in two different drawers. `entry.mode`, not
-      // `_host.mode`, so the frame and the local row can never answer differently.
-      // Legal on this source: the F-2361 「mode is manual-only」 superRefine is gone
-      // (protocol-schemas-inject.ts spells out that source:'image' + mode is fine),
-      // verified against the LIVE relay, not only against the local schema.
-      mode: entry.mode,
-      // Card M row-transit fields: the picture bytes never round-trip (they are
-      // pasted on the PC and dropped), so `entry_type` + `thumb_b64` are the
-      // ONLY things that make this row recognisable as a picture afterwards.
-      createdAt: entry.createdAt,
-      // No distinguishable original for a picture — always the explicit null.
-      sourceText: null,
-      entryType: entry.entryType,
-      thumbB64: entry.thumbB64,
-      deviceLabel: cachedDeviceLabel(),
-      targetPcId: _host.targetPcId,
-      // RV-68 (0.2.33): the words this picture's row shows. THE SAME STRING the
-      // local row above was built with (`text: payload.label`, a few lines up) —
-      // passed through, never recomputed, so the phone and the PC cannot end up
-      // describing one picture two ways. A PC-side reconstruction was
-      // deliberately rejected in B1 for exactly that reason.
-      //
-      // Legal here and only here: the schema's superRefine binds `entry_caption`
-      // to `entry_type:'image'`, and this frame already carries `entryType`
-      // (`entry.entryType`, set below/above from the image row). The three other
-      // ComposeGate call sites are transcripts and must keep omitting it.
-      entryCaption: payload.label,
-    );
+    InjectRequestPayload buildRequest(String? targetPcId) =>
+        _buildImageInjectRequest(
+          requestId: requestId,
+          entry: entry,
+          payload: payload,
+          targetPcId: targetPcId,
+        );
 
-    // RCA-v3: on a measured-standalone channel the picture rides a FRESH http
-    // request instead of the room socket. Every image send passes through the
-    // system photo picker, which backgrounds the app — and this handset's OS
-    // severs background TCP without the socket client noticing for up to 30 s,
-    // so a socket emit right after returning lands in a dead pipe with no
-    // receipt (the 「电脑没有回应」("the PC didn't respond") mystery, ten times
-    // over). An http POST makes
-    // a dead link an immediate visible error, retries on a new connection, and
-    // brings back the PC's REAL verdict in its response.
+    final ({bool send, String? pcId, ImageSendFailure? failure}) preCheck =
+        _imageResolveFirstFrameTarget(
+          this,
+          frozenDest,
+          requestId,
+          entry: entry,
+          durable: queued != null,
+          instanceId: intendedInstanceId,
+        );
+    if (!preCheck.send) return preCheck.failure;
+
+    // RCA-v3: on LAN, upload via HTTP POST to avoid background-severed TCP.
     final LanImageIngress? ingress = _host.lanImageIngress;
     if (ingress != null) {
-      // 🔴 `queued != null` is carried in, not re-derived: it answers 「这次投递
-      // 有没有一份能被排空的底稿」("whether this delivery has a draft that can be
-      // drained"), and it is the difference between 「这次没连上」("this attempt
-      // didn't connect")
-      // and 「图片没有发出」("the picture was not sent") (see
-      // [imageSendViaHttp]'s unreachable arm).
       return imageSendViaHttp(
         this,
         ingress,
         entry,
-        request,
+        buildRequest(preCheck.pcId),
         durable: queued != null,
+        destination: frozenDest,
+        instanceId: intendedInstanceId,
+        isAborted: _inBatchMode ? shouldCancelPersist : isAborted,
       );
     }
-    // Cloud relay: the socket path, hardened — the link must be PROVEN alive
-    // (acked round-trip, with one link recovery inside) before the frame goes out.
-    // 0.2.27: that proof used to be the row's own acked `history:create`; the
-    // create is retired (owner's architecture ruling) and the proof is now [ManualDelivery
-    // .ensureLink], which asks the same question on `heartbeat`. What is NOT lost:
-    // the frame still never leaves on a link nobody has heard back from.
-    _setProgress(const ImageSendProgress(ImageSendStage.uploading));
-    if (!await _delivery.ensureLink()) {
-      _host.store.applyInjectResult(
-        correlationId: entry.id,
-        ok: false,
-        failureReason: kRowLinkDownCode,
+
+    // Cloud relay socket path: prove link with heartbeat before emitting.
+    final bool linkOk;
+    if (batchSocketLinkChecked) {
+      linkOk = batchSocketLinkOk;
+    } else {
+      _setProgress(const ImageSendProgress(ImageSendStage.uploading));
+      linkOk = await _delivery.ensureLink();
+    }
+    if (shouldCancelPersist()) {
+      await _retireAbortedBeforeSend(
+        this,
+        requestId: requestId,
+        entryId: entry.id,
+        claimed: claimed,
       );
+      return null;
+    }
+    if (_releaseIfAlreadySettled(this, entry.id, requestId, durable: queued != null)) {
+      return null;
+    }
+    final ({bool send, String? pcId, ImageSendFailure? failure}) postCheck =
+        _imageResolveFirstFrameTarget(
+          this,
+          frozenDest,
+          requestId,
+          entry: entry,
+          durable: queued != null,
+          instanceId: intendedInstanceId,
+        );
+    if (!postCheck.send) return postCheck.failure;
+    if (!linkOk) {
+      unawaited(_firstFrame(requestId, out: false));
+      if (!_host.store.isDisposed) {
+        _host.store.applyInjectResult(
+          correlationId: entry.id,
+          ok: false,
+          failureReason: kRowLinkDownCode,
+        );
+      }
       return _raise(
         ImageSendFailure.linkDown,
         covers: <String>{requestId, entry.id},
+        instanceId: intendedInstanceId,
       );
     }
-    final bool ok = _gate.emitInject(request);
-    if (!ok) {
-      _host.store.applyInjectResult(
-        correlationId: entry.id,
-        ok: false,
-        failureReason: kRowWireEmitFailedCode,
+    final LanImageIngress? postLinkIngress = _host.lanImageIngress;
+    final InjectRequestPayload request = buildRequest(postCheck.pcId);
+    if (postLinkIngress != null) {
+      return imageSendViaHttp(
+        this,
+        postLinkIngress,
+        entry,
+        request,
+        durable: queued != null,
+        destination: frozenDest,
+        instanceId: intendedInstanceId,
+        isAborted: _inBatchMode ? shouldCancelPersist : isAborted,
       );
+    }
+    final Completer<InjectResult?>? waiter =
+        _inBatchMode ? Completer<InjectResult?>() : null;
+    if (waiter != null) {
+      _activeBatch?.inFlightRequestId = requestId;
+      _activeBatch?.inFlightEntryId = entry.id;
+      _activeBatch?.activeItemWireSent = true;
+      _socketVerdictWaiters[requestId] = waiter;
+      _lastItemSocketWaiter = waiter;
+      _entryToRequestId[entry.id] = requestId;
+    }
+    final bool ok = _gate.emitInject(request);
+    unawaited(_firstFrame(requestId, out: ok));
+    if (!ok) {
+      _activeBatch?.inFlightRequestId = null;
+      _activeBatch?.inFlightEntryId = null;
+      _activeBatch?.activeItemWireSent = false;
+      _socketVerdictWaiters.remove(requestId);
+      if (identical(_lastItemSocketWaiter, waiter)) {
+        _lastItemSocketWaiter = null;
+      }
+      _entryToRequestId.remove(entry.id);
+      if (!_host.store.isDisposed) {
+        _host.store.applyInjectResult(
+          correlationId: entry.id,
+          ok: false,
+          failureReason: kRowWireEmitFailedCode,
+        );
+      }
       return _raise(
         ImageSendFailure.wireFailed,
         covers: <String>{requestId, entry.id},
+        instanceId: intendedInstanceId,
       );
     }
-    // One inject:result now settles this row, through the SAME claim path the
-    // ComposeBand uses — no second correlation mechanism.
-    _delivery.armInFlight(requestId, <String>[entry.id]);
-    _setProgress(const ImageSendProgress(ImageSendStage.waitingSocketAck));
+    final bool alreadySettled = _imageEmitAlreadySettled(
+      this,
+      entryId: entry.id,
+      requestId: requestId,
+      durable: queued != null,
+      waiter: waiter,
+    );
+    if (!alreadySettled) {
+      _delivery.armInFlight(
+        requestId,
+        <String>[entry.id],
+        raiseOnTimeout: !_inBatchMode,
+      );
+      _setProgress(const ImageSendProgress(ImageSendStage.waitingSocketAck));
+    }
     _failure = null;
     return null;
   }
+
+  /// NR-292 — tell the queue how this send's own first frame ended (see
+  /// `DeliveryOutbox.firstFrameOutcome`). Also used by the HTTP leg.
+  Future<void> _firstFrame(String requestId, {required bool out}) =>
+      _host.outbox.firstFrameOutcome(requestId, out: out);
 
   /// Park a fail-loud outcome.
   ///
@@ -789,14 +776,22 @@ class ImageSendController {
     String? detail,
     int? retryAfterMs,
     Set<String> covers = const <String>{},
+    Object? instanceId = _unsetFailureInstance,
   }) {
+    if (_disposed) return reason;
+    if (_inBatchMode) {
+      _host.deliveryNotify();
+      return reason;
+    }
     _failure = ImageSendOutcome(
       reason: reason,
       detail: detail,
       retryAfterMs: retryAfterMs,
     );
     _failureCoveredIds = covers;
-    _failureInstanceId = _host.deliveryInstanceId;
+    _failureInstanceId = identical(instanceId, _unsetFailureInstance)
+        ? _host.deliveryInstanceId
+        : instanceId as String?;
     _host.deliveryNotify();
     return reason;
   }

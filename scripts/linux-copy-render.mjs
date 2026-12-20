@@ -54,7 +54,7 @@ try {
     for (const code of ['INJECT_WAYLAND_UNSUPPORTED', 'INJECT_DISPLAY_UNAVAILABLE', 'INJECT_SUBMISSION_UNCERTAIN']) {
       for (const { code: locale } of readUiLocales()) {
         const expectedReason = await page.evaluate(async ({ locale, surface, code }) => {
-          const { setLocale, INJECT_FAIL_REASON } = await import('/src/lib/strings.ts');
+          const { setLocale, INJECT_FAIL_REASON, INJECT_FAIL_REASON_FULL } = await import('/src/lib/strings.ts');
           setLocale(locale);
           const verdict = { ok: false, mode: 'cached', error: code,
             row_id: 'req:render-wayland', channel: 'lan' };
@@ -70,7 +70,8 @@ try {
             timeline.onInjectResult(verdict);
             window.dispatchEvent(new CustomEvent('flowmic:ui-navigate', { detail: { page: 'timeline' } }));
           }
-          return INJECT_FAIL_REASON[code];
+          // The timeline shows the full sentence and the capsule the short one (commit 928d51f72).
+          return surface === 'main' ? INJECT_FAIL_REASON_FULL[code] : INJECT_FAIL_REASON[code];
         }, { locale, surface, code });
         const reason = page.locator(surface === 'capsule' ? '.failsub' : '.hrow .meta span.st-y').first();
         await reason.waitFor({ timeout: 5000 }).catch(async error => {

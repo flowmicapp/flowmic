@@ -17,7 +17,7 @@
 // them for wire events — they are Tauri-local IPC channels, not socket.io events.
 
 use serde_json::Value;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// A closure that delivers a frontend-bound `(channel, payload)` to the Tauri
 /// shell. `Arc<dyn Fn>` so each socket handler can cheaply clone its own handle.
@@ -135,6 +135,51 @@ pub mod channel {
 pub fn forward(sink: &Option<BridgeSink>, channel: &str, payload: Value) {
     if let Some(s) = sink {
         s(channel, payload);
+    }
+}
+
+/// Per-session emit gate: wraps the session's `BridgeSink` so once `close()`
+/// returns, any in-flight emit from its pump or callbacks has finished and no
+/// further emit (or tray-memo update) from this session can run.
+pub(in crate::socket) struct SessionBridge {
+    inner: Mutex<Option<BridgeSink>>,
+}
+
+impl SessionBridge {
+    pub(in crate::socket) fn new(sink: Option<BridgeSink>) -> Arc<Self> {
+        Arc::new(Self { inner: Mutex::new(sink) })
+    }
+
+    pub(in crate::socket) fn is_enabled(&self) -> bool {
+        self.inner.lock().unwrap_or_else(|p| p.into_inner()).is_some()
+    }
+
+    pub(in crate::socket) fn close(&self) {
+        let old = self.inner.lock().unwrap_or_else(|p| p.into_inner()).take();
+        drop(old);
+    }
+
+    pub(in crate::socket) fn sink(self: &Arc<Self>) -> Option<BridgeSink> {
+        self.is_enabled().then(|| {
+            let me = Arc::clone(self);
+            Arc::new(move |ch: &str, payload: Value| me.forward(ch, payload)) as BridgeSink
+        })
+    }
+
+    pub(in crate::socket) fn forward(&self, ch: &str, payload: Value) {
+        let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(ref sink) = *guard {
+            sink(ch, payload);
+        }
+    }
+
+    pub(in crate::socket) fn forward_tray(&self, build: impl FnOnce() -> Option<Value>) {
+        let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(ref sink) = *guard {
+            if let Some(payload) = build() {
+                sink(channel::TRAY_STATE, payload);
+            }
+        }
     }
 }
 

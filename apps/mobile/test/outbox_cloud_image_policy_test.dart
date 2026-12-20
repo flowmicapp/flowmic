@@ -113,7 +113,8 @@ class _Host implements OutboxDrainHost {
 }
 
 DeliveryOutbox _outbox(_Host host, OutboxStore store, OutboxBlobStore blobs) =>
-    DeliveryOutbox(store: store, blobs: blobs, host: host, retryLinkUp: () => false);
+    DeliveryOutbox(store: store, blobs: blobs, host: host, retryLinkUp: () => false,
+        pcAway: (known: () => false, writeRows: (_) {}));
 
 Future<OutboxItem?> _enqueueImage(
   DeliveryOutbox box, {

@@ -33,6 +33,7 @@ pub mod flow_key;
 pub(crate) mod delivery_spacing;
 #[cfg(test)]
 pub(crate) mod delivery_test_sink;
+pub mod field_check;
 pub mod gate;
 pub mod image;
 /// MAC-05 / MAC-06: the macOS implementations behind the platform-neutral seams
@@ -86,6 +87,9 @@ pub mod uipi;
 /// emulators paste on Ctrl+Shift+V, not Ctrl+V. Pure and compiled everywhere so
 /// the decision is provable off Linux; its one caller is the Linux paste.
 pub mod x11_paste_chord;
+/// DL-1: what a Linux X11 paste may claim after its keys — decided from who
+/// read the pasted text. Pure, compiled everywhere; its caller is the Linux paste.
+pub mod x11_paste_evidence;
 // 2026-07-30: `verify_readback` (the v0.2.1 before/after UIA read that was meant
 // to make a SendInput delivery provable) is DELETED, not just unwired. It asked
 // the target app to expose its own text through UI Automation — the target's

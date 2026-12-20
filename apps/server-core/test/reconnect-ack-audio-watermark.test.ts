@@ -141,7 +141,7 @@ afterEach(() => {
 });
 
 function wireMobile(socket: FakeSocket): FakeSocket {
-  registerMobileHandlers(socket as unknown as Socket, { writerOnly: NODE_CAN_WRITE,
+  registerMobileHandlers(socket as unknown as Socket, { sessions: { closeRotated: () => ({ evicted: 0, pairings: [], pcs: [] }) }, writerOnly: NODE_CAN_WRITE,
     io: {} as Server,
     registry,
     store,

@@ -30,6 +30,7 @@ import type { BudgetHandlerDeps } from './budget-frames';
 import { safeAck, type ActingIdentity } from '../wire';
 import { logAuthRefusal } from '../../auth/refusal-log';
 import type { IntegratorOriginGuard } from '../integrator-origin';
+import type { SessionCloser } from '../session-close';
 
 export interface MobileHandlerDeps extends BudgetHandlerDeps {
   /** Missing on an integrator admission throws; ordinary rooms need no key. */
@@ -42,6 +43,9 @@ export interface MobileHandlerDeps extends BudgetHandlerDeps {
   armWebLiveness?: WebLivenessArmer;
   registry: Registry;
   store: RoomStore<Socket>;
+  /** NR-233 — `mobile:pair` may rotate a returning handset's token in place;
+   *  other live sockets admitted as that pairing held the old one and are closed. */
+  sessions: Pick<SessionCloser, 'closeRotated'>;
   /** 4-digit-code brute-force guard (WP-R23-1). In-memory, shared across sockets. */
   pairLimiter: PairRateLimiter;
   /** GA-08: the reconnect-suppression window that "disconnect" (pc:release-mobile)

@@ -18,6 +18,8 @@ fn answered(role: i32, state: i32) -> MsaaReading {
         role,
         state,
         name_equals_window_title: false,
+        fg_hwnd: 0x1111,
+        fg_after_hwnd: 0x1111,
         elapsed_ms: 3,
         note: "",
     }
@@ -62,6 +64,8 @@ fn a_window_shell_reading_is_never_a_positive_however_normal_it_looks() {
         role: 0xA, // ROLE_SYSTEM_CLIENT
         state: 0x100000,
         name_equals_window_title: true,
+        fg_hwnd: 0x1111,
+        fg_after_hwnd: 0x1111,
         elapsed_ms: 2,
         note: "",
     };
@@ -110,6 +114,8 @@ fn every_way_of_not_answering_lands_on_inconclusive() {
             role: 0x2A, // a perfect-looking role on an unanswered read
             state: 0,
             name_equals_window_title: false,
+            fg_hwnd: 0x1111,
+            fg_after_hwnd: 0x1111,
             elapsed_ms: 0,
             note,
         };
@@ -271,8 +277,13 @@ fn the_hand_written_variant_tags_match_the_crates_own_constants() {
 /// in this Rust implementation, on a real foreground window」 is [unverified] and is
 /// recorded as such (2026-08-08-ij-window-ledger.md §5-1). Do not read a green
 /// here as that.
+static REAL_MSAA_READER_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn the_real_reader_terminates_within_budget_and_never_answers_positively_by_accident() {
+    let _serial = REAL_MSAA_READER_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let started = std::time::Instant::now();
     let r = read_focus_bounded();
     let elapsed = started.elapsed();
@@ -372,4 +383,306 @@ fn an_open_gate_does_reach_the_reader_and_its_verdict_is_the_judge() {
     assert_eq!(v, MsaaVerdict::Editable, "an open gate must use the reader's answer");
     let v = verdict_with(true, || answered(ROLE_SYSTEM_TEXT, STATE_SYSTEM_READONLY));
     assert_eq!(v, MsaaVerdict::Inconclusive, "and must still run it through `judge`");
+}
+
+#[test]
+fn an_msaa_reading_across_a_foreground_switch_or_missing_hwnd_is_inconclusive() {
+    let base = answered(ROLE_SYSTEM_TEXT, 0);
+    assert_eq!(judge(&base), MsaaVerdict::Editable);
+    assert_eq!(
+        judge(&MsaaReading { fg_hwnd: 0, fg_after_hwnd: 0, ..base.clone() }),
+        MsaaVerdict::Inconclusive,
+        "missing foreground hwnd must be inconclusive"
+    );
+    assert_eq!(
+        judge(&MsaaReading { fg_after_hwnd: base.fg_hwnd + 1, ..base }),
+        MsaaVerdict::Inconclusive,
+        "foreground changed during MSAA walk must be inconclusive"
+    );
+}
+
+#[test]
+fn per_window_and_total_worker_limits_keep_healthy_windows_alive_and_release_slots() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{mpsc, Arc};
+    use std::time::Duration;
+
+    assert!(
+        !Arc::ptr_eq(msaa_slots(), crate::inject::field_check::uia_slots()),
+        "MSAA and UIA must keep separate worker slot pools"
+    );
+
+    let slots = Arc::new(WorkerSlots::default());
+    let spawns = Arc::new(AtomicUsize::new(0));
+    let (started_tx, started_rx) = mpsc::channel();
+    let (done_tx, done_rx) = mpsc::channel();
+    let mut releasers = Vec::new();
+
+    // Fill MAX_WORKERS_PER_WINDOW (2) on window X (0x10).
+    for _ in 0..MAX_WORKERS_PER_WINDOW {
+        let s = Arc::clone(&spawns);
+        let stx = started_tx.clone();
+        let dtx = done_tx.clone();
+        let (rtx, rrx) = mpsc::channel();
+        releasers.push(rtx);
+        let r = run_bounded_worker(
+            &slots,
+            0x10,
+            Duration::from_millis(15),
+            move || {
+                s.fetch_add(1, Ordering::SeqCst);
+                let _ = stx.send(());
+                let _ = rrx.recv();
+                let _ = dtx.send(());
+                "done".to_string()
+            },
+            WorkerOutcomes {
+                on_refused: |reason: WorkerBusyReason| reason.as_note().to_string(),
+                on_timeout: || "timeout".to_string(),
+                on_panic: || "panic".to_string(),
+            },
+        );
+        assert_eq!(r, "timeout");
+        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    }
+
+    // Window Y (0x20) still reads normally while X is completely wedged.
+    let sy = Arc::clone(&spawns);
+    let ry = run_bounded_worker(
+        &slots,
+        0x20,
+        Duration::from_millis(200),
+        move || {
+            sy.fetch_add(1, Ordering::SeqCst);
+            "ok-y".to_string()
+        },
+        WorkerOutcomes {
+            on_refused: |reason: WorkerBusyReason| reason.as_note().to_string(),
+            on_timeout: || "timeout".to_string(),
+            on_panic: || "panic".to_string(),
+        },
+    );
+    assert_eq!(ry, "ok-y");
+
+    // 3rd call on X is refused with the per-window note without spawning a thread.
+    let before = spawns.load(Ordering::SeqCst);
+    let sx3 = Arc::clone(&spawns);
+    let rx3 = run_bounded_worker(
+        &slots,
+        0x10,
+        Duration::from_millis(15),
+        move || {
+            sx3.fetch_add(1, Ordering::SeqCst);
+            "unexpected".to_string()
+        },
+        WorkerOutcomes {
+            on_refused: |reason: WorkerBusyReason| reason.as_note().to_string(),
+            on_timeout: || "timeout".to_string(),
+            on_panic: || "panic".to_string(),
+        },
+    );
+    assert_eq!(rx3, WorkerBusyReason::PerWindowLimit.as_note());
+    assert_ne!(
+        WorkerBusyReason::PerWindowLimit.as_note(),
+        WorkerBusyReason::TotalLimit.as_note()
+    );
+    assert_eq!(spawns.load(Ordering::SeqCst), before);
+
+    // Fill the remaining slots across other windows up to MAX_WORKERS_TOTAL (8).
+    let mut win = 0x30u64;
+    while releasers.len() < MAX_WORKERS_TOTAL {
+        let s = Arc::clone(&spawns);
+        let stx = started_tx.clone();
+        let dtx = done_tx.clone();
+        let (rtx, rrx) = mpsc::channel();
+        releasers.push(rtx);
+        let r = run_bounded_worker(
+            &slots,
+            win,
+            Duration::from_millis(15),
+            move || {
+                s.fetch_add(1, Ordering::SeqCst);
+                let _ = stx.send(());
+                let _ = rrx.recv();
+                let _ = dtx.send(());
+                "done".to_string()
+            },
+            WorkerOutcomes {
+                on_refused: |reason: WorkerBusyReason| reason.as_note().to_string(),
+                on_timeout: || "timeout".to_string(),
+                on_panic: || "panic".to_string(),
+            },
+        );
+        assert_eq!(r, "timeout");
+        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        win += 1;
+    }
+    assert_eq!(slots.snapshot(0x10), (MAX_WORKERS_PER_WINDOW, MAX_WORKERS_TOTAL));
+
+    // A fresh window Z now hits the total limit without spawning a thread.
+    let before = spawns.load(Ordering::SeqCst);
+    let sz = Arc::clone(&spawns);
+    let rz = run_bounded_worker(
+        &slots,
+        0x999,
+        Duration::from_millis(15),
+        move || {
+            sz.fetch_add(1, Ordering::SeqCst);
+            "unexpected".to_string()
+        },
+        WorkerOutcomes {
+            on_refused: |reason: WorkerBusyReason| reason.as_note().to_string(),
+            on_timeout: || "timeout".to_string(),
+            on_panic: || "panic".to_string(),
+        },
+    );
+    assert_eq!(rz, WorkerBusyReason::TotalLimit.as_note());
+    assert_eq!(spawns.load(Ordering::SeqCst), before);
+
+    // Unblock all workers; slots return to zero.
+    for rtx in releasers {
+        rtx.send(()).unwrap();
+        done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    }
+    assert!(slots.await_total_zero(Duration::from_secs(2)));
+    assert_eq!(slots.snapshot(0x10), (0, 0));
+
+    // Failed spawn returns its own note and releases the slot on drop.
+    let r_spawn = run_bounded_worker_with(
+        &slots,
+        0x999,
+        Duration::from_millis(200),
+        |job| {
+            drop(job);
+            Err(())
+        },
+        || "never".to_string(),
+        WorkerOutcomes {
+            on_refused: |reason: WorkerBusyReason| reason.as_note().to_string(),
+            on_timeout: || "timeout".to_string(),
+            on_panic: || "panic".to_string(),
+        },
+    );
+    assert_eq!(r_spawn, WorkerBusyReason::SpawnFailed.as_note());
+    assert_eq!(slots.snapshot(0x999), (0, 0));
+
+    // Fresh window Z succeeds once slots returned.
+    let rz_after = run_bounded_worker(
+        &slots,
+        0x999,
+        Duration::from_millis(200),
+        || "ok-z".to_string(),
+        WorkerOutcomes {
+            on_refused: |reason: WorkerBusyReason| reason.as_note().to_string(),
+            on_timeout: || "timeout".to_string(),
+            on_panic: || "panic".to_string(),
+        },
+    );
+    assert_eq!(rz_after, "ok-z");
+    assert_eq!(slots.snapshot(0x999), (0, 0));
+}
+
+#[test]
+fn msaa_read_focus_shares_co_uninit_guard_and_matches_comments_source() {
+    let msaa_src = include_str!("msaa_focus.rs");
+    let win_src = include_str!("field_check_win.rs");
+
+    assert!(
+        msaa_src.contains("pub(crate) struct CoUninitGuard"),
+        "msaa_focus.rs must own the single shared CoUninitGuard"
+    );
+    assert!(
+        win_src.contains("CoUninitGuard") && !win_src.contains("struct CoUninitGuard"),
+        "field_check_win.rs must reuse msaa_focus::CoUninitGuard instead of defining its own"
+    );
+    let com_pos = msaa_src
+        .find("let _com = CoUninitGuard(CoInitializeEx(")
+        .expect("msaa read_focus must wrap CoInitializeEx in CoUninitGuard");
+    let acc_pos = msaa_src[com_pos..]
+        .find("AccessibleObjectFromWindow")
+        .expect("AccessibleObjectFromWindow inside read_focus");
+    assert!(
+        msaa_src[com_pos..com_pos + acc_pos].contains("{\n"),
+        "COM objects in msaa read_focus must live inside an inner scope that drops before _com"
+    );
+    assert!(
+        !msaa_src.contains("never uninitialised")
+            && !msaa_src.contains("at most ONE")
+            && !msaa_src.contains("unbounded in one"),
+        "msaa_focus.rs comments must reflect CoUninitGuard and per-window/total worker limits"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_real_msaa_reader_returns_in_budget_frees_slots_and_uninitialises_com() {
+    use std::time::Duration;
+    use windows::Win32::Foundation::S_OK;
+    use windows::Win32::System::Com::{
+        CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED,
+    };
+
+    let _serial = REAL_MSAA_READER_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let started = std::time::Instant::now();
+    let r = read_focus_bounded();
+    let elapsed = started.elapsed();
+    let margin = Duration::from_millis(MSAA_BUDGET_MS * 4 + 2000);
+    assert!(elapsed < margin, "MSAA bounded reader exceeded margin: {elapsed:?}");
+    assert_ne!(r.note, "panicked", "real MSAA reader panicked: {}", r.one_line());
+
+    assert!(
+        msaa_slots().await_total_zero(margin),
+        "MSAA worker slots must all be released after bounded read completes"
+    );
+
+    // Confirm `read_focus()` uninitialises its STA via `CoUninitGuard`: switching to MTA
+    // on the same worker thread only succeeds (returns S_OK, not RPC_E_CHANGED_MODE)
+    // if COM was uninitialised cleanly.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        // SAFETY: read foreground handle once to pass cleanly into `read_focus`.
+        let fg = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow().0 as u64 };
+        let _ = read_focus(fg);
+        // SAFETY: probe COM apartment availability on this worker thread after `read_focus`.
+        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        if hr.is_ok() {
+            // SAFETY: balance the CoInitializeEx above before exiting the worker thread.
+            unsafe { CoUninitialize() };
+        }
+        let _ = tx.send(hr.0);
+    });
+    let hr = rx
+        .recv_timeout(margin)
+        .expect("read_focus worker did not complete within budget + margin");
+    assert_eq!(
+        hr, S_OK.0,
+        "COM must be re-initialisable in MTA after MSAA read_focus returns (got 0x{hr:x})"
+    );
+}
+
+#[test]
+fn windows_real_msaa_reader_serialises_and_awaits_slots_without_double_read_race_source() {
+    use std::cell::Cell;
+    use std::time::Duration;
+
+    // Single-read check returns true as soon as total reaches 0 once without re-reading after exit.
+    let seq = [1usize, 0, 1];
+    let idx = Cell::new(0);
+    assert!(WorkerSlots::await_total_zero_with(Duration::from_millis(50), || {
+        let i = idx.get();
+        idx.set(i + 1);
+        seq[i]
+    }));
+    assert_eq!(idx.get(), 2, "must stop right on the first zero without a second trailing read");
+    assert!(!WorkerSlots::await_total_zero_with(Duration::from_millis(5), || 1));
+
+    let src = include_str!("msaa_focus_tests.rs");
+    assert!(
+        src.contains("REAL_MSAA_READER_LOCK")
+            && src.contains("msaa_slots().await_total_zero(")
+            && !src.contains(concat!("while msaa_slots().", "snapshot(0).1 != 0")),
+        "real MSAA reader tests must hold REAL_MSAA_READER_LOCK and avoid double-reading msaa_slots().snapshot"
+    );
 }

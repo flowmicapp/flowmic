@@ -22,16 +22,23 @@
 //     stays as `emptyConfirmed`, the page says 「Tried again. This recording
 //     still has no words in it.」 — the LAN outcome, word for word;
 //   ② the engine-setup card, the same;
-//   ③ CONTROL: the automatic route over the same silence still settles and
-//     releases the audio (RC6 F3 ② is kept for `auto_retry`), so ①/② are not
-//     green because silence stopped being read at all.
+//   ③ RECL (2026-12-18) narrows KL-1: the AUTOMATIC route over silent `no_voice`
+//     PCM settles and deletes the audio even with no prior words on the page;
+//     meanwhile empty finals without `empty_reason` and short speech-like PCM
+//     still stay as `emptyResult`, and ①/② retry presses still never delete.
 //
 // MEASURED (reverse control, 2026-11-11): with `resultIsSilence` in
 // `_finishVerdict` put back to `r.resultEmptyReason == kEmptyReasonNoVoice`
 // (no attempt-kind arm), ① and ② fail on
 //   Expected: true  Actual: <false>
 //   the user pressed retry, not delete: the audio stays (O-5)
-// and ③ stays green; restored, all three pass.
+// and ③ stays green; restored, all three pass. (③ was then the control that
+// the automatic route still released; KL-1 turned it round.)
+//
+// MEASURED (reverse control, KL-1, 2026-12-16): with `_silenceMayRelease`
+// answering true, ③ fails on
+//   the relay's silence did not license a delete: no words on the page
+// restored, it passes.
 
 import 'dart:typed_data';
 
@@ -40,7 +47,6 @@ import 'package:flowmic/src/audio/retained_audio_journal.dart';
 import 'package:flowmic/src/session/chat_controller.dart';
 import 'package:flowmic/src/session/pending_recovery.dart';
 import 'package:flowmic/src/session/recording_route.dart';
-import 'package:flowmic/src/session/recovery_backoff.dart';
 import 'package:flowmic/src/session/recovery_identity.dart';
 import 'package:flowmic/src/session/instance_probe.dart' show ServerChannel;
 import 'package:flowmic/src/settings/app_settings.dart' show AppLocale;
@@ -170,9 +176,9 @@ void main() {
       (WidgetTester tester) => _pressAndRead(tester, _Held.engineSetup));
 
   testWidgets(
-      'control ③: the AUTOMATIC route over the same silence still settles and '
-      'releases the audio (RC6 F3 ② unchanged for auto_retry)',
-      (WidgetTester tester) async {
+      '🔴 ③ RECL narrowed KL-1: automatic no_voice over silent PCM settles and '
+      'deletes without prior words', (WidgetTester tester) async {
+    final AppStrings en = AppStrings(AppLocale.en);
     late final Rc3Rig r;
     await tester.runAsync(() async {
       r = await Rc3Rig.open();
@@ -181,16 +187,32 @@ void main() {
       await _seed(r, _Held.none);
       await r.controller.backfill.sweep(sourceLang: 'zh');
       await r.recoveries(1, max: const Duration(seconds: 10));
-      await r.untilAsync(() async => !r.pcmOf(_id), max: const Duration(seconds: 10));
+      await r.untilAsync(() async => (await r.manifest())?.settled == true,
+          max: const Duration(seconds: 10));
+      await r.controller.backfill.sweep(sourceLang: 'zh');
+      await r.until(() => !r.controller.backfill.isBusy);
     });
     addTearDown(() => tester.runAsync(r.dispose));
 
     expect(r.relay.recoveryStarts, hasLength(1),
-        reason: 'positive control: the automatic route fed it');
+        reason: 'positive control: the automatic route fed it, once');
     expect(r.relay.recoveryStarts.single['attempt_kind'], 'auto_retry');
-    final RecordingManifest m = (await tester.runAsync<RecordingManifest?>(r.manifest))!;
+    expect(r.pcmOf(_id), isFalse,
+        reason: 'explicit no_voice + silent phone PCM settles and releases');
+    final RecordingManifest m =
+        (await tester.runAsync<RecordingManifest?>(r.manifest))!;
     expect(m.settled, isTrue);
-    expect(m.attempts.last.outcome, RecoveryQueueState.settled);
-    expect(r.pcmOf(_id), isFalse, reason: 'RC6 F3 ②: certified silence releases on the automatic route');
+
+    tester.view.physicalSize = const Size(1080, 2400);
+    tester.view.devicePixelRatio = 3.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(MaterialApp(
+      home: PendingRecoveryPage(
+          source: pendingRecoveryOf(r.controller), strings: en),
+    ));
+    await _settle(tester, r);
+    final List<PendingRecoveryItem> listed =
+        (await tester.runAsync(() => pendingRecoveryOf(r.controller).list()))!;
+    expect(listed, isEmpty);
   });
 }

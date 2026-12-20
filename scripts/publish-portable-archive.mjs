@@ -22,7 +22,7 @@ import { cpSync, existsSync, readFileSync, readdirSync, rmSync, statSync } from 
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 
-import { portableZipName } from './pack-portable.mjs';
+import { packPortable, portableZipName } from './pack-portable.mjs';
 import {
   PORTABLE_SELF_UPDATE_MARKER,
   portableRefusalMessage,
@@ -135,18 +135,27 @@ export function stagePortableSherpaAddon({ tauriResources, portableDir, fail, ok
  *          ok:(m:string)=>void, exit?:(code:number)=>void,
  *          err?:(m:string)=>void}} io
  */
-export function gatePortableArchive({ outDir, version, fail, ok, exit = process.exit, err = console.error }) {
+export function gatePortableArchive({
+  outDir,
+  version,
+  fail,
+  ok,
+  exit = process.exit,
+  err = console.error,
+  outLabel = './publish',
+  afterFailNote = '  Nothing has been uploaded to the download center.',
+}) {
   const zipName = portableZipName(version);
   const portableZip = join(outDir, zipName);
   if (!existsSync(portableZip)) {
-    fail(`packer reported success but ${zipName} is not in ./publish — refusing to publish.`);
+    fail(`packer reported success but ${zipName} is not in ${outLabel} — refusing to publish.`);
     return exit(1);
   }
   const scan = scanPortableForSelfUpdate(readFileSync(portableZip));
   if (scan.verdict !== 'ok') {
     fail(portableRefusalMessage(zipName, scan));
-    err('\n✗ publish FAILED — the portable archive was written to ./publish but must NOT be distributed.');
-    err('  Nothing has been uploaded to the download center.');
+    err(`\n✗ publish FAILED — the portable archive was written to ${outLabel} but must NOT be distributed.`);
+    if (afterFailNote) err(afterFailNote);
     return exit(1);
   }
   ok(
@@ -189,4 +198,29 @@ export function publishPortableArchive({ root, outDir, version, fail, ok, exit =
     return exit(1);
   }
   return gatePortableArchive({ outDir, version, fail, ok, exit });
+}
+
+/**
+ * In-process variant for staging outside ./publish (scripts/windows-stage.mjs):
+ * invokes the exact same packPortable() + gatePortableArchive() functions on the
+ * given directory without spawning pack-portable.mjs (whose CLI hardcodes ./publish).
+ */
+export function packAndGatePortableArchive({ outDir, version, fail, ok, exit = process.exit, err = console.error, log = () => {} }) {
+  console.log('\n── portable archive (card UP-1) ──');
+  try {
+    packPortable({ outDir, version, log });
+  } catch (e) {
+    fail(`packing the portable bundle FAILED: ${e.message}`);
+    return exit(1);
+  }
+  return gatePortableArchive({
+    outDir,
+    version,
+    fail,
+    ok,
+    exit,
+    err,
+    outLabel: outDir,
+    afterFailNote: '  The archive was NOT staged into the output directory and no attestation was written.',
+  });
 }

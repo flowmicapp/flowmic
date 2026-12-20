@@ -144,6 +144,11 @@ mixin PendingRecoveryStrings on AppStringsLeaves {
   String get pendingRecoveryStateEmptyResult =>
       _lfPendingRecoveryStateEmptyResult;
 
+  /// PH-3 (b) — [pendingRecoveryStateEmptyResult] on a recording that already
+  /// has words the user can see (`PendingRecoveryItem.wordsElsewhere`): no
+  /// words came back for part of it, and that part's audio is kept.
+  String get pendingRecoveryStateEmptyPart => _lfPendingRecoveryStateEmptyPart;
+
   /// Card WB-6 (A5-4, second time) — the user's own attempt came back empty
   /// too, so there is nothing further to try.
   ///
@@ -252,6 +257,14 @@ mixin PendingRecoveryStrings on AppStringsLeaves {
   /// goes; press 「Try again now」 once it is set up. Also what a first-time
   /// user reads after the four-second banner has gone.
   String get pendingRecoveryEngineSetup => _lfPendingRecoveryEngineSetup;
+
+  /// KL-3 — shown IN PLACE OF the waiting sentence on a card whose recording
+  /// was made for one speech engine while the route it would go back over now
+  /// answers with another (`RecordingRouteHold.engineChanged`,
+  /// session/recording_route.dart). Meaning: the automatic route will not send
+  /// it to the new engine; 「Try again now」 sends it to the current one. The
+  /// retry button stays beside it.
+  String get pendingRecoveryEngineChanged => _lfPendingRecoveryEngineChanged;
 
   /// [PendingDeleteOutcome.failed] — the file would not go.
   ///
@@ -366,6 +379,13 @@ mixin PendingRecoveryStrings on AppStringsLeaves {
   /// the opposite, which is also what actually happened (a failed attempt
   /// deletes nothing — `recovery_journal_leg.dart`'s settle rules).
   String get pendingRecoveryRetryFailed => _lfPendingRecoveryRetryFailed;
+
+  /// PH-5 — shown IN PLACE OF the waiting sentence when the last automatic
+  /// attempt reached the service but no speech engine answered in time
+  /// (`PendingRecoveryItem.engineNoAnswer`). Meaning: the speech service
+  /// could not be reached for this recording; the audio is still on the
+  /// phone; another automatic attempt follows later. The retry button stays.
+  String get pendingRecoveryEngineNoAnswer => _lfPendingRecoveryEngineNoAnswer;
 
   /// The confirm sheet. It names the object; the body names the consequence.
   String get pendingRecoveryDeleteTitle => _lfPendingRecoveryDeleteTitle;

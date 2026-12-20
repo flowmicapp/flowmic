@@ -76,7 +76,7 @@ import {
 let failures = 0;
 let sectionsRun = 0;
 let skipReason = null;
-const TOTAL_SECTIONS = 10;
+const TOTAL_SECTIONS = 11;
 const section = (title) => { sectionsRun += 1; console.log(`\n=== ${title} ===`); };
 function assertTrue(cond, label) {
   if (cond) console.log(`  PASS  ${label}`);
@@ -100,7 +100,7 @@ try {
     delete withoutVar['ProgramFiles(x86)'];
 
     const gitBashEnv = { ...withoutVar, MSYSTEM: 'MINGW64' };
-    const rGitBash = checkProgramFilesX86(gitBashEnv);
+    const rGitBash = checkProgramFilesX86(gitBashEnv, 'win32');
     assertTrue(rGitBash.level === 'FAIL', 'git-bash shell, var absent ⇒ FAIL');
     assertTrue(rGitBash.name === 'ProgramFiles(x86)', 'names the variable, not a generic label');
     assertTrue(rGitBash.detail.includes('env "ProgramFiles(x86)=C:\\Program Files (x86)"'), 'names the Git-Bash-specific one-liner fix (env prefix, not export)');
@@ -108,14 +108,14 @@ try {
 
     const psEnv = { ...withoutVar, PSModulePath: 'C:\\some\\path' };
     delete psEnv.MSYSTEM;
-    const rPs = checkProgramFilesX86(psEnv);
+    const rPs = checkProgramFilesX86(psEnv, 'win32');
     assertTrue(rPs.level === 'FAIL', 'powershell shell, var absent ⇒ FAIL');
     assertTrue(rPs.detail.includes('${env:ProgramFiles(x86)}'), 'names the PowerShell-specific fix, not the Git-Bash one');
     assertTrue(detectShell(psEnv) === 'powershell', 'detectShell reads PSModulePath as powershell');
 
     const unknownEnv = {};
     for (const k of Object.keys(withoutVar)) { if (k !== 'MSYSTEM' && k !== 'PSModulePath' && k !== 'ComSpec' && k !== 'PROMPT') unknownEnv[k] = withoutVar[k]; }
-    const rUnknown = checkProgramFilesX86(unknownEnv);
+    const rUnknown = checkProgramFilesX86(unknownEnv, 'win32');
     assertTrue(rUnknown.level === 'FAIL', 'unrecognized shell, var absent ⇒ still FAILs (never silently passes)');
     assertTrue(rUnknown.detail.includes('Git Bash:') && rUnknown.detail.includes('PowerShell:'), 'unknown shell ⇒ prints BOTH spellings rather than guessing wrong');
   }
@@ -124,9 +124,18 @@ try {
   section('§2 ProgramFiles(x86) set → PASS and echoes the value');
   {
     const withVar = { ...process.env, 'ProgramFiles(x86)': 'C:\\Program Files (x86)' };
-    const r = checkProgramFilesX86(withVar);
+    const r = checkProgramFilesX86(withVar, 'win32');
     assertTrue(r.level === 'PASS', 'var present ⇒ PASS');
     assertTrue(r.detail.includes('C:\\Program Files (x86)'), 'echoes the value it read, not just "ok"');
+  }
+
+  // ── §2b off Windows the variable does not exist and is not needed ─────────
+  section('§2b ProgramFiles(x86) off Windows → PASS, never a FAIL that stops ship on Linux/macOS');
+  {
+    const r = checkProgramFilesX86({}, 'linux');
+    assertTrue(r.level === 'PASS', 'linux, var absent ⇒ PASS (measured 2026-12-16: this FAILed `pnpm ship` PRE on the Linux VM)');
+    assertTrue(r.detail.includes('linux'), 'says which platform it was not needed on');
+    assertTrue(checkProgramFilesX86({}, 'darwin').level === 'PASS', 'darwin, var absent ⇒ PASS');
   }
 
   // ── §3 orphan-process decision logic (synthetic table, no live spawn) ─────
@@ -192,12 +201,14 @@ try {
   // The two FOREIGN fixtures are the shapes read off this machine's process
   // table that day (a G:\umby Playwright test-server, a G:\CC-WORK `next
   // start`); the preflight FAILed on them and the round was finished by hand.
-  section('§3b owner attribution: foreign project WARNs, our trees and unknown owners still FAIL');
+  section('§3b NR-238: a live process of another tree or project WARNs; this tree, orphans and unknown owners FAIL');
   {
     const trees = ourTrees(['D:\\work\\product', 'D:\\work\\product-site']);
     const homes = ['c:\\users\\me\\appdata\\roaming', 'c:\\program files', 'c:\\users\\me\\.'];
+    const root = 'D:\\work\\product';
     const procs = [
       { ProcessId: 1, ParentProcessId: 0, Name: 'node.exe', CommandLine: 'self' },
+      { ProcessId: 9, ParentProcessId: 4, Name: 'explorer.exe', CommandLine: 'C:\\Windows\\explorer.exe' }, // a live, non-test parent
       { ProcessId: 700, ParentProcessId: 9, Name: 'node.exe', CommandLine: 'C:\\nvm4w\\nodejs\\node.EXE G:\\umby\\build\\web-console\\node_modules\\@playwright\\test\\cli.js test-server -c web\\app\\tests\\playwright.config.mjs --host 127.0.0.1' },
       { ProcessId: 701, ParentProcessId: 9, Name: 'node.exe', CommandLine: 'C:\\nvm4w\\nodejs\\node.EXE G:\\CC-WORK\\nerss-wt\\int-n1w2\\apps\\console-tenant\\node_modules\\next\\dist\\bin\\next start -p 4103 --verify' },
       { ProcessId: 702, ParentProcessId: 9, Name: 'node.exe', CommandLine: '"C:\\Program Files\\nodejs\\node.exe" D:\\work\\product-site\\node_modules\\@playwright\\test\\cli.js test' },
@@ -207,23 +218,53 @@ try {
       { ProcessId: 706, ParentProcessId: 9, Name: 'cargo.exe', CommandLine: 'cargo test --manifest-path G:\\other\\Cargo.toml' },
       { ProcessId: 707, ParentProcessId: 9, Name: 'node.exe', CommandLine: 'C:\\nvm4w\\nodejs\\node.EXE G:\\other\\node_modules\\vitest\\vitest.mjs run' },
       { ProcessId: 708, ParentProcessId: 9, Name: 'flutter_tester.exe', CommandLine: '' },
+      { ProcessId: 709, ParentProcessId: 9, Name: 'node.exe', CommandLine: 'C:\\nvm4w\\nodejs\\node.EXE D:\\work\\product\\scripts\\foo.test.mjs' },
+      { ProcessId: 710, ParentProcessId: 8888, Name: 'cargo.exe', CommandLine: 'cargo test --manifest-path G:\\other\\Cargo.toml' }, // parent gone
+      { ProcessId: 711, ParentProcessId: 8888, Name: 'cargo.exe', CommandLine: 'cargo test --manifest-path D:\\work\\product-worktrees\\lane-c\\Cargo.toml' }, // parent gone, our slot
+      { ProcessId: 712, ParentProcessId: 8888, Name: 'cargo.exe', CommandLine: 'cargo test' }, // parent gone, no path at all
     ];
-    const byPid = Object.fromEntries(findOrphans(procs, 1, { trees, homes }).map((o) => [o.pid, o]));
+    const opts = { trees, homes, root, platform: 'win32' };
+    const byPid = Object.fromEntries(findOrphans(procs, 1, opts).map((o) => [o.pid, o]));
     assertTrue(byPid[700]?.owner === 'foreign' && byPid[701]?.owner === 'foreign', 'the two measured stranger shapes are attributed to another project');
     assertTrue(byPid[702]?.owner === 'ours', 'a quoted executable with spaces does not hide an argument under OUR web repo');
     assertTrue(byPid[703]?.owner === 'ours', 'a forward-slash path inside a -worktrees slot is ours');
     assertTrue(byPid[704]?.owner === 'unknown', 'a global pnpm under AppData says nothing about whose run it is => unknown, not foreign');
     assertTrue(byPid[705]?.owner === 'unknown', 'an npx cache relocated off AppData is still a tool cache => unknown');
     assertTrue(byPid[708]?.owner === 'unknown', 'no command line at all => unknown');
-    const rows = await checkOrphanProcesses(() => procs.filter((p) => p.ProcessId !== 1), { trees, homes });
+    const rows = await checkOrphanProcesses(() => procs.filter((p) => p.ProcessId !== 1), opts);
     const level = (pid) => rows.find((r) => r.detail.startsWith(`PID ${pid} `))?.level;
     assertTrue(level(700) === 'WARN' && level(701) === 'WARN', 'the stranger Playwright test-server and next start are WARN, not FAIL (what made the 0.3.119 round unshippable)');
     assertTrue(rows.find((r) => r.detail.startsWith('PID 700 ')).detail.includes('G:\\umby'), '  ...and the WARN still prints the command line (reported, not dropped)');
-    assertTrue(level(702) === 'FAIL' && level(703) === 'FAIL', 'REVERSE CONTROL: the same Playwright shape under OUR trees still FAILs');
-    assertTrue(level(704) === 'FAIL' && level(705) === 'FAIL' && level(708) === 'FAIL', 'fail-closed: every unattributable process still FAILs');
-    assertTrue(level(706) === 'FAIL' && level(707) === 'FAIL', 'a stranger cargo / vitest still FAILs: the release gate refuses those shapes on any tree, so the preflight says it first');
+    assertTrue(level(702) === 'WARN' && level(703) === 'WARN', 'NR-238: a live run in ANOTHER of our trees (sibling repo, other slot) is listed, not refused');
+    assertTrue(level(706) === 'WARN' && level(707) === 'WARN', 'NR-238: a live stranger cargo / vitest is listed, not refused (the release gate no longer refuses it either)');
+    assertTrue(level(709) === 'FAIL', 'REVERSE CONTROL: the same shape working in THIS tree FAILs');
+    // TL-2 item 5: an orphan of ANOTHER project is not ours to stop; refusing
+    // on it holds our gate hostage to someone else's cleanup. Listed, not refused.
+    assertTrue(level(710) === 'WARN' && /orphan of another project/.test(rows.find((r) => r.detail.startsWith('PID 710 '))?.detail ?? ''),
+      'an orphan of another project (stranger cargo, parent gone) is listed as such, not refused');
+    assertTrue(level(711) === 'FAIL', 'REVERSE CONTROL: an orphan in another of OUR trees (a sibling slot) still FAILs');
+    assertTrue(level(712) === 'FAIL', 'REVERSE CONTROL: an orphan nobody can attribute still FAILs');
+    assertTrue(level(704) === 'FAIL' && level(705) === 'FAIL' && level(708) === 'FAIL', 'fail-closed: every process whose tree cannot be read still FAILs');
+    // The same on Linux, where the evidence is the cwd (/proc): a foreign
+    // project's orphan is listed; one in our slot, or one whose cwd is a temp
+    // dir (our own drills run there), is refused.
+    const lx = (pid, cwd) => ({ ProcessId: pid, ParentProcessId: 8888, Name: 'cargo', CommandLine: 'cargo test', Sid: 9999, Cwd: cwd, Out: null });
+    const lprocs = [
+      { ProcessId: 1, ParentProcessId: 0, Name: 'node', CommandLine: 'self', Sid: 1 },
+      lx(720, '/var/tmp/local-build/nerss'),
+      lx(721, '/var/tmp/local-build/product-worktrees/lane-c/apps/desktop/src-tauri'),
+      lx(722, '/tmp/drill-xyz'),
+    ];
+    const lrows = await checkOrphanProcesses(() => lprocs, {
+      trees: ourTrees(['/var/tmp/local-build/product', '/var/tmp/local-build/product-site']), homes: [], root: '/var/tmp/local-build/product', platform: 'linux',
+    });
+    const llevel = (pid) => lrows.find((r) => r.detail.startsWith(`PID ${pid} `))?.level;
+    assertTrue(llevel(720) === 'WARN', `linux: an orphan whose cwd is another project is listed, not refused (got ${llevel(720)})`);
+    assertTrue(llevel(721) === 'FAIL' && llevel(722) === 'FAIL', 'linux: an orphan in our slot, or with a temp-dir cwd, still FAILs');
+    const noRoot = await checkOrphanProcesses(() => procs.filter((p) => p.ProcessId !== 1), { trees, homes, platform: 'win32' });
+    assertTrue(noRoot.every((r) => r.level === 'FAIL'), 'without a root nothing is shown to be another tree: every hit FAILs (the narrowing is never applied by default)');
     const noTrees = findOrphans(procs, 1, { homes });
-    assertTrue(noTrees.every((o) => o.owner !== 'ours'), 'without trees nothing is ours: the narrowing is never applied by default');
+    assertTrue(noTrees.every((o) => o.owner !== 'ours'), 'without trees nothing is ours');
     assertTrue(mainCheckoutOf(join('x', 'flowmic-app-worktrees', 'lane-b')) === join('x', 'flowmic-app'), 'a lane slot maps back to its main checkout, so a slot-run preflight still counts main as ours');
     assertTrue(ownerOf('C:\\nvm4w\\nodejs\\node.EXE scripts\\x.test.mjs', { trees, homes }) === 'unknown', 'the executable alone is never project evidence (our own runs use a global node)');
   }

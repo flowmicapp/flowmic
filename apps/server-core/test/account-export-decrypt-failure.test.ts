@@ -49,7 +49,7 @@ afterEach(async () => {
 function makeDeps(settingsForRoute: SettingsRepo): ConsoleRoutesDeps {
   auth = makeAuthService({ users: db.users, jwtSecret: Buffer.from(SECRET_A, 'utf8'), now: () => NOW });
   return {
-    auth,
+    sessions: { closeDead: () => ({ evicted: 0, pairings: [], pcs: [] }) }, auth,
     billing: new BillingService({ settings: db.settings, users: db.users, usage: db.usage, billing: db.billing, unlockAll: false, now: () => NOW }),
     billingLedger: db.billing,
     opsAudit: db.opsAudit,
@@ -68,6 +68,7 @@ function makeDeps(settingsForRoute: SettingsRepo): ConsoleRoutesDeps {
     users: db.users,
     usage: db.usage,
     passwordLimiter: new RegisterRateLimiter(),
+    byokTestLimiter: new RegisterRateLimiter(),
     // VERIFY-1 — this suite's subject is not the verification gate, so its
     // accounts are held verified by a stub reader (the gate itself — refusal,
     // admit, grandfather, real bootstrap wiring — is proven end-to-end in

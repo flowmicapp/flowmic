@@ -102,7 +102,8 @@ const LANG_MARKERS: Readonly<Record<string, readonly Marker[]>> = {
   ],
 };
 
-const BARE_NEGATION = /^(?:no|non|nein|нет|아니|아니요|아니야|いや)$/iu;
+export const BARE_NEGATION_WORDS = ['no', 'non', 'nein', 'нет', '아니', '아니요', '아니야', 'いや'] as const;
+const BARE_NEGATION = new RegExp(`^(?:${BARE_NEGATION_WORDS.join('|')})$`, 'iu');
 const SEP = /[\s,，、.。;；:：!！?？…—-]/u;
 const PUNCT = /[,，、.。;；:：!！?？…—]/u;
 // A token that IS punctuation (15,000 contains a comma and is not one).

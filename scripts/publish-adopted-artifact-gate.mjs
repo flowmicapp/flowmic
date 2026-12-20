@@ -111,7 +111,7 @@ import { existsSync, lstatSync, readFileSync, readdirSync, rmSync, statSync } fr
 import { join } from 'node:path';
 
 import { refuseDirectRun } from './module-entrypoint-guard.mjs';
-import { DEFAULT_PORTABLE_PLATFORM, PORTABLE_PLATFORMS, parseLinuxDebName, parsePortableZipName } from './pack-portable.mjs';
+import { DEFAULT_PORTABLE_PLATFORM, PORTABLE_PLATFORMS, isStoreMsiName, parseDirectMsiName, parseLinuxDebName, parsePortableZipName } from './pack-portable.mjs';
 
 refuseDirectRun(import.meta.url, 'node scripts/publish.mjs (or import verifyAdoptedArtifactsSurvive)');
 
@@ -124,16 +124,35 @@ export const DISCARD_FLAG = '--discard-adopted';
  *  did this round build" has one answer rather than two that can drift. */
 export const ROUND_PLATFORM = DEFAULT_PORTABLE_PLATFORM;
 
+/** The platform a publish round on `platform` produces: `'linux-x64'` on Linux
+ *  (matching publish.mjs's `process.platform === 'linux'` branch) and, on every
+ *  other host, ROUND_PLATFORM (`'windows-x64'`) — the exact previous default
+ *  before Linux-round support was added, matching publish.mjs's `else` branch. */
+export function hostRoundPlatform(platform = process.platform) {
+  if (platform === 'linux') return 'linux-x64';
+  return ROUND_PLATFORM;
+}
+
 const VERSION_TOKEN_RE = /\d+\.\d+\.\d+/;
 
 /**
  * Classify one publish/ entry.
  *
  * @returns {null | {name:string, platforms:string[], version:string|null, atRisk:boolean}}
- *   null when the entry is not a platform-named zip (i.e. not in the adoptable
- *   set — see the BOUNDARY note in the header).
+ *   null when the entry is not in the cross-machine set for `roundPlatform`
+ *   (see the BOUNDARY note in the header).
  */
 export function classifyEntry(name, { version, roundPlatform = ROUND_PLATFORM } = {}) {
+  // Store-variant MSIs are never adopted into publish/ and never ship through
+  // the product update feed.
+  if (isStoreMsiName(name)) return null;
+  // Direct Windows MSIs (`FlowMic_<v>_x64_<locale>.msi`) are cross-machine
+  // artifacts on any non-Windows round (e.g. Linux release host).
+  const msi = parseDirectMsiName(name);
+  if (msi) {
+    if (msi.platform === roundPlatform) return null;
+    return { name, platforms: [msi.platform], version: msi.version, atRisk: msi.version === version };
+  }
   // NR-107: the Linux .deb is adopted from WSL next to the Linux portable zip
   // (adopt-artifact.mjs), so the clean step must see it the same way.
   const deb = parseLinuxDebName(name);
@@ -224,9 +243,25 @@ function describe(a) {
  *  sentence: this gate's entire value is that it names the file and the flag. */
 export function adoptedRefusalMessage(atRisk, { roundPlatform = ROUND_PLATFORM } = {}) {
   const first = atRisk[0];
+  const needsWinAttest = roundPlatform !== 'windows-x64' && first?.platforms?.includes('windows-x64');
+  const attFlag = needsWinAttest ? ' --windows-attestation <path>' : '';
   const reAdopt = first?.hasSidecar
-    ? `\`node scripts/adopt-artifact.mjs <source> --sha256 ${first.attested}\``
-    : '`node scripts/adopt-artifact.mjs <source> --sha256 <hash-from-the-producing-machine>`';
+    ? `\`node scripts/adopt-artifact.mjs <source> --sha256 ${first.attested}${attFlag}\``
+    : `\`node scripts/adopt-artifact.mjs <source> --sha256 <hash-from-the-producing-machine>${attFlag}\``;
+  if (roundPlatform === 'linux-x64') {
+    return (
+      `cross-machine artifact in publish/ requires an explicit disposition ` +
+      `(${atRisk.length} file(s), and this Linux round does not rebuild or wipe publish/):\n` +
+      `${atRisk.map(describe).join('\n')}\n` +
+      `      This round produces ${roundPlatform}. Linux staging does not wipe publish/, so leaving these ` +
+      'adopted files unacknowledged would let the download center step upload them (or ship stale cross-machine ' +
+      'bytes) without you choosing.\n' +
+      '      Choose one, on purpose:\n' +
+      `        ${KEEP_FLAG}     carry them through this round (keep them and their sidecars in publish/; ` +
+      'the download center step at the end uploads them with everything else)\n' +
+      `        ${DISCARD_FLAG}  delete them and their sidecars after Linux staging succeeds; re-adopt afterwards with ${reAdopt}`
+    );
+  }
   return (
     `cross-machine artifact in publish/ would be DESTROYED by the clean step ` +
     `(${atRisk.length} file(s), and this machine cannot rebuild them):\n` +
@@ -248,15 +283,18 @@ export function adoptedRefusalMessage(atRisk, { roundPlatform = ROUND_PLATFORM }
  * staged an artifact there mid-card) and a check that ran ten minutes earlier
  * is a claim about a directory that has since moved on.
  *
- * @returns {{keep:string[], atRisk:Array, stale:Array, refusal:string|null, notice:string}}
+ * @returns {{mode:'unstated'|'keep'|'discard', keep:string[], atRisk:Array, stale:Array, refusal:string|null, notice:string}}
  *   `keep` is the exact set of names the clean step must NOT remove — empty on
  *   every normal round, which is what makes this gate silent when nothing was
  *   adopted.
  */
 export function verifyAdoptedArtifactsSurvive({ outDir, version, argv = process.argv, roundPlatform = ROUND_PLATFORM, entries = null }) {
   const { atRisk, stale } = findCrossMachineArtifacts({ outDir, version, roundPlatform, entries });
+  const isLinux = roundPlatform === 'linux-x64';
   const staleNote = stale.length > 0
-    ? `; ${stale.length} stale cross-machine file(s) will be cleaned as usual (${stale.map((s) => s.name).join(', ')})`
+    ? (isLinux
+      ? `; ${stale.length} stale cross-machine file(s) left untouched by Linux staging (${stale.map((s) => s.name).join(', ')})`
+      : `; ${stale.length} stale cross-machine file(s) will be cleaned as usual (${stale.map((s) => s.name).join(', ')})`)
     : '';
   const disposition = readDisposition(argv);
 
@@ -264,27 +302,33 @@ export function verifyAdoptedArtifactsSurvive({ outDir, version, argv = process.
     // A malformed disposition must never degrade to "unstated" when something
     // is at risk, and must not pass unnoticed when nothing is: the operator
     // typed a flag meaning to say something.
-    return { keep: [], atRisk, stale, refusal: disposition.error, notice: '' };
+    return { mode: disposition.mode, keep: [], atRisk, stale, refusal: disposition.error, notice: '' };
   }
   if (atRisk.length === 0) {
     return {
+      mode: disposition.mode,
       keep: [],
       atRisk,
       stale,
       refusal: null,
-      notice: `no cross-machine artifact in publish/ that this round would destroy (this round builds ${roundPlatform})${staleNote}`,
+      notice: isLinux
+        ? `no cross-machine artifact in publish/ for ${version} (this round builds ${roundPlatform}; Linux staging does not wipe publish/)${staleNote}`
+        : `no cross-machine artifact in publish/ that this round would destroy (this round builds ${roundPlatform})${staleNote}`,
     };
   }
   if (disposition.mode === 'unstated') {
-    return { keep: [], atRisk, stale, refusal: adoptedRefusalMessage(atRisk, { roundPlatform }), notice: '' };
+    return { mode: disposition.mode, keep: [], atRisk, stale, refusal: adoptedRefusalMessage(atRisk, { roundPlatform }), notice: '' };
   }
   if (disposition.mode === 'discard') {
     return {
+      mode: disposition.mode,
       keep: [],
       atRisk,
       stale,
       refusal: null,
-      notice: `${DISCARD_FLAG}: ${atRisk.length} cross-machine artifact(s) will be destroyed on purpose (${atRisk.map((a) => a.name).join(', ')})${staleNote}`,
+      notice: isLinux
+        ? `${DISCARD_FLAG}: ${atRisk.length} cross-machine artifact(s) will be deleted after Linux staging succeeds (${atRisk.map((a) => a.name).join(', ')})${staleNote}`
+        : `${DISCARD_FLAG}: ${atRisk.length} cross-machine artifact(s) will be destroyed on purpose (${atRisk.map((a) => a.name).join(', ')})${staleNote}`,
     };
   }
   const keep = [];
@@ -293,12 +337,38 @@ export function verifyAdoptedArtifactsSurvive({ outDir, version, argv = process.
     if (a.hasSidecar) keep.push(a.sidecarName);
   }
   return {
+    mode: disposition.mode,
     keep,
     atRisk,
     stale,
     refusal: null,
-    notice: `${KEEP_FLAG}: ${atRisk.length} cross-machine artifact(s) survive this round's clean step (${keep.join(', ')})${staleNote}`,
+    notice: isLinux
+      ? `${KEEP_FLAG}: ${atRisk.length} cross-machine artifact(s) carried through this Linux round (${keep.join(', ')})${staleNote}`
+      : `${KEEP_FLAG}: ${atRisk.length} cross-machine artifact(s) survive this round's clean step (${keep.join(', ')})${staleNote}`,
   };
+}
+
+/**
+ * Post-staging disposition for the Linux branch of publish.mjs (which does
+ * not wipe publish/). Re-scans publish/ after Linux/APK staging succeeds so
+ * artifacts or sidecars added mid-round are seen, refuses if an unflagged
+ * at-risk artifact is now present, and deletes atRisk files + their .sha256
+ * sidecars only on --discard-adopted (never touching stale versions or this
+ * round's Linux/APK outputs).
+ */
+export function applyLinuxAdoptedDisposition({ outDir, version, argv = process.argv, roundPlatform = ROUND_PLATFORM, log = () => {} }) {
+  const res = verifyAdoptedArtifactsSurvive({ outDir, version, argv, roundPlatform });
+  if (res.refusal) return { ...res, removed: [] };
+  const removed = [];
+  if (res.mode === 'discard' && res.atRisk.length > 0) {
+    for (const a of res.atRisk) {
+      rmSync(join(outDir, a.name), { force: true });
+      rmSync(join(outDir, a.sidecarName), { force: true });
+      removed.push(a.name, a.sidecarName);
+    }
+    log(`discarded ${res.atRisk.length} cross-machine artifact(s) and sidecars (${res.atRisk.map((a) => a.name).join(', ')})`);
+  }
+  return { ...res, removed };
 }
 
 /**

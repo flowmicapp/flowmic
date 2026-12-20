@@ -100,7 +100,8 @@ export function startSiteverifyStub() {
         res.writeHead(200, { 'content-type': 'application/json' });
         // `success` follows the token, so the negative control below exercises
         // the SAME code path a real failed solve does.
-        res.end(JSON.stringify({ success: !body.includes('response=bad'), hostname: 'localhost', action: '' }));
+        // NR-121: the relay accepts only the actions the demo card renders with.
+        res.end(JSON.stringify({ success: !body.includes('response=bad'), hostname: 'localhost', action: 'try' }));
       });
     });
     srv.listen(0, '127.0.0.1', () => resolve({ srv, port: srv.address().port }));

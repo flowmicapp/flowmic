@@ -101,7 +101,8 @@
 // location's behavior has a truth value that changes as that other code
 // changes,
 // while the comment itself does not — so a grep-able anchor is given here
-// (`\.discard(` occurs exactly once under `lib/`).
+// (`\.discard(` occurs in `TimelineReaper` for committed row deletion and
+// `imageSendSaveLocalNote` for un-committed pre-row abort cleanup).
 //
 // 🔴 THE INVARIANT THE UI MUST USE INSTEAD — and this is the half that is easiest
 // to get wrong, because 「button ⇔ bytes」 does not fail loudly once the

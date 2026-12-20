@@ -96,6 +96,8 @@ import { BUNDLED_NODE, hostPlatformKey } from './vendor/bundled-node.mjs';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLISH_SRC_PATH = join(ROOT, 'scripts', 'publish.mjs');
 const PUBLISH_SRC = readFileSync(PUBLISH_SRC_PATH, 'utf8'); // text only — never imported, never spawned
+const WIN_GATES_SRC_PATH = join(ROOT, 'scripts', 'publish-windows-gates.mjs');
+const WIN_GATES_SRC = readFileSync(WIN_GATES_SRC_PATH, 'utf8');
 
 // Independent measurements, deliberately not read from each pin's `bytes`.
 // Every declared platform must have one here, including platforms other than
@@ -290,25 +292,30 @@ if (realStagedPath && existsSync(realStagedPath) && pin) {
 section('IT-27 §4 — static: Gate 0c is actually wired into publish.mjs');
 // ─────────────────────────────────────────────────────────────────────────
 // IT-42: unlike §1/§2/§3/§7, this section needs no staged binary — it only
-// reads PUBLISH_SRC (source text, loaded at the top of the file regardless
-// of binaryUnavailableReason). It therefore runs unconditionally, on every
-// checkout including a fresh clone that has never built the sidecar.
+// reads PUBLISH_SRC and WIN_GATES_SRC (source text, loaded at the top of the
+// file regardless of binaryUnavailableReason). Gate 0c was extracted verbatim
+// into scripts/publish-windows-gates.mjs (verifyWindowsBuildInputs) so both
+// publish.mjs and windows-stage.mjs execute the same function.
 assertTrue(
-  /import\s*\{\s*BUNDLED_NODE,\s*hostPlatformKey\s*\}\s*from\s*'\.\/vendor\/bundled-node\.mjs'/.test(PUBLISH_SRC),
-  'publish.mjs imports BUNDLED_NODE and hostPlatformKey from ./vendor/bundled-node.mjs (the same SSOT this drill reads)',
+  /import\s*\{\s*BUNDLED_NODE,\s*hostPlatformKey\s*\}\s*from\s*'\.\/vendor\/bundled-node\.mjs'/.test(WIN_GATES_SRC),
+  'publish-windows-gates.mjs imports BUNDLED_NODE and hostPlatformKey from ./vendor/bundled-node.mjs (the same SSOT this drill reads)',
+);
+assertTrue(
+  /import\s*\{[^}]*\bverifyWindowsBuildInputs\b[^}]*\}\s*from\s*'\.\/publish-windows-gates\.mjs'/s.test(PUBLISH_SRC),
+  'publish.mjs imports verifyWindowsBuildInputs from ./publish-windows-gates.mjs',
 );
 // String presence only — deliberately NOT used to locate the gate (IT-55②:
 // a comment can carry this string; the ordering block below finds the real
 // code construct instead).
-assertTrue(PUBLISH_SRC.includes('GATE 0c'), 'the "GATE 0c" banner string exists (labeling only — position is asserted structurally below)');
-assertTrue(PUBLISH_SRC.includes('actualBytes !== pin.bytes'), 'Gate 0c compares actual bytes against pin.bytes');
-assertTrue(PUBLISH_SRC.includes('actualSha256 !== pin.sha256'), 'Gate 0c compares actual sha256 against pin.sha256');
+assertTrue(WIN_GATES_SRC.includes('GATE 0c'), 'the "GATE 0c" banner string exists (labeling only — position is asserted structurally below)');
+assertTrue(WIN_GATES_SRC.includes('actualBytes !== pin.bytes'), 'Gate 0c compares actual bytes against pin.bytes');
+assertTrue(WIN_GATES_SRC.includes('actualSha256 !== pin.sha256'), 'Gate 0c compares actual sha256 against pin.sha256');
 assertTrue(
-  /staged=\$\{actualBytes\}\s*declared=\$\{pin\.bytes\}/.test(PUBLISH_SRC),
+  /staged=\$\{actualBytes\}\s*declared=\$\{pin\.bytes\}/.test(WIN_GATES_SRC),
   'Gate 0c\'s failure message names both the staged and declared byte counts',
 );
 assertTrue(
-  /staged=\$\{actualSha256\}\s*declared=\$\{pin\.sha256\}/.test(PUBLISH_SRC),
+  /staged=\$\{actualSha256\}\s*declared=\$\{pin\.sha256\}/.test(WIN_GATES_SRC),
   'Gate 0c\'s failure message names both the staged and declared sha256',
 );
 
@@ -325,7 +332,7 @@ assertTrue(
   // mentioning "GATE 0c" near the preflight kept all four assertions green
   // (EXITCODE=0). The real gate is now located STRUCTURALLY: the two-line
   // code construct that performs it (the platformKey/pin lookup that feeds
-  // the byte+sha256 comparison — publish.mjs lines `const platformKey =
+  // the byte+sha256 comparison — `const platformKey =
   // hostPlatformKey();` / `const pin = BUNDLED_NODE[platformKey];`),
   // line-anchored so a `//`-commented copy cannot match, and asserted to
   // occur exactly once so a verbatim decoy copy cannot leave "its position"
@@ -339,12 +346,13 @@ assertTrue(
   // to the raw source) before ANY anchor is located, and the adversary's
   // exact mutation is replayed in-memory as a standing assertion.
   const blankBlockComments = (src) => src.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '));
+  const WIN_GATES_CODE = blankBlockComments(WIN_GATES_SRC);
   const PUBLISH_CODE = blankBlockComments(PUBLISH_SRC);
   const GATE0C_CONSTRUCT = /^[ \t]*const platformKey = hostPlatformKey\(\);\r?\n[ \t]*const pin = BUNDLED_NODE\[platformKey\];/gm;
-  const gate0cMatches = [...PUBLISH_CODE.matchAll(GATE0C_CONSTRUCT)];
+  const gate0cMatches = [...WIN_GATES_CODE.matchAll(GATE0C_CONSTRUCT)];
   assertTrue(
     gate0cMatches.length === 1,
-    `exactly one real Gate 0c code construct (platformKey/pin lookup) exists in publish.mjs — found ${gate0cMatches.length}`,
+    `exactly one real Gate 0c code construct (platformKey/pin lookup) exists in publish-windows-gates.mjs — found ${gate0cMatches.length}`,
   );
   const idxGate0c = gate0cMatches.length === 1 ? gate0cMatches[0].index : -1;
   // Standing replay of the adversary's block-comment mutation: dead-wrap the
@@ -352,7 +360,7 @@ assertTrue(
   if (gate0cMatches.length === 1) {
     const s = gate0cMatches[0].index;
     const e = s + gate0cMatches[0][0].length;
-    const deadWrapped = blankBlockComments(`${PUBLISH_SRC.slice(0, s)}/*${PUBLISH_SRC.slice(s, e)}*/${PUBLISH_SRC.slice(e)}`);
+    const deadWrapped = blankBlockComments(`${WIN_GATES_SRC.slice(0, s)}/*${WIN_GATES_SRC.slice(s, e)}*/${WIN_GATES_SRC.slice(e)}`);
     GATE0C_CONSTRUCT.lastIndex = 0;
     assertTrue(
       [...deadWrapped.matchAll(GATE0C_CONSTRUCT)].length === 0,
@@ -360,16 +368,17 @@ assertTrue(
     );
     GATE0C_CONSTRUCT.lastIndex = 0;
   }
-  const idxStagedNodeDecl = PUBLISH_CODE.indexOf("const stagedNode = join(TAURI, 'resources', 'node.exe')");
+  const idxStagedNodeDecl = WIN_GATES_CODE.indexOf("const stagedNode = join(TAURI, 'resources', 'node.exe')");
+  const idxGateCall = PUBLISH_CODE.indexOf('verifyWindowsBuildInputs(');
   const idxCleanRecreate = PUBLISH_CODE.indexOf('── clean + recreate');
   const idxFirstStageCall = PUBLISH_CODE.indexOf('stage(noticeSrc, OUT)'); // first artifact actually copied
-  assertTrue(idxStagedNodeDecl !== -1 && idxGate0c !== -1 && idxCleanRecreate !== -1 && idxFirstStageCall !== -1, 'all four anchors resolve in publish.mjs (coordinates are real, not assumed)');
-  // Every comparison below re-guards idxGate0c !== -1: with indexOf-style
+  assertTrue(idxStagedNodeDecl !== -1 && idxGate0c !== -1 && idxGateCall !== -1 && idxCleanRecreate !== -1 && idxFirstStageCall !== -1, 'all five anchors resolve across publish-windows-gates.mjs and publish.mjs (coordinates are real, not assumed)');
+  // Every comparison below re-guards idx !== -1: with indexOf-style
   // sentinels, `-1 < anything` is TRUE — an unresolved anchor must never
   // read as "runs before".
   assertTrue(idxGate0c !== -1 && idxStagedNodeDecl !== -1 && idxStagedNodeDecl < idxGate0c, 'the REAL Gate 0c construct (not any string mention) sits after stagedNode is declared and existence-checked (preflight)');
-  assertTrue(idxGate0c !== -1 && idxCleanRecreate !== -1 && idxGate0c < idxCleanRecreate, 'the REAL Gate 0c construct sits before the "clean + recreate" staging area is touched');
-  assertTrue(idxGate0c !== -1 && idxFirstStageCall !== -1 && idxGate0c < idxFirstStageCall, 'the REAL Gate 0c construct sits before the first artifact is actually staged/copied');
+  assertTrue(idxGateCall !== -1 && idxCleanRecreate !== -1 && idxGateCall < idxCleanRecreate, 'verifyWindowsBuildInputs() runs in publish.mjs before the "clean + recreate" staging area is touched');
+  assertTrue(idxGateCall !== -1 && idxFirstStageCall !== -1 && idxGateCall < idxFirstStageCall, 'verifyWindowsBuildInputs() runs in publish.mjs before the first artifact is actually staged/copied');
 }
 
 // ─────────────────────────────────────────────────────────────────────────

@@ -178,7 +178,22 @@ export interface UsageEventInput {
    * sub-quota」, which is a statement and not a gap.
    */
   integrator_key_id?: string | null;
+  /**
+   * NR-150 — the operation, recording and attempt this row was metered for, and
+   * whether the frame declared a live press or a recovery leg. Copied from the
+   * meter's own arguments (billing/usage-event-trace.ts), never derived here.
+   * Omit (or `null`) for 「not declared」. WRITE-ONLY on purpose: neither the
+   * user's export nor the console page reads them back (toRow below); they
+   * exist so an operator can join a row to usage_effects / recording_coverage.
+   */
+  operation_id?: string | null;
+  recording_id?: string | null;
+  attempt_id?: string | null;
+  session_kind?: UsageSessionKind | null;
 }
+
+/** NR-150 — what the metered frame declared itself to be. See UsageEventInput. */
+export type UsageSessionKind = 'live' | 'recovery';
 
 /** One row, as it is read back. `channel` is `string | null` rather than the
  *  narrowed union because a value that arrived before this process's idea of
@@ -357,8 +372,8 @@ export function makeUsageEventsRepo(db: DatabaseSync): UsageEventsRepo {
     `INSERT INTO usage_events
        (user_id, occurred_at, kind, stt_ms, tokens_in, tokens_out, is_byok, channel, outcome,
         transcript_chars, delivered_chars, refused_user_id, payer_reason, speaker_ref,
-        integrator_key_id)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        integrator_key_id, operation_id, recording_id, attempt_id, session_kind)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
   );
   // Two statements rather than one with an `id > 0` sentinel: 0 happens to sort
   // below every AUTOINCREMENT rowid, but that is an assumption about the key
@@ -437,6 +452,10 @@ export function makeUsageEventsRepo(db: DatabaseSync): UsageEventsRepo {
         // Same discipline again (card MP-1): `?? null`, no coercion. An absent
         // key means this recording spent nobody's sub-quota.
         input.integrator_key_id ?? null,
+        input.operation_id ?? null,
+        input.recording_id ?? null,
+        input.attempt_id ?? null,
+        input.session_kind ?? null,
       );
       return Number(info.lastInsertRowid);
     },

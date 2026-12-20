@@ -76,6 +76,7 @@ InjectRequestPayload? buildOutboxInjectFrame({
   required InjectOrigin origin,
   Uint8List? imageBytes,
   String? entryCaption,
+  bool userResend = false,
   void Function(OutboxFrameRefusal reason)? onRefused,
 }) {
   final bool isImage = item.kind == OutboxPayloadKind.image;
@@ -97,6 +98,7 @@ InjectRequestPayload? buildOutboxInjectFrame({
     // pass, which is only possible because the answer is per-ITEM and not per-drain.
     injectOrigin: origin,
     requestId: item.requestId,
+    userResend: userResend,
     // 🔴 The WIRE key, not the settle anchor. Null ⇒ `toJson` omits the field
     // entirely, which is what a delivery covering rows it did not build must
     // send: one id on a frame covering N rows makes the PC write that row's

@@ -66,9 +66,22 @@ const WORDS: readonly CountedWord[] = [
   { word: 'second', re: new RegExp(`(?<!(?:^|[^\\p{L}])(?:a|one|per|each|[0-9]+)\\s+)${wholeWord('second')}`, 'giu') },
 ];
 
-function countWords(text: string): Map<string, number> {
+/** The counted words themselves (the licence test generates over them). */
+export const COUNTED_WORDS: readonly string[] = [...ZH.map(([w]) => w), ...EN, ...EN_CLASSES.flatMap(([, ws]) => ws), 'second'];
+
+/** Count of each counted closed-class word in `text` (also read by the declared-term licence, stt-polish-guard-licence.ts). */
+export function countWords(text: string): Map<string, number> {
   const out = new Map<string, number>();
   for (const { word, re } of WORDS) out.set(word, (text.match(re) ?? []).length);
+  return out;
+}
+
+/** UTF-16 [start, end) spans of every counted closed-class word in `text`. */
+export function closedWordSpans(text: string): [number, number][] {
+  const out: [number, number][] = [];
+  for (const { re } of WORDS) {
+    for (const m of text.matchAll(re)) out.push([m.index, m.index + m[0].length]);
+  }
   return out;
 }
 

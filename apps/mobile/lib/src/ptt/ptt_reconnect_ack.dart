@@ -34,7 +34,7 @@
 // hereby amended for the same reason fix-013 amended its predecessor.
 //
 // It is a `part`, not a helper class, so every private member it touches
-// (`_pcPresence` / `_pcId` / `_pcMachineUid` / `_authValid` / `_notePcBusy` /
+// (`_pcPresence` / `_pcId` / `_pcMachineUid` / `authValid` / `_notePcBusy` /
 // `_startPresencePoll`) is still this class's own state — not a second,
 // disconnected copy of it.
 
@@ -252,23 +252,14 @@ Future<bool> emitMobileReconnectRouted(PttSession s, String token) =>
         // pair ack: the target may have been replaced in between (see
         // target_caps.dart). NO CONSUMER YET — card S3-02.
         s.reconnect.noteTargetCaps(ack);
-        s.noteRoomJoined(atHomeNode: settledAtHomeNode(ack));
-        // 🔴 P0 — being IN a room is proof that the node we are talking to knows
-        // this token, so there is nothing left to blame on replication lag. Left
-        // open, the window would keep suppressing a genuine revocation for up to
-        // 75 s after we were demonstrably admitted.
-        s.reconnect.lagWindow.close();
-        s.paired.value = true;
-        s._startPresencePoll(); // G-15①: resumePairing()+ladder
+        // Refresh session identity before firing noteRoomJoined so subscribers
+        // woken by roomJoins/DeliveryLinkUp (outbox drain, backfill sweep)
+        // observe the newly learned pc_id / pc_machine_uid immediately.
         if (ack is Map) {
           final Object? name = ack['pc_name'];
           if (name is String && name.isNotEmpty) {
             s.connectedDeviceName.value = name;
           }
-          // RV-92: the reconnect ack answers "is there a PC in the room right now" too — the ladder
-          // re-asks it on every rung, so this is the one moment presence RECOVERS
-          // without the user having to speak first.
-          s._pcPresence.noteAck(ack);
           // Card M: refresh [_pcId] to the ack's OWN value on every reconnect (not
           // just the first), the same freshness [enrichByToken] already gives the
           // persisted copy — a stale in-memory id would silently outlive a pairing
@@ -279,6 +270,20 @@ Future<bool> emitMobileReconnectRouted(PttSession s, String token) =>
           if (machineUid is String && machineUid.isNotEmpty) {
             s._pcMachineUid = machineUid;
           }
+        }
+        s.noteRoomJoined(atHomeNode: settledAtHomeNode(ack));
+        // 🔴 P0 — being IN a room is proof that the node we are talking to knows
+        // this token, so there is nothing left to blame on replication lag. Left
+        // open, the window would keep suppressing a genuine revocation for up to
+        // 75 s after we were demonstrably admitted.
+        s.reconnect.lagWindow.close();
+        s.paired.value = true;
+        s._startPresencePoll(); // G-15①: resumePairing()+ladder
+        if (ack is Map) {
+          // RV-92: the reconnect ack answers "is there a PC in the room right now" too — the ladder
+          // re-asks it on every rung, so this is the one moment presence RECOVERS
+          // without the user having to speak first.
+          s._pcPresence.noteAck(ack);
           // 🔴 Card SEG-2 (edit ④) — the ring-replay watermark, parsed with the
           // schema's own bounds (int ≥ -1, protocol-schemas-auth.ts
           // MobileReconnectAckAudioFieldsSchema). Anything else — absent,
@@ -302,7 +307,7 @@ Future<bool> emitMobileReconnectRouted(PttSession s, String token) =>
       },
       onRejected: (surface, invalid, error, retryAfterMs) {
         if (invalid) {
-          s._authValid = false;
+          s.authValid.value = false;
           s.paired.value = false;
         }
         // 🔴 L-② (2026-08-02) — keep the server's ANSWER, verbatim, budget and

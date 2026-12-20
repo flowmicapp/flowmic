@@ -208,6 +208,22 @@ pub(super) fn should_disarm_watchdog(state: &FocusState) -> bool {
     !matches!(state, FocusState::SpeakingLocked { .. })
 }
 
+/// Should a `Cached` refusal be remembered briefly by `request_id` (`dedup_elevated.rs`)?
+/// True for `INJECT_TARGET_ELEVATED` (UIPI) and `INJECT_SECURE_INPUT_ACTIVE` from
+/// Stage 1c (`field_check`, Windows password box), not macOS preflight secure input.
+pub(super) fn should_remember_cached_refusal(
+    error_code: Option<&'static str>,
+    origin: inject::pipeline::RefusalOrigin,
+) -> bool {
+    match error_code {
+        Some(error_codes::INJECT_TARGET_ELEVATED) => true,
+        Some(error_codes::INJECT_SECURE_INPUT_ACTIVE) => {
+            origin == inject::pipeline::RefusalOrigin::FieldCheck
+        }
+        _ => false,
+    }
+}
+
 /// INJ-3/INJ-1 dedup → resolve target from the FSM → three-stage pipeline →
 /// truthful inject:result (A-58 echo). Returns `None` when the frame is an INJ-1
 /// byte-window duplicate that is discarded with no result frame (07 §2), or
@@ -450,16 +466,35 @@ pub(super) fn run_inject(
         // rather than a replay of this refusal.
     }
 
-    // ── NR-267-A · an ELEVATED refusal is replayed for one live window ──────
-    // AFTER the deferred gate (a deferred re-send keeps its own answer) and BEFORE the
-    // target read, the FSM transition and the pipeline: a phone that does not know the
-    // code re-sends the same id, and judging it afresh would type it into whatever
-    // window is in front now. Window, scope and the manual-resend trade-off: dedup_elevated.rs.
-    if let Some((replay, age_ms)) = lock_table(deduper).elevated_refusal_replay(req.request_id.as_deref(), now) {
-        forensic::record("inject", &format!(
-            "ELEVATED refusal remembered request_id={:?} age_ms={age_ms} — refusal replayed; \
-             foreground not read, no focus taken, clipboard untouched, no key sent", req.request_id));
-        return Some(replay);
+    // ── NR-267-A / DW-2 · cached refusal memory (105 s) for one live window ──
+    // AFTER `classify_claiming` (so a previously typed or currently in-flight id
+    // ALWAYS replays/waits and `user_resend` can never override it) and AFTER the
+    // deferred gate (a deferred re-send keeps its own answer), and BEFORE the
+    // target read, the FSM transition and the pipeline. When `user_resend` is
+    // absent or false, a remembered refusal (`INJECT_TARGET_ELEVATED` or Windows
+    // `field_check` `INJECT_SECURE_INPUT_ACTIVE`) is replayed verbatim; on an
+    // explicit `user_resend = true`, any remembered refusal where nothing was
+    // typed is forgotten so the press tries once against the window in front now.
+    // Window, scope and trade-off: dedup_elevated.rs.
+    match lock_table(deduper).check_or_clear_elevated_refusal(
+        req.request_id.as_deref(),
+        now,
+        req.user_resend,
+    ) {
+        crate::socket::dedup::elevated::ElevatedRefusalAction::Replay(replay, age_ms) => {
+            let code = replay.get("error").and_then(Value::as_str).unwrap_or("-");
+            forensic::record("inject", &format!(
+                "cached refusal remembered error={code} request_id={:?} age_ms={age_ms} — refusal replayed; \
+                 foreground not read, no focus taken, clipboard untouched, no key sent", req.request_id));
+            return Some(replay);
+        }
+        crate::socket::dedup::elevated::ElevatedRefusalAction::ClearedByUserResend => {
+            forensic::record("inject", &format!(
+                "cached refusal memory cleared by user_resend request_id={:?}; trying live window once",
+                req.request_id,
+            ));
+        }
+        crate::socket::dedup::elevated::ElevatedRefusalAction::None => {}
     }
 
     // ── Resolve target from the FSM (lock wins) + smoke allowlist ─────────
@@ -486,9 +521,12 @@ pub(super) fn run_inject(
         forensic::record("inject", "source='image' without image_b64+image_mime — rejecting");
     }
     let mut payload_chars = req.text.chars().count();
-    let outcome = if req.source == "image" {
+    let (outcome, refusal_origin) = if req.source == "image" {
         let (b64, mime) = req.image().unwrap_or(("", ""));
-        inject::inject_image(b64, mime, locked, focus::set_foreground_window)
+        (
+            inject::inject_image(b64, mime, locked, focus::set_foreground_window),
+            inject::pipeline::RefusalOrigin::Other,
+        )
     } else {
         let preflight = (!req.text.is_empty())
             .then(inject::preflight::synthetic_input_preflight).flatten();
@@ -590,8 +628,8 @@ pub(super) fn run_inject(
             &result,
             now,
         );
-    } else if outcome.error_code == Some(error_codes::INJECT_TARGET_ELEVATED) {
-        // NR-267-A: the one Cached outcome that IS remembered — briefly (dedup_elevated.rs).
+    } else if should_remember_cached_refusal(outcome.error_code, refusal_origin) {
+        // NR-267-A / DW-2: remember elevated and field-check password refusals briefly (dedup_elevated.rs).
         lock_table(deduper).remember_elevated_refusal(req.request_id.as_deref(), &result, now_millis().max(0) as u64);
     }
     // NR-287: released only now, AFTER the verdict is in the table, so a frame that

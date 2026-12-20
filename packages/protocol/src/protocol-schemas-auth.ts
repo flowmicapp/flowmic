@@ -317,7 +317,9 @@ export const MobilePairSchema       = z.union([
   z.object({ cloud_instance: z.literal(true), ...MobileNameField, ...ClientOriginFields, ...ClientCapsField }),
 ]);
 // The uid on RECONNECT is how a pairing made by an older build gets stamped:
-// the row already exists and is found by token, so this only ever fills a NULL.
+// the row already exists and is found by token. On a cloud-instance row it only
+// ever fills a NULL; on a real PC's row a different uid overwrites (the token
+// decides which handset this is). Server side: registry.ts `stampDeviceUid`.
 // card HANGUP-3 — `client_caps` rides reconnect too: an installed phone never pairs again.
 export const MobileReconnectSchema  = z.object({ token: Token, device_uid: DeviceUid, ...ClientCapsField });
 // ── SEG-1 · the audio half of the `mobile:reconnect` ACK ─────────────────────

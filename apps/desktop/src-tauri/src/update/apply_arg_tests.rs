@@ -55,7 +55,7 @@ fn an_ordinary_launch_is_never_a_mover() {
 ///
 /// Read as data because there is no type, trait or ordinary test that can see
 /// statement order inside a function. This is the same technique
-/// `form_tests.rs` uses against `publish.mjs`, applied to our own source.
+/// `form_tests.rs` uses against `publish-windows-gates.mjs`, applied to our own source.
 #[test]
 fn the_mover_is_intercepted_before_the_instance_lock() {
     let lib = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src").join("lib.rs");

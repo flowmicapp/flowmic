@@ -20,8 +20,9 @@ import type { UsageTracker } from '../../billing/usage-tracker';
 import type { RoomStore } from '../../room/store';
 import type { ComposeOrchestrator } from '../../engine/orchestrator';
 import { EngineNotWiredError } from '../../engine/orchestrator';
-import { type ComposeStartArgs, readComposeUsage, readComposeOutput, ComposeOutputRejectedError } from '../../compose';
+import { type ComposeStartArgs, composeRequestArg, readComposeUsage, readComposeOutput, readComposeRequestApplied, ComposeOutputRejectedError } from '../../compose';
 import { errorPayload } from '../../errors';
+import { focusCategoryArg } from '../../compose/app-category';
 import type { VerificationGraceGuard } from '../../auth/verification-grace';
 import { ComposeTiming } from '../../obs/compose-timing';
 import { log } from '../../log';
@@ -252,8 +253,13 @@ export function registerComposeHandlers(socket: Socket, deps: ComposeHandlerDeps
       // §4.1 source ②: the room's latest PC focus process_name (from the
       // focus:state relay, tracked in the room store) → app-scenario descriptor.
       // Absent (no PC focus seen / PC gone) → undefined → no app-context line.
+      // 04 §3.3-c — a speaker-declared `focus_category` replaces that source
+      // outright: the room PC's focus is then not read at all (no fallback), and
+      // the factory takes the descriptor from the declaration
+      // (compose/index.ts `createComposeFactory`, `args.focusCategory`).
+      const declared = focusCategoryArg(parsed.data);
       const roomUuid = getRoomUuid(socket);
-      const processName = roomUuid ? deps.store.getFocusProcess(roomUuid) : undefined;
+      const processName = roomUuid && !declared.focusCategory ? deps.store.getFocusProcess(roomUuid) : undefined;
       orchestrator = deps.composeFactory({
         userId: auth.userId,
         task: parsed.data.task,
@@ -261,6 +267,9 @@ export function registerComposeHandlers(socket: Socket, deps: ComposeHandlerDeps
         ...(parsed.data.source_lang !== undefined ? { sourceLang: parsed.data.source_lang } : {}),
         ...(parsed.data.target_lang !== undefined ? { targetLang: parsed.data.target_lang } : {}),
         ...(processName !== undefined ? { processName } : {}),
+        ...declared,
+        // 04 §3.4-a — organize + non-blank only; otherwise no key at all.
+        ...composeRequestArg(parsed.data),
       });
       let output = '';
       for await (const delta of orchestrator.run({
@@ -285,7 +294,15 @@ export function registerComposeHandlers(socket: Socket, deps: ComposeHandlerDeps
       // orchestrator has nothing to say, so a non-ComposeRun seam is unaffected.
       const finalText = readComposeOutput(orchestrator) ?? output;
       timing.finish(orchestrator, 'done', null, finalText.length);
-      socket.emit('compose:done', { output_text: finalText, task: parsed.data.task, ...echo });
+      // 04 §3.4-a — `request_applied` is read off the run that produced this
+      // text, never off the frame that asked: a speaker that sent a request
+      // lands the result only when it sees it (an old relay strips `request`).
+      socket.emit('compose:done', {
+        output_text: finalText,
+        task: parsed.data.task,
+        ...echo,
+        ...(readComposeRequestApplied(orchestrator) ? { request_applied: true as const } : {}),
+      });
       safeAck(ack, { ok: true });
     } catch (err) {
       timing.finish(orchestrator, err instanceof ComposeOutputRejectedError ? 'rejected' : 'error', err instanceof ComposeOutputRejectedError ? 'COMPOSE_OUTPUT_REJECTED' : errorPayload(err).error);

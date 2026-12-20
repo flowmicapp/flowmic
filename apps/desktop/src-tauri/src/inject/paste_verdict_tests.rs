@@ -154,7 +154,10 @@ fn an_unfetched_paste_is_never_typed_after() {
         Some("notepad"),
         // D-MKT-5 flag on, as production passes it on Windows; notepad is not a
         // console, so nothing is flattened either way.
-        true,
+        crate::inject::text_dispatch::ConsoleFlattening {
+            line_breaks_submit: true,
+            sight: crate::inject::text_route::ConsoleSight::NotSeen,
+        },
         &store,
         &|_t, _id, _s| {
             typed.set(true);
@@ -181,7 +184,10 @@ fn a_paste_whose_act_failed_still_falls_back_to_typing() {
     let out = crate::inject::text_dispatch::type_or_paste_routed(
         "Plain English into an ordinary editor.",
         Some("notepad"),
-        true,
+        crate::inject::text_dispatch::ConsoleFlattening {
+            line_breaks_submit: true,
+            sight: crate::inject::text_route::ConsoleSight::NotSeen,
+        },
         &store,
         &|_t, _id, _s| {
             typed.set(true);
@@ -197,4 +203,20 @@ fn a_paste_whose_act_failed_still_falls_back_to_typing() {
     assert!(typed.get(), "a paste that never ran must still fall back to typing");
     assert!(out.ok);
     assert_eq!(out.mode, InjectMode::SendInput);
+}
+
+/// DW-1: the Linux paste's own "not taken" evidence gets the Windows answer on
+/// every host and with either receipt flag, and is not mistaken for uncertain.
+#[test]
+fn a_linux_paste_nobody_took_is_failed_like_d_mkt_8() {
+    for receipt_observed in [false, true] {
+        let out = map_routed_paste_on(
+            Err(InjectError::NotTaken("nobody read".into())),
+            PasteReason::DefaultPath,
+            receipt_observed,
+        );
+        assert!(!out.ok);
+        assert_eq!(out.mode, InjectMode::Clipboard, "the paste keys did go out");
+        assert_eq!(out.error_code, Some(error_codes::INJECT_CLIPBOARD_FAIL));
+    }
 }

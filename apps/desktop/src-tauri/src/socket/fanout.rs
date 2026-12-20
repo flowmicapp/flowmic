@@ -13,33 +13,52 @@ use rust_socketio::{ClientBuilder, Payload};
 use crate::forensic;
 use crate::socket::bridge::{self, BridgeSink};
 use crate::socket::channel::Channel;
+use crate::socket::pairing::Pairing;
 use crate::socket::wire;
 
 /// GA-28 — 「this session is the one carrying the runtime」.
 ///
-/// With both channels resident (07 §6) two sessions receive frames from two
-/// DIFFERENT servers. Everything that reaches a USER-VISIBLE surface (the capsule,
-/// the timeline, the injected window, the SPEAKING lock) must come from exactly
-/// one of them, or two rooms' utterances interleave in one HUD. The presence
-/// session stays fully alive — it registers, holds its pairing code, answers
-/// sys:ping and reports joins — it just does not drive the runtime.
-///
-/// `admission: None` (headless tests, the golden example, any single-socket
-/// caller) ⇒ always open, i.e. byte-for-byte the pre-GA-28 behaviour.
+/// With both channels resident (07 §6), only the active usable primary session may
+/// drive user-visible surfaces or local injection; closing or uninstalled sessions
+/// fail closed (`session_is_primary` and `!pairing.is_closing()`). `admission: None`
+/// (headless/single-socket callers) preserves the pre-GA-28 open gate.
 #[derive(Clone)]
 pub(in crate::socket) struct PrimaryGate {
     pub(in crate::socket) admission: Option<std::sync::Arc<crate::socket::Admission>>,
     pub(in crate::socket) channel: Channel,
+    pub(in crate::socket) pairing: Option<std::sync::Arc<Pairing>>,
 }
 
 impl PrimaryGate {
+    pub(in crate::socket) fn for_session(
+        admission: Option<std::sync::Arc<crate::socket::Admission>>,
+        channel: Channel,
+        pairing: std::sync::Arc<Pairing>,
+    ) -> Self {
+        Self { admission, channel, pairing: Some(pairing) }
+    }
+
+    #[cfg(test)]
+    pub(in crate::socket) fn for_channel(
+        admission: Option<std::sync::Arc<crate::socket::Admission>>,
+        channel: Channel,
+    ) -> Self {
+        Self { admission, channel, pairing: None }
+    }
+
     pub(in crate::socket) fn open(&self) -> bool {
-        // `map_or(true, …)` rather than the tidier `is_none_or`: that method is stable
-        // only since Rust 1.82 while this crate's declared MSRV is 1.78 (Cargo.toml
-        // `rust-version`), which is what clippy's `incompatible_msrv` caught here. The
-        // declaration is a promise about the toolchain the project builds on, so a
-        // defect-fix card is the wrong place to raise it.
-        self.admission.as_ref().is_none_or(|a| a.is_primary(self.channel))
+        if self
+            .pairing
+            .as_ref()
+            .is_some_and(|p| p.is_closing() || p.is_auth_refused() || p.is_withdrawn())
+        {
+            return false;
+        }
+        let sid = self.pairing.as_ref().map(|p| p.session_id());
+        // `is_none_or`: see Cargo.toml MSRV note; keeps pre-GA-28 headless behaviour.
+        self.admission
+            .as_ref()
+            .is_none_or(|a| a.session_is_primary(self.channel, sid))
     }
 }
 
@@ -303,7 +322,7 @@ mod tests {
     /// every existing test and the golden example rely on.
     #[test]
     fn a_gateless_session_is_always_primary() {
-        let gate = PrimaryGate { admission: None, channel: Channel::Cloud };
+        let gate = PrimaryGate::for_channel(None, Channel::Cloud);
         assert!(gate.open());
     }
 }

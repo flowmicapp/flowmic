@@ -253,7 +253,7 @@ fn the_msi_exe_name_matches_the_cargo_target_that_produces_it() {
     );
 }
 
-/// 🔴 The portable name exists ONLY because one line of `scripts/publish.mjs`
+/// 🔴 The portable name exists ONLY because one line of `scripts/publish-windows-gates.mjs`
 /// renames the binary on its way into the bundle. Rust cannot import that file,
 /// so it is read as DATA and asserted against — the same technique
 /// `node_runtime.rs::the_bundled_runtime_name_matches_the_pin_declaration` uses
@@ -262,13 +262,13 @@ fn the_msi_exe_name_matches_the_cargo_target_that_produces_it() {
 /// claim about somebody else's file, and it would stay green forever after that
 /// file changed.
 #[test]
-fn the_portable_exe_name_matches_what_publish_mjs_stages() {
+fn the_portable_exe_name_matches_what_the_windows_publish_gates_stage() {
     let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("..")
         .join("..")
         .join("scripts")
-        .join("publish.mjs");
+        .join("publish-windows-gates.mjs");
     let text = std::fs::read_to_string(&script)
         .unwrap_or_else(|e| panic!("cannot read {}: {e}", script.display()));
 
@@ -288,7 +288,7 @@ fn the_portable_exe_name_matches_what_publish_mjs_stages() {
         });
     assert_eq!(
         staged, PORTABLE_EXE_NAME,
-        "publish.mjs stages the portable exe as `{staged}` but this crate looks for \
+        "publish-windows-gates.mjs stages the portable exe as `{staged}` but this crate looks for \
          `{PORTABLE_EXE_NAME}` — every portable copy would classify as `Unknown`",
     );
 }

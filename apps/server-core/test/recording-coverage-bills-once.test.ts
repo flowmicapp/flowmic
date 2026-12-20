@@ -179,7 +179,7 @@ describe('NR-224 (c) — the replica-forwarded path behaves the same', () => {
         usage: makeUsageTracker(writerDb.usage, {
           mode: 'saas', now: () => NOW, periodKeyFor: () => MONTH, operations: claimInCallerTransaction(writerDb.usageEffects),
         }),
-        setHomeNode: () => {}, setPresence: () => {}, setPcIdentity: () => {},
+        setHomeNode: () => {}, setPresence: () => {}, setPcIdentity: () => {}, setPcAbsence: () => {},
       },
     });
     // Records go through JSON, as they do on the wire between nodes.

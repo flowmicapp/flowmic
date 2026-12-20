@@ -409,4 +409,5 @@ export const ZH_CN: WebMessages = {
   "pcAdmissionRefusalNote_INJECT_TARGET_NOT_READY": "目标尚未就绪，已排队等待重试。",
   "sttStallIntegratorQuotaExceeded": "当前集成站点的语音转写额度已用完，本次录音未能转换",
   "integratorVoiceUnavailable": "这个页面无法使用语音输入。",
+  "recordingStoppedLinkLoss": "连接已断开，录音已停止",
 };

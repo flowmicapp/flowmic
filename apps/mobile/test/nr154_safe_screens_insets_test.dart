@@ -27,6 +27,10 @@ class PendingFixture implements PendingRecoverySource {
   int retries = 0;
   @override
   PendingRetryBlocker? get retryBlocker => null;
+
+  @override
+  int? get nextListChangeAtMs => null; // KL-4: a fixed list never changes by clock
+
   @override
   Future<List<PendingRecoveryItem>> list() async =>
       List<PendingRecoveryItem>.generate(

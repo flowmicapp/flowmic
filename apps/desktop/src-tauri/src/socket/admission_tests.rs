@@ -5,6 +5,8 @@
 // about coverage or reachability changes, only which file the bytes live in.
 // The subjects are unchanged: single-holder refusal, primary derivation,
 // RV-新C roster evidence, the F8① link watchdog, and B4 roster reconciliation.
+use std::sync::Arc;
+
 use super::*;
 
 fn adm() -> Admission {
@@ -459,4 +461,155 @@ fn releasing_a_phone_that_does_not_hold_the_capsule_moves_nothing() {
     assert_eq!(a.owner().map(|o| o.mobile_id), Some("held".to_string()));
     assert_eq!(a.released_by_operator("nobody-ever-paired"), None);
     assert_eq!(a.owner().map(|o| o.mobile_id), Some("held".to_string()));
+}
+
+#[test]
+fn unusable_channel_forgets_roster_yields_primary_to_usable_peer_and_keeps_grace_only_for_transient_rebuild() {
+    // Sequence A1/B5 (roster): Cloud became primary via observe_roster while LAN was up.
+    let a = adm();
+    a.observe_roster(Channel::Cloud, &roster(&["m1"]));
+    assert_eq!(a.primary_for([true, true]), Channel::Cloud);
+
+    // Cloud stops being usable (even on transient rebuild): roster bit + inferred_channel
+    // must clear at once and usable LAN must take primary immediately.
+    a.clear_channel(Channel::Cloud, false);
+    assert_eq!(a.primary_for([true, false]), Channel::Lan);
+    assert_eq!(a.primary(), Channel::Lan, "inferred_channel must clear when Cloud stops being usable");
+
+    // Sequence A1/B5 (owner): Cloud owns capsule, LAN is usable.
+    // Transient rebuild (`drop_owner = false`): keep OWNER_GRACE for Cloud's phone, yet
+    // never let unusable Cloud stay primary while LAN is usable!
+    let a2 = adm();
+    assert_eq!(a2.join(Channel::Cloud, "m1"), Verdict::Granted);
+    assert_eq!(a2.primary_for([true, false]), Channel::Lan);
+    assert_eq!(
+        a2.join(Channel::Lan, "m2"),
+        Verdict::Refused { holder: Owner { channel: Channel::Cloud, mobile_id: "m1".into() } },
+        "transient rebuild must NOT shorten OWNER_GRACE"
+    );
+
+    // Sign-out / refused key (`drop_owner = true`): owner is gone immediately!
+    a2.clear_channel(Channel::Cloud, true);
+    assert_eq!(a2.owner(), None);
+    assert_eq!(a2.primary_for([false, false]), Channel::Lan);
+    assert_eq!(a2.join(Channel::Lan, "m2"), Verdict::Granted);
+}
+
+#[test]
+fn roster_scoped_to_session_id_and_primary_gate_tracks_synced_usable_channels() {
+    use crate::socket::fanout::PrimaryGate;
+    use crate::socket::reconcile::RoomSnapshot;
+    use std::sync::Arc;
+
+    let a = Arc::new(Admission::new(Channel::Lan));
+    a.sync_slots([(None, false), (Some(20), true)]);
+    let cloud_gate = PrimaryGate::for_channel(Some(a.clone()), Channel::Cloud);
+    let lan_gate = PrimaryGate::for_channel(Some(a.clone()), Channel::Lan);
+    assert_eq!(a.primary_for([false, true]), Channel::Cloud);
+    assert!(cloud_gate.open(), "PrimaryGate must match primary_for([false, true])");
+    assert!(!lan_gate.open());
+
+    // Session 21 replaces session 19 in slot and evaluates its recorded snapshot.
+    a.sync_slots([(Some(1), true), (Some(19), true)]);
+    let snap21 = RoomSnapshot {
+        ids: ["mob-21".to_string()].into_iter().collect(),
+        roster_confirmed: true,
+        ..Default::default()
+    };
+    assert!(a.apply_room(Channel::Cloud, Some(21), &snap21, RoomTrigger::AckRoster).is_none());
+    a.clear_channel(Channel::Cloud, false);
+    a.sync_slots([(Some(1), true), (Some(21), true)]);
+    assert!(a.apply_room(Channel::Cloud, Some(21), &snap21, RoomTrigger::Install).is_some());
+    assert_eq!(a.primary(), Channel::Cloud);
+    assert!(cloud_gate.open());
+
+    // Stale uninstalled session 18 cannot overwrite 21's roster.
+    let empty_snap = RoomSnapshot { roster_confirmed: true, ..Default::default() };
+    assert!(a.apply_room(Channel::Cloud, Some(18), &empty_snap, RoomTrigger::AckRoster).is_none());
+    assert_eq!(a.primary(), Channel::Cloud);
+
+    // Live LAN session dies (mark_session_ended) -> Cloud takes primary even before slot removal.
+    a.clear_channel(Channel::Cloud, false);
+    a.sync_slots([(Some(1), true), (Some(21), true)]);
+    assert_eq!(a.primary(), Channel::Lan);
+    a.mark_session_ended(Channel::Lan, 1);
+    assert_eq!(a.primary(), Channel::Cloud);
+    assert!(cloud_gate.open());
+}
+
+#[test]
+fn a2_b2_empty_roster_preserves_session_order_against_older_nonempty_ack() {
+    use crate::socket::fanout::PrimaryGate;
+    use crate::socket::reconcile::RoomSnapshot;
+    use std::sync::Arc;
+
+    // Session-scoped evaluation: uninstalled/stale session 18 never touches `Admission`,
+    // empty session 20 in Cloud keeps LAN primary, and sign-out opens LAN inject gate.
+    let b = Arc::new(Admission::new(Channel::Lan));
+    b.sync_slots([(Some(10), true), (Some(20), true)]);
+    let snap_empty = RoomSnapshot { roster_confirmed: true, ..Default::default() };
+    let snap_stale = RoomSnapshot {
+        ids: ["mob-stale".to_string()].into_iter().collect(),
+        roster_confirmed: true,
+        ..Default::default()
+    };
+    assert!(b.apply_room(Channel::Cloud, Some(20), &snap_empty, RoomTrigger::AckRoster).is_some());
+    assert!(b.apply_room(Channel::Cloud, Some(18), &snap_stale, RoomTrigger::AckRoster).is_none());
+    assert_eq!(b.primary(), Channel::Lan);
+    let lan_gate = PrimaryGate::for_channel(Some(b.clone()), Channel::Lan);
+    assert!(lan_gate.open());
+
+    // R6-A3: session-scoped `apply_room` ignores evicted/uninstalled session 99.
+    let snap_live = RoomSnapshot {
+        ids: ["mob-live".to_string()].into_iter().collect(),
+        ..Default::default()
+    };
+    let res = b
+        .apply_room(Channel::Lan, Some(10), &snap_live, RoomTrigger::Joined("mob-live"))
+        .unwrap();
+    assert_eq!(res.join_verdict, Some(Verdict::Granted));
+    assert!(b.apply_room(Channel::Cloud, Some(99), &snap_live, RoomTrigger::Joined("mob-ghost")).is_none());
+    assert!(b.apply_room(Channel::Lan, Some(99), &snap_live, RoomTrigger::Left("mob-live")).is_none());
+    assert_eq!(b.owner().map(|o| o.mobile_id), Some("mob-live".to_string()));
+}
+
+#[test]
+fn r7_a3_dead_slot_session_drops_inferred_channel_when_both_channels_unusable() {
+    use crate::socket::reconcile::RoomSnapshot;
+
+    let a = Admission::new(Channel::Lan);
+    a.sync_slots([(None, false), (Some(20), true)]);
+    let snap = RoomSnapshot {
+        ids: ["mob-1".to_string()].into_iter().collect(),
+        roster_confirmed: true,
+        ..Default::default()
+    };
+    let out = a
+        .apply_room(Channel::Cloud, Some(20), &snap, RoomTrigger::AckRoster)
+        .unwrap();
+    assert_eq!(out.inferred, Some(Channel::Cloud));
+    assert_eq!(a.primary(), Channel::Cloud);
+
+    // Dead Cloud session while LAN is also unusable -> inferred_channel must immediately become None.
+    a.mark_session_ended(Channel::Cloud, 20);
+    assert_eq!(a.inferred_channel(), None);
+    assert_eq!(a.primary(), Channel::Lan);
+}
+
+#[test]
+fn r10_lock_ops_counts_only_calling_thread() {
+    let a = std::sync::Arc::new(Admission::new(Channel::Lan));
+    let before = a.lock_ops();
+    let a_bg = a.clone();
+    std::thread::spawn(move || {
+        let _ = a_bg.primary();
+        a_bg.observe_link(Channel::Lan, true, Instant::now());
+    })
+    .join()
+    .unwrap();
+    assert_eq!(
+        a.lock_ops() - before,
+        0,
+        "Admission lock calls on background pump/watchdog threads must never increment caller lock_ops"
+    );
 }

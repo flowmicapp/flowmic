@@ -407,6 +407,30 @@ extension RecoveryJournalLegSettle on RecoveryJournalLeg {
         rowId = null;
       }
     }
+    // REC (2026-12-18) — require complete receipt, normal end, tier A, no error
+    // on this attempt, and auto route (user retry still never deletes, O-5)
+    // before reading PCM levels. Keep ahead of the RF-2 file re-check below.
+    RecoverySettleInputs settleInputs(bool resultIsSilence) =>
+        RecoverySettleInputs(
+          sent: identity.startEcho,
+          framesEmitted: r.framesEmitted,
+          receipt: r.receipt,
+          resultText: r.resultText,
+          endedOnTerminalFinal: r.endedOnTerminalFinal,
+          rowPersistedAndReadBack: rowId != null,
+          serverMayDelete: verdict.tier.mayDeleteBytes,
+          fedWholeRange: r.fedWholeRange,
+          resultIsSilence: resultIsSilence,
+        );
+    final RecoverySettleDecision preDecision =
+        evaluateRecoverySettle(settleInputs(false));
+    final bool emptyOnlyReady = preDecision.refusals.length == 1 &&
+        preDecision.refusals.single == RecoverySettleRefusal.emptyResult;
+    final bool silence =
+        identity.attemptKind != RecoveryAttemptKind.userRetranscribe &&
+            !r.sawError &&
+            emptyOnlyReady &&
+            await _silenceMayRelease(identity, c, r.resultEmptyReason);
     // 🔴 ASKED AGAIN, AFTER THOSE AWAITS AND IMMEDIATELY BEFORE THE FIRST
     // WRITE. The check above this block ran before two round trips through
     // persistent storage, and a delete (owner ruling O-5) landing inside that
@@ -423,30 +447,8 @@ extension RecoveryJournalLegSettle on RecoveryJournalLeg {
       });
       return;
     }
-    final RecoverySettleDecision decision = evaluateRecoverySettle(
-      RecoverySettleInputs(
-        sent: identity.startEcho,
-        framesEmitted: r.framesEmitted,
-        receipt: r.receipt,
-        resultText: r.resultText,
-        endedOnTerminalFinal: r.endedOnTerminalFinal,
-        rowPersistedAndReadBack: rowId != null,
-        serverMayDelete: verdict.tier.mayDeleteBytes,
-        fedWholeRange: r.fedWholeRange, // Codex review ①
-        // RC6 (F3) — relay-certified silence settles and releases the audio,
-        // but ONLY on the automatic route. 🔴 A press of 「Try again now」
-        // (`user_retranscribe`) that comes back as silence keeps A5-4's hold:
-        // the card stays as `emptyConfirmed` and the page says the recording
-        // still has no words (`pending_recovery_page.dart` `_noticeFor`). The
-        // user pressed RETRY, not delete; removing the audio is the delete
-        // button's job alone (owner ruling O-5, `_delete` on the same page).
-        // MEASURED 2026-11-11 on TB335ZC over the relay: the card vanished in
-        // 2.5 s with no sentence and the PCM was gone. Contract:
-        // docs/rebuild/15-TRANSCRIPTION-FINALS.md, the RC6 F3 correction.
-        resultIsSilence: r.resultEmptyReason == kEmptyReasonNoVoice &&
-            identity.attemptKind != RecoveryAttemptKind.userRetranscribe,
-      ),
-    );
+    final RecoverySettleDecision decision =
+        silence ? evaluateRecoverySettle(settleInputs(true)) : preDecision;
     diag('audio.recovery.settle', <String, Object?>{
       'recording_id': identity.recordingId,
       'attempt_id': identity.attemptId,
@@ -472,7 +474,9 @@ extension RecoveryJournalLegSettle on RecoveryJournalLeg {
           outcome: decision.mayDeleteBytes
               ? JournalAttempt.outcomeSettled
               : JournalAttempt.outcomeSettledUnverified,
-          failureCode: decision.mayDeleteBytes ? null : decision.reasonCode);
+          failureCode: decision.mayDeleteBytes ? null : decision.reasonCode,
+          emptyReason: emptyOnly ? r.resultEmptyReason : null,
+          sawError: r.sawError);
       // Codex rc2 ② — an EMPTY stretch is its own mark, not 「words without
       // proof」: it is reopened when the recording concludes
       // (`_reopenEmptiesAtEnd`) so the user's retry still has it to feed.
@@ -617,7 +621,9 @@ extension RecoveryJournalLegSettle on RecoveryJournalLeg {
       if (rowId != null) j.setResultRef(rowId);
       j.closeAttempt(identity.attemptId,
           outcome: JournalAttempt.outcomeSettledUnverified,
-          failureCode: decision.reasonCode);
+          failureCode: decision.reasonCode,
+          emptyReason: emptyOnly ? r.resultEmptyReason : null,
+          sawError: r.sawError);
       j.setRecoveryState(RecoveryQueueState.settledUnverified,
           clearNextEligibleAt: true);
       await j.commit();
@@ -660,7 +666,8 @@ extension RecoveryJournalLegSettle on RecoveryJournalLeg {
         failureCode: withdrawFailure ??
             r.refusalCode ??
             r.timeoutKind ??
-            decision.reasonCode);
+            decision.reasonCode,
+        sawError: r.sawError);
     // CARD RC-1b - A USER'S OWN FAILED ATTEMPT CHANGES NOTHING ABOUT THE
     // AUTOMATIC ROUTE. Two things would otherwise go wrong at once: the queue
     // state would be recomputed from `stateAfterAutoFailure()` (which reads the
@@ -763,6 +770,8 @@ extension RecoveryJournalLegSettle on RecoveryJournalLeg {
           resultEmptyReason: late.emptyReason, // RC6 (F3)
           newRowIds: rowIds,
           fedWholeRange: was.fedWholeRange,
+          sawError:
+              was.sawError || was.refusalCode != null || was.timeoutKind != null,
         ),
         verdict,
       );

@@ -25,6 +25,7 @@ import { guardComposeOutput, ComposeOutputRejectedError } from './output-guard';
 import { log } from '../log';
 import { trace, traceEnabled, tracedText } from '../trace/pipeline-trace';
 import { toLlmFinishReason, type LlmFinishReason } from './llm/types';
+import { chooseLeg, legConfig, streamRouted, type FallbackCause, type LlmRoute } from './llm-fallback';
 
 /**
  * A normal 30-minute recording is documented as 5,000–8,000 characters. At the
@@ -44,12 +45,16 @@ export interface ComposeUsage {
  *  and reads usage() best-effort via readComposeUsage. */
 export interface ComposeRun extends ComposeOrchestrator {
   usage(): ComposeUsage;
-  timingModel(): { llm_source: string; model: string };
+  timingModel(): { llm_source: string; model: string; llm_fallback?: boolean; llm_fallback_cause?: FallbackCause };
   /** The last terminal event's finish reason for the most recent run(); 'none' until one arrives. */
   timingFinishReason(): LlmFinishReason;
   /** The guard-approved output text, or null if the run did not complete
    *  cleanly. See readComposeOutput for the best-effort read the handler uses. */
   deliverableText(): string | null;
+  /** 04 §3.4-a — true when this run was built with a request (organize request
+   *  template + request profile of the guard). The handler echoes it as
+   *  `compose:done.request_applied`; see readComposeRequestApplied. */
+  requestApplied(): boolean;
 }
 
 export interface ComposeRunDeps {
@@ -64,6 +69,13 @@ export interface ComposeRunDeps {
   /** Correlation id shared with the `compose.scenario` record the factory
    *  emitted for this turn. Diagnostic only — never on the wire to the vendor. */
   traceId?: string;
+  /** Card LLM-FALLBACK — the managed fallback route (llm-fallback.ts `llmRouteFor`).
+   *  Absent ⇒ one model, byte for byte today. */
+  llmRoute?: LlmRoute;
+  /** 04 §3.4-a — the request exactly as the system prompt embedded it (post
+   *  dictionary-replace). Present ⇒ the guard judges by the request profile.
+   *  Absent ⇒ byte for byte today. */
+  request?: string;
 }
 
 function asErrorCode(code: string): ErrorCode {
@@ -76,6 +88,8 @@ class ComposeRunImpl implements ComposeRun {
    *  then, and null forever on a rejected run — there is no deliverable result
    *  for a run that failed, and a stale value here would be one. */
   private _deliverable: string | null = null;
+  /** LLM-FALLBACK: the model answering the most recent run, and why it is the fallback. */
+  private _answered: { cfg: LlmConfig; fallback: boolean; cause?: FallbackCause } | null = null;
   constructor(
     private readonly cfg: LlmConfig,
     private readonly system: string,
@@ -91,8 +105,8 @@ class ComposeRunImpl implements ComposeRun {
     source_lang?: string;
     target_lang?: string;
   }): AsyncIterable<string> {
-    const streamer = this.deps.streamerFor(this.cfg.protocol);
     const budgetMs = this.deps.budgetMs ?? COMPOSE_BUDGET_MS;
+    const deadlineAt = Date.now() + budgetMs;
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), budgetMs);
     this._finishReason = 'none';
@@ -107,14 +121,19 @@ class ComposeRunImpl implements ComposeRun {
       // text, never the raw STT final. source_text (as spoken) is unchanged — this
       // is the compose INPUT only, and the persisted row is written elsewhere.
       const user = this.deps.replace ? this.deps.replace(input.source_text) : input.source_text;
-      const opts = {
-        cfg: this.cfg,
+      // LLM-FALLBACK: both models get the same system prompt (organize and
+      // translate keep today's prompts); only the model differs.
+      const route = this.deps.llmRoute;
+      const choice = chooseLeg(route);
+      const first = legConfig(route, this.cfg, choice.leg);
+      this._answered = { cfg: first, fallback: choice.leg === 'fallback', ...(choice.cause ? { cause: choice.cause } : {}) };
+      const request = () => ({
         system: this.system,
         user,
-        signal: ctrl.signal,
         ...(input.task === 'organize' || input.task === 'translate' ? { maxTokens: COMPOSE_MAX_OUTPUT_TOKENS } : {}),
         ...(this.deps.fetch ? { fetch: this.deps.fetch } : {}),
-      };
+      });
+      let spent: { tokensIn: number; tokensOut: number } | null = null; // the failed main call's cost
       // What actually goes to the vendor for this turn. `dict_replaced` is the
       // point of the record: `source_text` is what the user said and `user` is
       // what the model is being given, and the only way to see the dictionary
@@ -123,8 +142,8 @@ class ComposeRunImpl implements ComposeRun {
       if (traceEnabled()) {
         trace('compose.request', this.deps.traceId ?? 'no-turn', {
           task: input.task,
-          model: this.cfg.model,
-          protocol: this.cfg.protocol,
+          model: first.model,
+          protocol: first.protocol,
           source_lang: input.source_lang,
           target_lang: input.target_lang,
           budget_ms: budgetMs,
@@ -133,12 +152,26 @@ class ComposeRunImpl implements ComposeRun {
           user: tracedText(user),
         });
       }
-      for await (const ev of streamer(opts)) {
+      for await (const ev of streamRouted({
+        job: 'compose', route, main: this.cfg, choice, streamerFor: this.deps.streamerFor, request,
+        signal: ctrl.signal, deadlineAt,
+        // Once any text reached the client a second model's answer cannot be
+        // appended to it: no switch, today's error.
+        canSwitch: () => streamed === '',
+      })) {
+        if (ev.kind === 'switch') {
+          this._answered = { cfg: ev.to, fallback: true, cause: 'main_error' };
+          if (ev.usage) spent = { tokensIn: ev.usage.tokens_in, tokensOut: ev.usage.tokens_out };
+          this._usage.tokensIn = spent?.tokensIn ?? 0;
+          this._usage.tokensOut = spent?.tokensOut ?? 0;
+          continue;
+        }
         if (ev.kind !== 'delta') this._finishReason = toLlmFinishReason(ev.finish_reason);
         // Capture billing facts before either terminal path can reject output.
+        // LLM-FALLBACK: a failed main call that reported a cost is added, not replaced.
         if (ev.kind !== 'delta' && ev.usage) {
-          this._usage.tokensIn = ev.usage.tokens_in;
-          this._usage.tokensOut = ev.usage.tokens_out;
+          this._usage.tokensIn = (spent?.tokensIn ?? 0) + ev.usage.tokens_in;
+          this._usage.tokensOut = (spent?.tokensOut ?? 0) + ev.usage.tokens_out;
         }
         if (ev.kind === 'delta') {
           streamed += ev.text;
@@ -246,6 +279,7 @@ class ComposeRunImpl implements ComposeRun {
       output: complete,
       ...(input.source_lang !== undefined ? { source_lang: input.source_lang } : {}),
       ...(input.target_lang !== undefined ? { target_lang: input.target_lang } : {}),
+      ...(this.deps.request !== undefined ? { request: this.deps.request } : {}),
     });
     if (verdict.ok) {
       // 🔴 The repaired text has to actually BE the result, or `repairs` is a
@@ -274,9 +308,13 @@ class ComposeRunImpl implements ComposeRun {
     return this._finishReason;
   }
 
-  timingModel(): { llm_source: string; model: string } {
+  timingModel(): { llm_source: string; model: string; llm_fallback?: boolean; llm_fallback_cause?: FallbackCause } {
     const source = this.deps.llmSource ?? (this.isByok ? 'user' : 'managed-default');
-    return { llm_source: source === 'managed-default' ? 'managed' : source, model: source === 'managed-default' ? this.cfg.model : 'byok' };
+    const base = { llm_source: source === 'managed-default' ? 'managed' : source, model: source === 'managed-default' ? this.cfg.model : 'byok' };
+    // LLM-FALLBACK: with a route the record names the model that answered (route ⇒ managed).
+    const a = this._answered;
+    if (this.deps.llmRoute === undefined || a === null) return base;
+    return { ...base, model: a.cfg.model, llm_fallback: a.fallback, ...(a.cause ? { llm_fallback_cause: a.cause } : {}) };
   }
 
   usage(): ComposeUsage {
@@ -285,6 +323,10 @@ class ComposeRunImpl implements ComposeRun {
 
   deliverableText(): string | null {
     return this._deliverable;
+  }
+
+  requestApplied(): boolean {
+    return this.deps.request !== undefined;
   }
 }
 
@@ -319,4 +361,15 @@ export function readComposeOutput(orchestrator: ComposeOrchestrator): string | n
   const maybe = orchestrator as Partial<ComposeRun>;
   if (typeof maybe.deliverableText === 'function') return maybe.deliverableText();
   return null;
+}
+
+/**
+ * 04 §3.4-a — did THIS run rewrite by the request? Same best-effort read as the
+ * two above; anything that is not a ComposeRun answers false, so the echo can
+ * only ever be sent by the run that actually used the request template and the
+ * request profile of the guard.
+ */
+export function readComposeRequestApplied(orchestrator: ComposeOrchestrator): boolean {
+  const maybe = orchestrator as Partial<ComposeRun>;
+  return typeof maybe.requestApplied === 'function' ? maybe.requestApplied() : false;
 }

@@ -52,6 +52,8 @@ pub const XK_V: u16 = 0x0076;
 pub const XK_CONTROL_L: u16 = 0xFFE3;
 /// X keysym `Shift_L`.
 pub const XK_SHIFT_L: u16 = 0xFFE1;
+/// X keysym `Insert`.
+pub const XK_INSERT: u16 = 0xFF63;
 
 /// What an X11 client window says it is, read at the paste commit point
 /// (`focus::linux::window_identity_with`). All three are compared because each
@@ -80,9 +82,15 @@ pub enum X11PasteTarget {
     TerminalCtrlShiftV,
     /// A terminal emulator with NO default keyboard binding for a CLIPBOARD
     /// paste: xterm pastes only PRIMARY, on Shift+Insert. Ctrl+V and
-    /// Ctrl+Shift+V both reach the program inside as ^V. What is pressed for
-    /// it today, and why that is still open, is on [`x11_paste_chord`].
+    /// Ctrl+Shift+V both reach the program inside as ^V. Pasted with
+    /// Shift+Insert while we own PRIMARY too (DL-1).
     TerminalWithoutClipboardKey,
+    /// A VS Code-family window (VS Code, Cursor, VSCodium, Windsurf). One X
+    /// window holds the editor, which pastes on Ctrl+V, and the terminal
+    /// panel, which does not; X11 cannot tell which has focus. Shift+Insert
+    /// pastes in both while we own CLIPBOARD and PRIMARY (DL-1, measured on
+    /// [`x11_paste_chord`]).
+    VsCodeFamily,
 }
 
 impl X11PasteTarget {
@@ -92,6 +100,13 @@ impl X11PasteTarget {
     /// measured: ordinary targets keep their timing byte for byte.
     pub fn waits_for_clipboard_reread(self) -> bool {
         self == X11PasteTarget::TerminalCtrlShiftV
+    }
+
+    /// Must the paste own PRIMARY as well as CLIPBOARD? Shift+Insert reads
+    /// PRIMARY in xterm and in the VS Code terminal panel, CLIPBOARD in the
+    /// VS Code editor; owning both with the same text makes it land in each.
+    pub fn pastes_both_selections(self) -> bool {
+        matches!(self, X11PasteTarget::TerminalWithoutClipboardKey | X11PasteTarget::VsCodeFamily)
     }
 
     /// The phrase the forensic line carries, kept beside the rule that
@@ -104,9 +119,12 @@ impl X11PasteTarget {
                  would reach the program inside as ^V — D-MKT-2)"
             }
             X11PasteTarget::TerminalWithoutClipboardKey => {
-                "chord=Ctrl+V, KNOWN NOT TO PASTE here (terminal with no keyboard binding for a \
-                 CLIPBOARD paste; the program inside receives ^V). Unchanged pending a named \
-                 refusal or a PRIMARY-selection paste — D-MKT-2 fix report"
+                "chord=Shift+Insert with CLIPBOARD and PRIMARY owned (terminal with no keyboard \
+                 binding for a CLIPBOARD paste; it pastes PRIMARY — DL-1)"
+            }
+            X11PasteTarget::VsCodeFamily => {
+                "chord=Shift+Insert with CLIPBOARD and PRIMARY owned (VS Code family: the editor \
+                 reads CLIPBOARD, the terminal panel PRIMARY — DL-1)"
             }
         }
     }
@@ -127,6 +145,8 @@ pub fn classify_x11_paste_target(id: &X11WindowIdentity) -> X11PasteTarget {
     };
     if listed(NO_CLIPBOARD_KEY_TERMINALS) {
         X11PasteTarget::TerminalWithoutClipboardKey
+    } else if listed(VS_CODE_FAMILY) {
+        X11PasteTarget::VsCodeFamily
     } else if listed(CTRL_SHIFT_V_TERMINALS) {
         X11PasteTarget::TerminalCtrlShiftV
     } else {
@@ -137,21 +157,23 @@ pub fn classify_x11_paste_target(id: &X11WindowIdentity) -> X11PasteTarget {
 /// The chord to press for `target`, as X keysyms (modifiers press in order
 /// before the key and release in reverse after it — `inject/linux/keys.rs`).
 ///
-/// ⚠️ [`X11PasteTarget::TerminalWithoutClipboardKey`] keeps Ctrl+V, the exact
-/// chord it got before this card, although Ctrl+V is known not to paste there.
-/// Every alternative open to this card is worse or needs a decision it may not
-/// take alone: Ctrl+Shift+V is the same ^V; Shift+Insert pastes the user's
-/// PRIMARY selection, i.e. the WRONG text; pressing nothing while reporting
-/// `injected` is a plainer lie; and an honest refusal needs a named error code,
-/// which CLAUDE.md D-31/D-32 reserves for the first responsible person. The
-/// forensic line says what is happening; the fix report carries the proposal.
+/// Shift+Insert for the two kinds that paste both selections, measured
+/// 2026-12-16 under Xvfb + openbox on dev-vm-11 with a different marker on
+/// CLIPBOARD and on PRIMARY: xterm 390 pasted PRIMARY on Shift+Insert and
+/// nothing on Ctrl+V or Ctrl+Shift+V; VS Code 1.151.0 (tarball) pasted
+/// CLIPBOARD on Shift+Insert in the editor, and PRIMARY on Shift+Insert,
+/// CLIPBOARD on Ctrl+Shift+V, nothing on Ctrl+V in its terminal panel.
 pub fn x11_paste_chord(target: X11PasteTarget) -> KeyChord {
     match target {
         X11PasteTarget::TerminalCtrlShiftV => KeyChord {
             vk: XK_V,
             modifiers: vec![XK_CONTROL_L, XK_SHIFT_L],
         },
-        X11PasteTarget::Ordinary | X11PasteTarget::TerminalWithoutClipboardKey => KeyChord {
+        X11PasteTarget::TerminalWithoutClipboardKey | X11PasteTarget::VsCodeFamily => KeyChord {
+            vk: XK_INSERT,
+            modifiers: vec![XK_SHIFT_L],
+        },
+        X11PasteTarget::Ordinary => KeyChord {
             vk: XK_V,
             modifiers: vec![XK_CONTROL_L],
         },
@@ -216,9 +238,10 @@ pub fn same_x_client(a: u64, b: u64) -> bool {
 /// inside another program's window (VS Code / JetBrains integrated terminals,
 /// Emacs vterm). Measured 2026-11-05 on VS Code (snap, WM_CLASS
 /// `code_code`/`code_code`): its integrated terminal does NOT paste on Ctrl+V
-/// and does on Ctrl+Shift+V — the D-MKT-2 failure, still open there — but the
-/// window is also the editor's, where Ctrl+Shift+V is VS Code's documented
-/// Markdown-preview binding (not measured here) and Ctrl+V pastes.
+/// and does on Ctrl+Shift+V, but the window is also the editor's, where
+/// Ctrl+Shift+V is VS Code's documented Markdown-preview binding. VS Code
+/// windows are [`VS_CODE_FAMILY`] instead (DL-1); JetBrains and Emacs remain
+/// Ordinary.
 const CTRL_SHIFT_V_TERMINALS: &[&str] = &[
     // VTE-based applications (GNOME Terminal's widget family)
     "gnome-terminal",
@@ -254,6 +277,21 @@ const CTRL_SHIFT_V_TERMINALS: &[&str] = &[
 /// rxvt-unicode gained Ctrl+Alt+V for CLIPBOARD in 9.20 — [unverified] on any
 /// machine here, so it stays with xterm until measured.
 const NO_CLIPBOARD_KEY_TERMINALS: &[&str] = &["xterm", "uxterm", "urxvt", "rxvt", "rxvt-unicode"];
+
+/// VS Code-family editors (DL-1), by WM_CLASS half or executable basename.
+/// 🔴 MEASURED: `code` (VS Code 1.151.0 tarball, WM_CLASS `code`/`code`, see
+/// [`x11_paste_chord`]); `code_code` is the snap's WM_CLASS read 2026-11-05.
+/// The rest are the products' own names [unverified]: all are VS Code forks
+/// on the same Electron shell.
+const VS_CODE_FAMILY: &[&str] = &[
+    "code",
+    "code_code",
+    "code-oss",
+    "cursor",
+    "codium",
+    "vscodium",
+    "windsurf",
+];
 
 #[cfg(test)]
 #[path = "x11_paste_chord_tests.rs"]

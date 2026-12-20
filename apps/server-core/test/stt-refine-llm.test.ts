@@ -16,9 +16,25 @@
 // in-place character correction, and deleting a filler plus repairing the
 // grammar behind it IS a large character-level edit.
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { log } from '../src/log';
 import type { LlmConfig, LlmProtocol } from '@flowmic/protocol';
 import type { LlmEvent, LlmStreamer } from '../src/compose/llm';
+
+const refineGuardMock = vi.hoisted(() => ({ throwNext: false }));
+vi.mock('../src/stt/stt-polish-guard', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../src/stt/stt-polish-guard')>();
+  return {
+    ...real,
+    checkMeaningPreserved: (...args: Parameters<typeof real.checkMeaningPreserved>) => {
+      if (refineGuardMock.throwNext) {
+        refineGuardMock.throwNext = false;
+        throw new Error('guard boom');
+      }
+      return real.checkMeaningPreserved(...args);
+    },
+  };
+});
 import { checkMeaningPreserved } from '../src/stt/stt-polish-guard';
 import {
   REFINE_BUDGET_MS,
@@ -218,5 +234,45 @@ describe('🔴 reverse control — why the SMOOTH profile and not the strict one
     // recalibration that moves the reason has to come back through this line.
     expect(strict.reason).toBe('open-class-delta-exceeded');
     expect(smooth.ok).toBe(true);
+  });
+});
+
+describe('refineFinalText outer exception usage preservation', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('returns already-spent usage when an exception occurs after streaming usage', async () => {
+    refineGuardMock.throwNext = true;
+    const r = await refineFinalText(SPOKEN, CFG, {
+      streamerFor: eventStreamer([{ kind: 'done', full: SMOOTHED, usage: { tokens_in: 21, tokens_out: 11 } }]),
+    });
+    expect(refineGuardMock.throwNext).toBe(false);
+    expect(r.text).toBeNull();
+    expect(r.reason).toBe('exception');
+    expect(r.usage).toEqual({ tokensIn: 21, tokensOut: 11 });
+  });
+
+  it('returns { text: null, reason: exception } instead of rejecting when scenarioBlock getter throws in setup', async () => {
+    vi.spyOn(log, 'error').mockImplementation(() => {});
+    const r = await refineFinalText(SPOKEN, CFG, {
+      get scenarioBlock(): string { throw new Error('refine prompt boom'); },
+    });
+    expect(r).toEqual({ text: null, reason: 'exception' });
+  });
+
+  it('preserves LLM error reason and usage when log.warn throws', async () => {
+    vi.spyOn(log, 'warn').mockImplementation(() => { throw new Error('warn logger boom'); });
+    const r = await refineFinalText(SPOKEN, CFG, {
+      streamerFor: eventStreamer([{ kind: 'error', code: 'LLM_TIMEOUT', message: 'slow', usage: { tokens_in: 8, tokens_out: 0 } }]),
+    });
+    expect(r).toEqual({ text: null, reason: 'LLM_TIMEOUT', usage: { tokensIn: 8, tokensOut: 0 } });
+  });
+
+  it('preserves usage and exception result when log.error throws in catch', async () => {
+    vi.spyOn(log, 'error').mockImplementation(() => { throw new Error('error logger boom'); });
+    refineGuardMock.throwNext = true;
+    const r = await refineFinalText(SPOKEN, CFG, {
+      streamerFor: eventStreamer([{ kind: 'done', full: SMOOTHED, usage: { tokens_in: 21, tokens_out: 11 } }]),
+    });
+    expect(r).toEqual({ text: null, reason: 'exception', usage: { tokensIn: 21, tokensOut: 11 } });
   });
 });

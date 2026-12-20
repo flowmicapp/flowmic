@@ -4,6 +4,8 @@
 //   CLAUDE.md red line: status only records delivery truth / no silent failure (banned in both directions)
 //
 // ONE queued delivery, and the state machine the queue moves it through.
+
+import 'outbox_destination.dart';
 //
 // ── WHY `delivery_state` IS A NEW FIELD AND NOT A SIXTH `status` ─────────────
 // `TimelineEntry.status` (injected/cached/failed/noted + edited) answers
@@ -211,6 +213,13 @@ class OutboxItem {
     this.lastRefusalNote,
     this.deferPromisedAt,
   });
+
+  /// Frozen destination identity of this queued delivery.
+  OutboxDestination get destination => OutboxDestination(
+    machineUid: destinationMachineUid,
+    pairingIdentity: destinationPairingIdentity,
+    enqueuedPcId: enqueuedPcId,
+  );
 
   /// 🔴 Gate 1 — MINTED AT ENQUEUE, PERSISTED, AND NEVER RE-MINTED.
   ///

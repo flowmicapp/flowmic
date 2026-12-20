@@ -900,6 +900,13 @@
         "sttStallIntegratorQuotaExceeded",
         "integratorVoiceUnavailable"
       ]
+    },
+    {
+      "id": "recording-stopped",
+      "why": "SELECTED, not authored: the notice the web client shows when the connection was lost and the recording stopped. The sentence is the App's recordingStoppedLinkLoss in all nine locales (same key, same words); the web client has no audio kept on a phone, so recordingStoppedLinkLossKept is deliberately not selected.",
+      "keys": [
+        "recordingStoppedLinkLoss"
+      ]
     }
   ]
 }

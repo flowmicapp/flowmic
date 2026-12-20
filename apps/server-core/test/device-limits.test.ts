@@ -32,6 +32,10 @@ import { BillingService } from '../src/billing/billing-service';
 import { ServerError } from '../src/errors';
 import { createDbConnection } from '../src/db/connection';
 import { deriveKey } from '../src/auth/crypto';
+import type { Socket } from 'socket.io';
+import { RoomStore } from '../src/room/store';
+import { AudioSessionRegistry, audioSessionKey, publishAudioSessions } from '../src/engine/audio-registry';
+import { CLOUD_ROOM_LIVE_SOCKET_CAP, enforceCloudRoomCap } from '../src/socket/handlers/mobile-room-admission';
 
 type Db = ReturnType<typeof createDbConnection>;
 
@@ -593,6 +597,64 @@ describe('GA-16 — the virtual cloud instance is not a user device', () => {
     const second = registry.admitCloudInstance('u1');
     expect(second.pc.id).toBe(first.pc.id);
     expect(second.mobile.id).toBe(first.mobile.id);
+  });
+
+  // card SOLO-SEAT — one seat per (cloud PC row, device_uid), and none of them is a plan slot.
+  it('SOLO-SEAT: each device uid gets its own seat; the same uid its same seat; no uid row [0]', () => {
+    const registry = makeRegistry('saas', 'free');
+    const legacy = registry.admitCloudInstance('u1'); // a NULL-uid row, as every pre-SOLO-SEAT admission made
+    const a = registry.admitCloudInstance('u1', 'mb-aaaaaaaaaaaaaaaa');
+    const b = registry.admitCloudInstance('u1', 'mb-bbbbbbbbbbbbbbbb');
+    expect(new Set([legacy.mobile.id, a.mobile.id, b.mobile.id]).size).toBe(3); // the NULL row is never claimed
+    expect(a.pc.id).toBe(legacy.pc.id);
+    const again = registry.admitCloudInstance('u1', 'mb-aaaaaaaaaaaaaaaa');
+    expect([again.mobile.id, again.token]).toEqual([a.mobile.id, a.token]); // no rotation
+    expect(registry.admitCloudInstance('u1').mobile.id).toBe(legacy.mobile.id); // legacy: row [0]
+    // Three cloud seats and still both real phone slots free; the third real phone is refused.
+    const pc = newPc(registry, 'u1', 1).pc;
+    registry.pairMobile({ ...pairAddr(pc), mobile_name: 'A', user_id: 'u1', device_uid: 'mb-1111111111111111' });
+    registry.pairMobile({ ...pairAddr(pc), mobile_name: 'B', user_id: 'u1', device_uid: 'mb-2222222222222222' });
+    expect(() => registry.pairMobile({ ...pairAddr(pc), mobile_name: 'C', user_id: 'u1' })).toThrow(ServerError);
+  });
+
+  it('SOLO-SEAT: a reconnect stamps a cloud row fill-only, a real PC row as before (overwrite)', () => {
+    const registry = makeRegistry('saas', 'pro');
+    const cloud = registry.admitCloudInstance('u1');
+    registry.reconnectMobile(cloud.token, 'mb-aaaaaaaaaaaaaaaa');
+    registry.reconnectMobile(cloud.token, 'mb-bbbbbbbbbbbbbbbb'); // a second device on the shared legacy token
+    expect(db.mobiles.findById(cloud.mobile.id)?.device_uid).toBe('mb-aaaaaaaaaaaaaaaa');
+    const pc = newPc(registry, 'u1', 1).pc;
+    const real = registry.pairMobile({ ...pairAddr(pc), mobile_name: 'P', user_id: 'u1', device_uid: 'mb-cccccccccccccccc' });
+    registry.reconnectMobile(real.token, 'mb-dddddddddddddddd');
+    expect(db.mobiles.findById(real.mobile.id)?.device_uid).toBe('mb-dddddddddddddddd');
+  });
+
+  it('SOLO-SEAT: the guard of eight evicts the oldest IDLE seat, never a recording one while an idle one exists', () => {
+    type Fake = { id: string; connected: boolean; disconnected: number; handshake: { issued: number }; data: object; disconnect(): void };
+    const sessions = new AudioSessionRegistry();
+    const store = new RoomStore<Socket>();
+    const seat = (i: number): Fake => {
+      const s: Fake = { id: `s${i}`, connected: true, disconnected: 0, handshake: { issued: 1000 + i }, data: {},
+        disconnect() { this.connected = false; this.disconnected += 1; } };
+      publishAudioSessions(s as unknown as Socket, sessions);
+      store.joinMobile('room', `p${i}`, s as unknown as Socket);
+      return s;
+    };
+    const recording = (i: number, s: Fake): void => {
+      const e = sessions.put({ key: audioSessionKey('room', `p${i}`), roomUuid: 'room', pairingId: `p${i}`, socket: s as unknown as Socket, fannedOut: false });
+      (e as { orchestrator: unknown }).orchestrator = {};
+    };
+    const seats = Array.from({ length: CLOUD_ROOM_LIVE_SOCKET_CAP }, (_, i) => seat(i));
+    recording(0, seats[0]!); // the OLDEST seat is the one speaking
+    expect(enforceCloudRoomCap(store, 'room', seats[7] as unknown as Socket)).toEqual([]); // eight is fine
+    const ninth = seat(8);
+    expect(enforceCloudRoomCap(store, 'room', ninth as unknown as Socket)).toEqual(['p1']);
+    expect([seats[0]!.connected, seats[1]!.connected, ninth.connected]).toEqual([true, false, true]);
+    // Every remaining seat recording → the longest-connected goes, the arriving one never does.
+    for (const i of [2, 3, 4, 5, 6, 7]) recording(i, seats[i]!);
+    recording(8, ninth);
+    const tenth = seat(9);
+    expect(enforceCloudRoomCap(store, 'room', tenth as unknown as Socket)).toEqual(['p0']);
   });
 
   // owner 2026-07-27: the default was the bare literal 'Phone', so two paired

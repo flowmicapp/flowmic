@@ -25,7 +25,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { createDbConnection, type DbConnection } from '../src/db/connection';
 import { deriveKey } from '../src/auth/crypto';
 import { makeUsageTracker } from '../src/billing/usage-tracker';
-import { makeForwardingUsageTracker, operationRecordId } from '../src/node/forwarding-usage-tracker';
+import { makeForwardingUsageTracker } from '../src/node/forwarding-usage-tracker';
 import { makeForwardLedger } from '../src/node/forward-ledger';
 import { makeForwardReceiver } from '../src/node/forward-receiver';
 import { claimInCallerTransaction } from '../src/db/repos/usage-effects.repo';
@@ -294,29 +294,20 @@ describe('operation_binding_immutable — a re-send that changed is refused, not
   });
 });
 
-describe('the replica leg — a deterministic key the authority can dedupe', () => {
-  it('🔴 the same operation forwards under the SAME outbox id, and the writer applies it once', () => {
+describe('the replica leg — the writer\'s claim dedupes an operation forwarded twice (NR-208)', () => {
+  it('🔴 the same operation forwarded twice is two records, and the writer charges it once', () => {
     const records: OutboxRecord[] = [];
     const replica = makeForwardingUsageTracker({
       outbox: { enqueue: (r: Omit<OutboxRecord, 'at'>) => { records.push({ at: 0, ...r }); } } as never,
       nodeId: 'node-b',
-      // Deliberately a counter, not randomUUID: if the production code fell back
-      // to `newId()` for an operation-bearing call, the ids below would differ
-      // and this test would say so instead of silently passing on two UUIDs that
-      // happen to look equally opaque.
       newId: (() => { let n = 0; return (): string => `random-${++n}`; })(),
     });
 
     replica.recordSttUsage('u1', { is_byok: false }, 60_000, NO_TEXT_MEASURED, {}, 'op-R', undefined, B);
     replica.recordSttUsage('u1', { is_byok: false }, 60_000, NO_TEXT_MEASURED, {}, 'op-R', undefined, B);
-    expect(records.map((r) => r.id)).toEqual([
-      operationRecordId('u1', 'op-R', 'stt', false),
-      operationRecordId('u1', 'op-R', 'stt', false),
-    ]);
-
-    // Now the writer's side, with its OWN ledger — the one that was already
-    // there. Nothing about `forward-ledger.ts` changed for this card; what
-    // changed is that the key it dedupes on can now repeat (audit E50).
+    // NR-208: one fresh id per call. The transport ledger only drops a re-sent
+    // record; deciding that two calls are one operation is the claim's job.
+    expect(records.map((r) => r.id)).toEqual(['random-1', 'random-2']);
     const ledger = makeForwardLedger(db.raw);
     const authority = replayTracker();
     const apply = (rec: OutboxRecord): string => ledger.once(rec, () => {
@@ -327,13 +318,11 @@ describe('the replica leg — a deterministic key the authority can dedupe', () 
       // second of them is true across paths.
       authority.recordSttUsage(body.user_id, body.engine, body.duration_ms, body.chars, {}, body.operation_id, undefined, body.operation_binding);
     });
-    expect(records.map(apply)).toEqual(['accepted', 'duplicate']);
+    expect(records.map(apply)).toEqual(['accepted', 'accepted']);
     expect(meter().minutes).toBeCloseTo(1, 6);
-  });
-
-  it('the LLM leg gets its own id, so one operation still forwards two effects', () => {
-    expect(operationRecordId('u1', 'op-R', 'stt', false))
-      .not.toBe(operationRecordId('u1', 'op-R', 'llm', false));
+    // A re-send of a stored record (lost ack) is the ledger's duplicate.
+    expect(apply(records[1]!)).toBe('duplicate');
+    expect(meter().minutes).toBeCloseTo(1, 6);
   });
 
   it('a call with no operation keeps its random id — two presses stay two records', () => {
@@ -348,12 +337,6 @@ describe('the replica leg — a deterministic key the authority can dedupe', () 
     expect(records.map((r) => r.id)).toEqual(['random-1', 'random-2']);
   });
 
-  it('the id is injective — a separator inside an id cannot forge a collision', () => {
-    // Percent-encoding, asserted rather than assumed: the whole value of a
-    // deterministic key is that two different triples cannot spell one string.
-    expect(operationRecordId('a|b', 'c', 'stt', false))
-      .not.toBe(operationRecordId('a', 'b|c', 'stt', false));
-  });
 });
 
 describe('retention — the registry forgets, the metering claim does not (book 22 §4.11, NR-138 round 3 B5)', () => {
@@ -397,18 +380,20 @@ describe('audit F1 — one operation, two paths to the writer, one charge', () =
         setHomeNode: () => {},
         setPresence: () => {},
         setPcIdentity: () => {},
+        setPcAbsence: () => {},
       },
     });
     return (rec) => receive([rec], 'node-b');
   }
 
   /** One replica, one call, one durable record — the bytes the writer will see. */
+  let forwardSeq = 0;
   function forwarded(user: string, operation: string, ms: number, is_byok = false): OutboxRecord {
     const records: OutboxRecord[] = [];
     const replica = makeForwardingUsageTracker({
       outbox: { enqueue: (r: Omit<OutboxRecord, 'at'>) => { records.push({ at: 0, ...r }); } } as never,
       nodeId: 'node-b',
-      newId: () => 'never-used-for-an-operation',
+      newId: () => `fwd-${++forwardSeq}`, // NR-208: a fresh id per forwarded call
     });
     replica.recordSttUsage(user, { is_byok }, ms, NO_TEXT_MEASURED, {}, operation, undefined, B);
     return records[0]!;
@@ -477,13 +462,12 @@ describe('audit F1 — one operation, two paths to the writer, one charge', () =
     expect(meter().minutes).toBeCloseTo(2, 6);
   });
 
-  it('the control: a platform-key operation forwarded twice is still deduped', () => {
-    // Without this, the test above would pass on a replica that had simply
-    // stopped deriving a deterministic id at all — which is the defect card PR-2
-    // was written to close (two ids, two claims, two charges).
+  it('the control: a platform-key operation forwarded twice is charged once', () => {
+    // NR-208: two forwarded calls are two records (fresh ids), so the ledger
+    // accepts both; the writer's claim is what keeps it one charge.
     const receive = writerReceive();
     expect(Object.values(receive(forwarded('u1', 'op-P', 60_000)))).toEqual(['accepted']);
-    expect(Object.values(receive(forwarded('u1', 'op-P', 60_000)))).toEqual(['duplicate']);
+    expect(Object.values(receive(forwarded('u1', 'op-P', 60_000)))).toEqual(['accepted']);
     expect(meter().minutes).toBeCloseTo(1, 6);
   });
 

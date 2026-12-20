@@ -164,7 +164,7 @@ void main() {
       .where((File f) => f.path.endsWith('.dart') && RegExp(r'\w+\.buildFromUtterance\(').hasMatch(f.readAsStringSync()))
       .map((File f) => f.uri.pathSegments.last).toSet();
     expect(callers, <String>{'chat_mode_chip.dart', 'chat_utterance_processing.dart',
-      'chat_utterance_settle.dart', 'image_send_controller.dart', 'kept_words_retranscribe.dart',
+      'chat_utterance_settle.dart', 'image_send_local_note.dart', 'kept_words_retranscribe.dart',
       'manual_delivery.dart', 'manual_delivery_noted.dart'});
     // Every known transcript producer names readiness, including the pending
     // reprocess path. Image readiness is pinned at the single store classifier.

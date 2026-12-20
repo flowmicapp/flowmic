@@ -118,6 +118,36 @@ export const PERMANENT = [
       + 'the zh-CN language, not a comment.',
   },
   {
+    path: 'apps/server-core/src/stt/han-pinyin.txt',
+    why: 'GENERATED Han-to-pinyin table (scripts/gen-han-pinyin.mjs, from Unicode Unihan): '
+      + 'the Han characters ARE the data, one line per syllable.',
+  },
+  {
+    path: 'apps/server-core/src/stt/stt-polish-guard-pinyin-data.ts',
+    why: 'GENERATED TypeScript copy of han-pinyin.txt (same bytes, checksum-pinned by '
+      + 'test/stt-polish-guard-phonetic-data.test.ts).',
+  },
+  {
+    path: 'apps/server-core/src/stt/everyday-words.txt',
+    why: 'GENERATED everyday-word list (scripts/gen-everyday-words.mjs, from jieba dict.txt and SCOWL): '
+      + 'the Chinese words ARE the data, one per line.',
+  },
+  {
+    path: 'apps/server-core/src/stt/everyday-words-data.ts',
+    why: 'GENERATED TypeScript copy of everyday-words.txt (same bytes, checksum-pinned by '
+      + 'test/stt-polish-guard-ordinary-list.test.ts).',
+  },
+  {
+    path: 'apps/server-core/src/stt/real-words.txt',
+    why: 'GENERATED real-word list (scripts/gen-real-words.mjs, from SCOWL and jieba dict.txt): '
+      + 'the Chinese words ARE the data, one per line.',
+  },
+  {
+    path: 'apps/server-core/src/stt/real-words-data.ts',
+    why: 'GENERATED TypeScript copy of real-words.txt (same bytes, checksum-pinned by '
+      + 'test/stt-polish-guard-realwords.test.ts).',
+  },
+  {
     path: 'apps/desktop/src/lib/strings/generated/',
     why: 'GENERATED multilingual catalogue (catalogue.g.ts / locales.g.ts / '
       + 'msg.g.ts) compiled from i18n/desktop/*.json by scripts/i18n/gen-desktop-ts.mjs. '
@@ -163,6 +193,10 @@ export const PERMANENT = [
     why: 'Same iOS localized-permission-strings mechanism, Japanese locale — Kanji '
       + 'falls inside the Han range this gate scans for, so it needs the same waiver '
       + 'as zh-Hans.lproj even though the language is not Chinese.',
+  },
+  {
+    path: 'apps/mobile/ios/Runner/zh-Hant.lproj/',
+    why: 'Traditional Chinese iOS permission strings, the same case as zh-Hans.lproj.',
   },
   {
     path: 'packages/protocol/src/locales.ts',

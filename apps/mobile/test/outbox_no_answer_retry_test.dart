@@ -84,6 +84,7 @@ class _Rig {
       blobs: InMemoryOutboxBlobStore(),
       host: host,
       retryLinkUp: () => linkUp,
+      pcAway: (known: () => false, writeRows: (_) {}),
       capacity: capacity,
     );
   }

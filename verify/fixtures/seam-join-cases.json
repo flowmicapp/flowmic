@@ -112,8 +112,8 @@
   {
    "left": "数字１",
    "right": "下",
-   "joiner": " ",
-   "pc_space": true
+   "joiner": "",
+   "pc_space": false
   },
   {
    "left": "année 2026",
@@ -372,6 +372,48 @@
    "right": "",
    "joiner": "",
    "pc_space": true
+  },
+  {
+   "left": "会議は３",
+   "right": "時から",
+   "joiner": "",
+   "pc_space": false
+  },
+  {
+   "left": "０",
+   "right": "x",
+   "joiner": "",
+   "pc_space": false
+  },
+  {
+   "left": "９",
+   "right": "x",
+   "joiner": "",
+   "pc_space": false
+  },
+  {
+   "left": "ＡＢＺ",
+   "right": "x",
+   "joiner": "",
+   "pc_space": false
+  },
+  {
+   "left": "ａｂｚ",
+   "right": "x",
+   "joiner": "",
+   "pc_space": false
+  },
+  {
+   "left": "abc１",
+   "right": "x",
+   "joiner": "",
+   "pc_space": false
+  },
+  {
+   "left": "１２３。",
+   "right": "次",
+   "joiner": "\n",
+   "pc_space": false
   }
  ]
 }

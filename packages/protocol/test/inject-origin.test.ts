@@ -128,3 +128,21 @@ describe('inject_origin — the field-add is ADDITIVE at the event level', () =>
     }
   });
 });
+
+describe('user_resend — additive optional boolean', () => {
+  it('pre-card frame parses to exact own keys without user_resend', () => {
+    const parsed = schema.parse(LEGACY_FRAME);
+    expect(parsed).toEqual(LEGACY_FRAME);
+    expect(Object.keys(parsed)).not.toContain('user_resend');
+  });
+
+  it('accepts booleans verbatim and rejects non-booleans', () => {
+    for (const v of [true, false]) {
+      const parsed = schema.parse({ ...LEGACY_FRAME, user_resend: v });
+      expect(parsed).toEqual({ ...LEGACY_FRAME, user_resend: v });
+    }
+    for (const bad of ['true', 'false', 1, 0, null]) {
+      expect(schema.safeParse({ ...LEGACY_FRAME, user_resend: bad }).success).toBe(false);
+    }
+  });
+});

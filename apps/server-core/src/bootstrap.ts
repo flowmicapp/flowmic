@@ -59,6 +59,7 @@ import { makeSttSessionFactory } from './engine/stt-factory';
 import { AudioSessionRegistry } from './engine/audio-registry';
 import { createComposeFactory } from './compose';
 import { registerConnectionHandlers } from './bootstrap-connection-handlers';
+import { makeWriterSessionCloser } from './socket/session-close';
 import { makeShutdownSequence } from './shutdown';
 import { makeStatusProbes } from './status/status-probes';
 import { loadOrMintLanTlsIdentity } from './lan-tls/cert-store';
@@ -78,9 +79,10 @@ import {
 import type { PaddleClient } from './billing/paddle/client';
 import { resolvePaddleClient } from './billing/paddle/resolve-client';
 import { log } from './log';
+import { dialRoleForMode, setProcessDialRole } from './net/endpoint-dial';
 import { startLatencyReader } from './obs/latency';
 
-export const SERVER_VERSION = '0.3.122';
+export const SERVER_VERSION = '0.5.6';
 
 /** Standalone single-user identity (03 §5.5): ONE local owner, no account layer
  *  mounted, every row in the DB hers. This is the true answer in that mode, not a
@@ -186,6 +188,7 @@ export function tokenLookupOver(db: DbConnection): TokenLookup {
 }
 
 export async function startServer(config: ServerConfig, overrides: BootstrapOverrides = {}): Promise<BootstrapHandle> {
+  setProcessDialRole(dialRoleForMode(config.mode)); // NR-15: LLM dial sites read this (net/endpoint-dial.ts)
   const encryptionKey = deriveKey(config.secret);
   const db = createDbConnection({ dbPath: config.dbPath, encryptionKey });
 
@@ -284,7 +287,7 @@ export async function startServer(config: ServerConfig, overrides: BootstrapOver
   // the one that is NOT per-IP (S2-04's `webRoom`) — in `makeAuthRateLimiters`.
   const {
     register: registerLimiter, siteAnalytics: siteAnalyticsLimiter, password: passwordLimiter,
-    accountMint: accountMintLimiter, verificationLink: verificationLinkLimiter, webRoom: webRoomLimiter,
+    accountMint: accountMintLimiter, verificationLink: verificationLinkLimiter, webRoom: webRoomLimiter, byokTest: byokTestLimiter,
   } = makeAuthRateLimiters(overrides.now);
   // GA-31 QR-code login — one-time, 60 s account grants the console draws as a QR.
   // In-memory by design (a restart invalidating every pending QR is the correct
@@ -467,8 +470,9 @@ export async function startServer(config: ServerConfig, overrides: BootstrapOver
   // writes, and a replica's writes are undone by the next pull, so a replica
   // arms none of them (bootstrap-sweeps.ts header for the two that are not
   // merely wasted).
+  const sessions = makeWriterSessionCloser(registry, log); // NR-233: bound to io below
   const sweeps = startSweepsForBootstrap({
-    config, db, billing, overrides, forwardLedger, nodeRole: nodeRuntime.nodeConfig.role,
+    config, db, billing, overrides, forwardLedger, nodeRole: nodeRuntime.nodeConfig.role, sessions,
   });
   const retention = sweeps.retention;
 
@@ -538,12 +542,13 @@ export async function startServer(config: ServerConfig, overrides: BootstrapOver
     version: SERVER_VERSION,
     standaloneUserId: STANDALONE_USER_ID,
     db,
-    nodeRuntime, quota: quotaGuard,
+    nodeRuntime, quota: quotaGuard, sessions,
     ...(forwardLedger ? { forwardLedger } : {}),
     authService,
     registerLimiter,
     siteAnalyticsLimiter,
     passwordLimiter,
+    byokTestLimiter,
     qrGrants,
     registry,
     store,
@@ -630,6 +635,7 @@ export async function startServer(config: ServerConfig, overrides: BootstrapOver
   });
   ioRef = io; // WP-W1b: arm the console REST settings fan-out hook
   nodeRuntime.revocationFollower?.bindSockets(() => io.of('/').sockets.values()); // REVOKE-PUSH: replica only; starts its loop
+  sessions.bindSockets(() => io.of('/').sockets.values()); // NR-233
   const unwireLlmCapabilityPush = wireLlmCapabilityPush(io, db.settings); // NR-130: the desktop's model-refused line follows the latch
 
   // Truthful acting-user resolution (04 §3.1 / F-2094): standalone collapses to
@@ -688,7 +694,7 @@ export async function startServer(config: ServerConfig, overrides: BootstrapOver
     budgetPusher, registry, store, resolveActingUser, releaseSuppression, pairLimiter, quotaGuard,
     webTrial, // card R-1
     usageTracker, audioRegistry, budgetHeartbeatMs, sttSessionFactory, verificationGraceGuard,
-    composeFactory, injectPending, cloudImages, grantPending, grantLimiter,
+    composeFactory, injectPending, cloudImages, grantPending, grantLimiter, sessions,
     ...(overrides.now ? { now: overrides.now } : {}),
   }));
 

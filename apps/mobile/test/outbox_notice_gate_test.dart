@@ -86,6 +86,7 @@ DeliveryOutbox _box(_Host host) => DeliveryOutbox(
       blobs: newTestOutboxBlobs(),
       host: host,
       retryLinkUp: () => false,
+      pcAway: (known: () => false, writeRows: (_) {}),
     );
 
 Future<OutboxItem?> _enqueue(DeliveryOutbox box, String id) => box.enqueueText(

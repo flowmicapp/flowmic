@@ -111,10 +111,15 @@ section('§2 sidecar byte format — same contract publish.mjs stage() writes');
   assertTrue(line.split('  ').length === 2, 'exactly two spaces as the separator (three parsers split on /\\s+/ and take [0])');
 
   // Two mechanisms answering one question: this asserts the OTHER producer of
-  // the same format still writes it the same way. If publish.mjs's stage() is
-  // ever reformatted, this goes red here rather than at a release.
+  // the same format still writes it the same way. If stage() is ever
+  // reformatted, this goes red here rather than at a release.
   const publishSrc = readFileSync(join(ROOT, 'scripts', 'publish.mjs'), 'utf8');
-  assertTrue(publishSrc.includes('`${hash}  ${name}\\n`'), 'scripts/publish.mjs stage() still writes the identical two-space format');
+  const gatesSrc = readFileSync(join(ROOT, 'scripts', 'publish-apk-gates.mjs'), 'utf8');
+  assertTrue(
+    /import\s*\{[^}]*\bstage\b[^}]*\}\s*from\s*'\.\/publish-apk-gates\.mjs'/s.test(publishSrc),
+    'scripts/publish.mjs imports the shared stage() helper from publish-apk-gates.mjs',
+  );
+  assertTrue(gatesSrc.includes('`${hash}  ${name}\\n`'), 'publish-apk-gates.mjs stage() still writes the identical two-space format');
 }
 
 // ── §3 pack a fixture tree and verify the archive against its source ───────

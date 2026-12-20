@@ -37,6 +37,27 @@ bool _isAbortableTranscriptFrame(String event) =>
 extension PttSessionInbound on PttSession {
   // ─────────────────────────────────────────── inbound dispatch
 
+  void _bindDiscardFence() {
+    articles.attempts.bindDiscardFence(
+      onReplay: _replayFencedFrame,
+      onDropHeld: _dropFencedFrames,
+    );
+  }
+
+  void _replayFencedFrame(Object frame) {
+    if (frame is! EventEnvelope) return;
+    _onIncomingRouted(frame);
+  }
+
+  void _dropFencedFrames(List<Object> dropped) {
+    for (final Object frame in dropped) {
+      diag('ptt.yielded.frame_dropped', <String, Object?>{
+        'event': frame is EventEnvelope ? frame.name : '$frame',
+        'held_until_ack': true,
+      });
+    }
+  }
+
   void _onIncomingRouted(EventEnvelope env) {
     final Object? raw = env.data;
     final Map<String, Object?> data = raw is Map
@@ -94,12 +115,37 @@ extension PttSessionInbound on PttSession {
     // (a flush cap) and engine-status frames in that window, and neither names
     // its session: the error stopped the new long recording. Every stt frame
     // before the ack is the yielded session's.
-    if (articles.attempts.discardingYieldedFrames &&
-        (_isAbortableTranscriptFrame(env.name) ||
-            env.name == FlowMicEvents.sttError ||
-            env.name == FlowMicEvents.sttEngineStatus)) {
-      diag('ptt.yielded.frame_dropped', <String, Object?>{'event': env.name});
-      return;
+    if (env.name == FlowMicEvents.sttFinal) {
+      final SttFinal? f = SttFinal.tryFromJson(data);
+      final String? frameId = f?.coverage?.attemptId;
+      final String? currentWire = articles.attempts.wireEchoId(
+        liveAttemptId: audio.retainedAudio?.liveAttempt?.attemptId,
+      );
+      if (currentWire != null && frameId == currentWire) {
+        articles.attempts.releaseDiscardFence();
+      } else if (articles.attempts.isDiscardedAttempt(frameId) ||
+          articles.attempts.discardingYieldedFrames) {
+        diag('ptt.yielded.frame_dropped', <String, Object?>{'event': env.name});
+        return;
+      }
+    } else if (articles.attempts.discardingYieldedFrames) {
+      if (env.name == FlowMicEvents.sttError ||
+          env.name == FlowMicEvents.sttEngineStatus) {
+        if (articles.attempts.holdControlFrameIfLive(env)) {
+          return;
+        }
+        diag('ptt.yielded.frame_dropped', <String, Object?>{'event': env.name});
+        return;
+      }
+      if (_isAbortableTranscriptFrame(env.name)) {
+        diag('ptt.yielded.frame_dropped', <String, Object?>{'event': env.name});
+        return;
+      }
+      if (env.name == FlowMicEvents.audioAutoStopped &&
+          !articles.attempts.holdingLiveControl) {
+        diag('ptt.yielded.frame_dropped', <String, Object?>{'event': env.name});
+        return;
+      }
     }
     switch (env.name) {
       case FlowMicEvents.sttInterim:
@@ -289,6 +335,23 @@ extension PttSessionInbound on PttSession {
           endpoint: reconnect.url ?? '',
           pcId: pcId,
         );
+        // KL-3 — which engine this route answers with, and the one the live
+        // recording was made for (session/route_engine_watch.dart).
+        routeEngine.observe(data,
+            channel: routeChannelWire(serverChannel.value), pc: pcMachineUid);
+        final String? engine = RouteEngineWatch.providerOf(data);
+        // Only stamp a recording while this press owns an open live session:
+        // spill.liveAttempt is created inside await audio.start(...) before
+        // pttDown enters recording/processing, so a late frame from press 1
+        // arriving during idle/justDone or after cancel would stamp press 2.
+        final bool inLiveSession = !recoveryOwnsSession &&
+            !fsm.utteranceCancelled &&
+            (fsm.session == SessionState.recording ||
+                fsm.session == SessionState.processing);
+        if (engine != null && inLiveSession) {
+          audio.retainedAudio
+              ?.noteLiveSnapshotEntryOnce(kConfigSnapshotRouteEngine, engine);
+        }
         break;
       case FlowMicEvents.sysPing:
         handleSysPing(transport: transport, data: data);
@@ -333,6 +396,10 @@ extension PttSessionInbound on PttSession {
       // recovery is unchanged and real: ReconnectCoordinator replays the whole
       // 30 s ring on every reconnect and the server dedupes by seq.
       case FlowMicEvents.audioAutoStopped:
+        // Replay any held live errors/engine-status before closing PTT so a
+        // latched refusal settles immediately instead of timing out in processing,
+        // and subsequent untagged finals are not dropped.
+        articles.attempts.releaseDiscardFence();
         // Server hit the 5-min hard limit / disconnect: fence local capture so
         // the FSM is not stranded in RECORDING (no silent failure) AND raise a
         // user-visible signal — a recording that stops on its own must be told

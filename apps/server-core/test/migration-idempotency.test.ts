@@ -1049,9 +1049,11 @@ describe('migration idempotency', () => {
       // this card that forces a two-node deploy window — `replica-puller.ts`
       // copies this table by column POSITION, so a writer with fifteen and a
       // replica with fourteen fails the whole pull.
-      'channel', 'delivered_chars', 'id', 'integrator_key_id', 'is_byok', 'kind', 'occurred_at',
-      'outcome', 'payer_reason', 'refused_user_id', 'speaker_ref', 'stt_ms', 'tokens_in',
-      'tokens_out', 'transcript_chars', 'user_id',
+      // NR-150 (2026-12-16): operation / recording / attempt / session kind — copied identifiers, NULL when the
+      // metered frame named none (db/schema-usage-events.ts argues them).
+      'attempt_id', 'channel', 'delivered_chars', 'id', 'integrator_key_id', 'is_byok', 'kind', 'occurred_at',
+      'operation_id', 'outcome', 'payer_reason', 'recording_id', 'refused_user_id', 'session_kind', 'speaker_ref',
+      'stt_ms', 'tokens_in', 'tokens_out', 'transcript_chars', 'user_id',
     ]);
 
     // ④ FK CASCADE to users, and it really fires (FKs are ON — openDatabase).

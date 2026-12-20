@@ -35,6 +35,8 @@
 // so the two collaborators the moved bodies read — `_healthRead` and
 // `probeTimeout` — are declared here as abstract getters and satisfied by the
 // fields still declared over there. **Any difference beyond that is a bug.**
+// (NR-271, 2026-12-16: `followNetwork`, `noteNetworkLost` and `dispose` were
+// added after the move; they are new, not moved.)
 part of 'connections_controller.dart';
 
 /// The list domain's reach half. Mixed into [ConnectionsController]; not usable
@@ -47,6 +49,51 @@ mixin ConnectionsReachHost on ChangeNotifier {
 
   /// Supplied by [ConnectionsController]: the per-probe budget.
   Duration get probeTimeout;
+
+  /// NR-271 — the phone's interface edges (`network_watch.dart`), wired once at
+  /// the composition root (main.dart). Lost ⇒ [noteNetworkLost]; back ⇒ ask
+  /// every known address again now rather than at the next 15 s round, so a
+  /// brief Wi-Fi↔cellular gap does not leave rows on 「offline」 after the link
+  /// is back. Reach only: presence keeps its own round, and the row's face
+  /// reads reach first (`instanceLivenessFaceOf`).
+  void followNetwork({required Stream<void> lost, required Stream<void> returned}) {
+    _netCancels
+      ..add(lost.listen((_) => noteNetworkLost()).cancel)
+      ..add(returned.listen((_) => _reprobeKnownReach()).cancel);
+  }
+
+  void _reprobeKnownReach() {
+    for (final String endpoint in _reach.keys.toList()) {
+      if (_probing.add(endpoint)) _probeOne(endpoint).ignore();
+    }
+  }
+
+  final List<Future<void> Function()> _netCancels = <Future<void> Function()>[];
+
+  /// NR-271 — the platform reports no network interface at all. That is a
+  /// measurement, not a missing answer: no address can be reached, so every
+  /// endpoint is `offline` now (a CONCLUSIVE face, so the liveness hold takes it
+  /// at once instead of holding 「online」 for up to 45 s). The miss counter is
+  /// set at the threshold so the failing rounds that follow stay `offline`; the
+  /// first successful probe clears it ([_reachVerdict]).
+  void noteNetworkLost() {
+    if (_reach.isEmpty) return;
+    for (final String endpoint in _reach.keys.toList()) {
+      _reach[endpoint] = InstanceReach.offline;
+      _reachMisses[endpoint] = kReachMissesBeforeOffline;
+    }
+    diag('reach.network_lost', <String, Object?>{'endpoints': _reach.length});
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    for (final Future<void> Function() cancel in _netCancels) {
+      cancel().ignore();
+    }
+    _netCancels.clear();
+    super.dispose();
+  }
 
   final Map<String, InstanceReach> _reach = <String, InstanceReach>{};
   /// v0.2.3 / RV-54 — last SUCCESSFUL `/api/health.mode` per endpoint.

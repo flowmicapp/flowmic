@@ -56,6 +56,34 @@ void main() {
     expect(f.polishReason, isNull);
   });
 
+  test('LAT-3: skipped + not_needed keeps reason and produces same badge as applied', () {
+    final SttFinal applied = SttFinal.tryFromJson(
+      _finalJson(polish: 'applied'),
+    )!;
+    final SttFinal notNeeded = SttFinal.tryFromJson(
+      _finalJson(polish: 'skipped', polishReason: 'not_needed'),
+    )!;
+    expect(notNeeded.polish, SttPolish.skipped);
+    expect(notNeeded.polishReason, 'not_needed');
+
+    final PolishBadge? appliedBadge = PolishBadge.fromFinal(applied);
+    final PolishBadge? notNeededBadge = PolishBadge.fromFinal(notNeeded);
+    expect(appliedBadge, isNull);
+    expect(notNeededBadge, equals(appliedBadge));
+    expect(notNeededBadge?.needsUserFix ?? false, isFalse);
+  });
+
+  test('LAT-3 regression pin: skipped + unknown reason still falls back to PolishBadge.skipped', () {
+    final SttFinal f = SttFinal.tryFromJson(
+      _finalJson(polish: 'skipped', polishReason: 'future_reason'),
+    )!;
+    expect(f.polish, SttPolish.skipped);
+    expect(f.polishReason, isNull);
+    final PolishBadge? badge = PolishBadge.fromFinal(f);
+    expect(badge, PolishBadge.skipped);
+    expect(badge!.needsUserFix, isFalse);
+  });
+
   test('polishSkipped badge matches AppStrings in en and zh-CN', () {
     final AppStrings zhCnStrings = AppStrings.of(AppLocale.zh);
     final AppStrings enStrings = AppStrings.of(AppLocale.en);

@@ -92,7 +92,7 @@ export const ZH_TW: WebMessages = {
   "continuousStop": "停止",
   "admissionUnverifiableNotice": "目前無法確認此連線——正在自動重試。",
   "admissionRefusedUnknownCode": "電腦拒絕了這次連線（{code}）。請重新掃碼配對。",
-  "guideStatusPcOtherAccount": "這臺電腦現在屬於另一個帳號，請重新配對。它開著、也沒壞——只是不再為這條配對作答了。",
+  "guideStatusPcOtherAccount": "這臺電腦現在屬於另一個帳號，請重新配對。電腦本身開著且運作正常，只是不再認得這組配對。",
   "pcOtherAccountChip": "電腦屬於其他帳號",
   "sessionNotSavedNotice": "本次轉錄不會儲存，關閉頁面就沒有了。",
   "pairScanForeign": "這不是 FlowMic 配對碼，請掃電腦上的那張",
@@ -409,4 +409,5 @@ export const ZH_TW: WebMessages = {
   "pcAdmissionRefusalNote_INJECT_TARGET_NOT_READY": "目標尚未就緒，此項目已保留在佇列中，稍後將自動重試。",
   "sttStallIntegratorQuotaExceeded": "這個網站的語音轉寫額度已用完，這段錄音沒有轉成文字",
   "integratorVoiceUnavailable": "這個頁面無法使用語音輸入。",
+  "recordingStoppedLinkLoss": "連線已中斷，錄音已停止",
 };

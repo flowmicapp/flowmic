@@ -74,6 +74,9 @@ class ManualDelivery {
   final ComposeGate _gate;
   final Duration _resultTimeout;
 
+  /// Effective per-delivery verdict watchdog duration.
+  Duration get resultTimeout => _resultTimeout;
+
   int _seq = 0;
 
   /// v0.2.8 — the local watchdog this path never had.
@@ -105,6 +108,16 @@ class ManualDelivery {
   /// slot for the app — the banner's resend (重发) puts N of them on the wire
   /// in a single press.
   final List<_InFlightSend> _inFlight = <_InFlightSend>[];
+  final Set<String> _reinjectInFlight = <String>{};
+
+  bool beginReinject(String entryId) => _reinjectInFlight.add(entryId);
+  void endReinject(String entryId) => _reinjectInFlight.remove(entryId);
+
+  bool hasInFlightWithDifferentRequestId(String entryId, String requestId) =>
+      _inFlight.any(
+        (_InFlightSend s) =>
+            s.covered.contains(entryId) && s.requestId != requestId,
+      );
 
   /// The last ComposeBand failure, held until the user dismisses it. A delivery
   /// that did not happen must stay visible (no silent failure — 没有静默失败).
@@ -641,8 +654,16 @@ class ManualDelivery {
   /// Arm the in-flight claim so ONE inject:result settles every row this send
   /// covered. Body moved to manual_delivery_result.dart (800-line cap); header
   /// there.
-  void armInFlight(String requestId, List<String> settle) =>
-      runArmInFlight(this, requestId, settle);
+  void armInFlight(
+    String requestId,
+    List<String> settle, {
+    bool raiseOnTimeout = true,
+  }) => runArmInFlight(
+    this,
+    requestId,
+    settle,
+    raiseOnTimeout: raiseOnTimeout,
+  );
 
   /// NR-286 — the claim for a frame the QUEUE put out; quiet when its rows
   /// already show no-answer. Body + rule in manual_delivery_result.dart.
@@ -651,12 +672,20 @@ class ManualDelivery {
 
   /// Release every watchdog timer. Body moved to manual_delivery_result.dart
   /// (800-line cap); header there.
-  void dispose() => disposeInFlightClaims(this);
+  void dispose() {
+    _reinjectInFlight.clear();
+    disposeInFlightClaims(this);
+  }
 
-  /// Route ONE inbound inject:result to the row(s) it settles. Body moved to
-  /// manual_delivery_result.dart (800-line cap); header there.
   void applyInjectResult(InjectResult r, TimelineStore store) =>
       runApplyInjectResult(this, r, store);
+
+  void settleKnownCovered(
+    String requestId,
+    List<String> covered,
+    InjectResult r,
+    TimelineStore store,
+  ) => runSettleKnownCovered(this, requestId, covered, r, store);
 
   /// One of the four QuickAction keys (⏎ ⌫ ↶ ✕). These act on the PC's FOCUSED
   /// window — they are not local editing. Returns whether the frame left the

@@ -61,6 +61,7 @@ import protocolGeneratedFresh from './protocol-generated-fresh.mjs';
 import spokenLangsMirror from './spoken-langs-mirror.mjs';
 import mobileWebTokensMirror from './mobile-web-tokens-mirror.mjs';
 import sitePathAllowlistMirror from './site-path-allowlist-mirror.mjs';
+import noCopyPlaceholder from './no-copy-placeholder.mjs';
 
 const LINTS = [
   { name: 'protocol-whitelist', run: protocolWhitelist },
@@ -105,6 +106,7 @@ const LINTS = [
   { name: 'spoken-langs-mirror', run: spokenLangsMirror },
   { name: 'mobile-web-tokens-mirror', run: mobileWebTokensMirror },
   { name: 'site-path-allowlist-mirror', run: sitePathAllowlistMirror },
+  { name: 'no-copy-placeholder', run: noCopyPlaceholder },
 ];
 
 const COLOR = process.stdout.isTTY && !process.env.NO_COLOR;

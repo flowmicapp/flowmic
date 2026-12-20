@@ -42,6 +42,7 @@
 import 'package:flutter/material.dart' hide ConnectionState;
 
 import '../session/chat_controller.dart';
+import '../float/float_surface.dart';
 import '../session/instance_probe.dart';
 import '../session/pc_presence.dart';
 import '../settings/app_strings.dart';
@@ -64,6 +65,8 @@ class ChatHeader extends StatelessWidget {
     required this.onOpenSettings,
     this.onClearHistory,
     this.hasUpdate = false,
+    this.floatSurface,
+    this.onToggleFloat,
   });
 
   final ChatController controller;
@@ -82,6 +85,8 @@ class ChatHeader extends StatelessWidget {
   /// `null` hides the back affordance (the home-rooted variant).
   final VoidCallback? onBack;
   final VoidCallback? onOpenSettings;
+  final FloatSurface? floatSurface;
+  final VoidCallback? onToggleFloat;
 
   /// REQ-12-02 (owner 2026-08-12): 「转录界面增加一键清空历史记录按钮，与设置按钮
   /// 摆一起」("add a one-tap clear-history button to the transcription
@@ -416,6 +421,17 @@ class ChatHeader extends StatelessWidget {
               // while **the name cannot**.
               // ⚠️ Whoever wants to move it back to row 1 must first go read
               // how that 202.5px number was calculated.
+              if (floatSurface != null && floatSurface!.overlaySupported) ...<Widget>[
+                const SizedBox(width: 2),
+                _FloatBubbleHeaderButton(
+                  active: floatSurface!.active,
+                  enabled: floatSurface!.active || controller.canPtt,
+                  tooltip: floatSurface!.active
+                      ? strings.floatExitTooltip
+                      : strings.floatEntryTooltip,
+                  onTap: onToggleFloat,
+                ),
+              ],
               if (onClearHistory != null) ...<Widget>[
                 const SizedBox(width: 2),
                 InkWell(
@@ -491,4 +507,50 @@ class ChatHeader extends StatelessWidget {
       style: TextStyle(color: fg, fontSize: 10, fontWeight: FontWeight.w600),
     ),
   );
+}
+
+class _FloatBubbleHeaderButton extends StatelessWidget {
+  const _FloatBubbleHeaderButton({
+    required this.active,
+    required this.enabled,
+    required this.tooltip,
+    required this.onTap,
+  });
+
+  final bool active;
+  final bool enabled;
+  final String tooltip;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final Color iconColor = active
+        ? FlowMicColors.brand
+        : (enabled ? FlowMicColors.t2 : FlowMicColors.t3);
+    return Semantics(
+      button: true,
+      enabled: enabled,
+      toggled: active,
+      label: tooltip,
+      child: Tooltip(
+        message: tooltip,
+        child: InkWell(
+          key: const ValueKey<String>('chat.floatBubble'),
+          onTap: enabled ? onTap : null,
+          borderRadius: BorderRadius.circular(10),
+          child: SizedBox(
+            width: 40,
+            height: 40,
+            child: Icon(
+              active
+                  ? Icons.picture_in_picture_alt
+                  : Icons.picture_in_picture_alt_outlined,
+              size: 18,
+              color: iconColor,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }

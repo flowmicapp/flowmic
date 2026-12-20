@@ -71,7 +71,7 @@
 	<key>NSMicrophoneUsageDescription</key>
 	<string>FlowMic uses the microphone to turn what you say into text. The text is typed into your computer or saved as a note on your phone.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>FlowMic reads only the photo you pick to send it to your computer or save it on your phone.</string>
+	<string>FlowMic reads only the photos you pick to send them to your computer or save them on your phone.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

@@ -89,7 +89,7 @@ let suppression: ReleaseSuppression;
 let clock = 1_700_000_000_000;
 
 function wirePc(socket: FakeSocket): FakeSocket {
-  registerPcHandlers(socket as unknown as Socket, { writerOnly: NODE_CAN_WRITE,
+  registerPcHandlers(socket as unknown as Socket, { sessions: { closeRotated: () => ({ evicted: 0, pairings: [], pcs: [] }) }, pcAbsence: { note: () => {}, clear: () => {} }, writerOnly: NODE_CAN_WRITE,
     io: {} as Server,
     registry,
     store,
@@ -100,7 +100,7 @@ function wirePc(socket: FakeSocket): FakeSocket {
 }
 
 function wireMobile(socket: FakeSocket): FakeSocket {
-  registerMobileHandlers(socket as unknown as Socket, { writerOnly: NODE_CAN_WRITE,
+  registerMobileHandlers(socket as unknown as Socket, { sessions: { closeRotated: () => ({ evicted: 0, pairings: [], pcs: [] }) }, writerOnly: NODE_CAN_WRITE,
     io: {} as Server,
     registry,
     store,
@@ -419,5 +419,63 @@ describe('GA-18 — expires_in_ms comes from the short-code governor', () => {
     clock += 60_001;
     expect(registry.shortCodeExpiresInMs(pcId)).toBe(0);
     expect(registry.isCodeActive(pcId)).toBe(false);
+  });
+});
+
+// NR-20 — the two hold-out refusals write a line, and a retrying phone cannot
+// flood the log with it: lines for the 1st, 2nd, 4th, 8th … refusal of a window.
+describe('NR-20 — hold-out refusals are logged, bounded per window', () => {
+  async function heldOutLines(run: () => Promise<void>): Promise<Record<string, unknown>[]> {
+    const { log } = await import('../src/log');
+    const { vi } = await import('vitest');
+    const info = vi.spyOn(log, 'info').mockImplementation(() => {});
+    try {
+      await run();
+      return info.mock.calls.filter((c) => c[0] === 'mobile:reconnect refused').map((c) => c[1] as Record<string, unknown>);
+    } finally {
+      info.mockRestore();
+    }
+  }
+
+  it('"pairing frozen" (PAIR_RELEASED): five retries in one window write three lines', async () => {
+    const { phones, pcSock, pc } = pcWithPhones('default', 'PC-A', PC_A_INSTANCE, ['Pixel 9']);
+    const phone = phones[0]!;
+    await pcSock.invoke('pc:release-mobile', { mobile_id: phone.mobile.id });
+    const back = wireMobile(new FakeSocket('sock-phone-again'));
+    const lines = await heldOutLines(async () => {
+      for (let i = 0; i < 5; i++) {
+        expect((await back.invoke('mobile:reconnect', { token: phone.token })).error).toBe('PAIR_RELEASED');
+      }
+    });
+    expect(lines.map((l) => l.refusals_this_window)).toEqual([1, 2, 4]);
+    expect(lines[0]).toMatchObject({
+      code: 'PAIR_RELEASED', origin: 'suppression', pairing_id: phone.mobile.id, pc_id: pc.id,
+      kind: 'mobile', retry_after_ms: RELEASE_SUPPRESS_MS, credential: 'none',
+    });
+    expect(JSON.stringify(lines)).not.toContain(phone.token);
+  });
+
+  it('"taken over by another phone" (PC_BUSY): the contender refusal opens a window and is logged', async () => {
+    const { phones, pc } = pcWithPhones('default', 'PC-A', PC_A_INSTANCE, ['Pixel 9', 'iPhone']);
+    const second = phones[1]!;
+    const back = wireMobile(new FakeSocket('sock-second-again'));
+    const lines = await heldOutLines(async () => {
+      for (let i = 0; i < 3; i++) {
+        expect((await back.invoke('mobile:reconnect', { token: second.token })).error).toBe('PC_BUSY');
+      }
+    });
+    expect(lines.map((l) => [l.origin, l.refusals_this_window])).toEqual([['contender', 1], ['suppression', 2]]);
+    expect(lines[0]).toMatchObject({
+      code: 'PC_BUSY', pairing_id: second.mobile.id, pc_id: pc.id, retry_after_ms: BUSY_SUPPRESS_MS,
+    });
+  });
+
+  it('a new window starts the count again', () => {
+    const s = new ReleaseSuppression(() => clock);
+    s.suppress('p1', 'busy');
+    expect([s.noteRefusal('p1'), s.noteRefusal('p1')]).toEqual([1, 2]);
+    s.suppress('p1', 'manual');
+    expect(s.noteRefusal('p1')).toBe(1);
+    expect(s.noteRefusal('never-held')).toBe(0);
   });
 });

@@ -1,10 +1,12 @@
 // FlowMic release publisher (owner 2026-07-27).
 //
 // Assembles ./publish from artifacts that are ALREADY BUILT — it never builds, so
-// it can never paper over a stale binary. Run it after `pnpm tauri:build`; the
-// bundle guard (apps/desktop/scripts/verify-bundle.mjs) has already refused a
-// stale exe by then, and this script re-checks the same markers on what it copies
-// because ./publish is where every install/distribution starts from
+// it can never paper over a stale binary. Run it after `pnpm tauri:build` (or
+// `bash scripts/linux-jammy-build.sh` on Linux); the bundle guard
+// (apps/desktop/scripts/verify-bundle.mjs) has already refused a stale exe by
+// then, and this script re-checks the same markers (plus Ubuntu 22.04 symbol
+// ceilings on Linux) on what it copies because ./publish is where every
+// install/distribution starts from
 // (13 §4 lesson: always take installers from the publish directory, never a build/ tree).
 //
 // ⚠️ ./publish IS A PRODUCT DIRECTORY, NOT A RUN DIRECTORY (RV-73, owner
@@ -29,39 +31,39 @@
 // src-tauri/src/main.rs) and it spawns the sidecar with CREATE_NO_WINDOW (see
 // sidecar/io.rs), so nothing in the chain owns a console.
 
-import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { BUNDLED_NODE, hostPlatformKey } from './vendor/bundled-node.mjs';
 import {
-  verifyApkVersion,
-  verifyApkTargetSdk,
-  verifyApkCarriesSelfUpdate,
-  verifyApkDisclosureCopy,
+  stage as stageFile,
+  stageAndroidApk,
 } from './publish-apk-gates.mjs';
 import { verifyArtifactsCarryNoLanIp } from './publish-lan-ip-gate.mjs';
 import { verifyCopyAudited } from './copy-scent-receipt.mjs';
 import { verifyNoticeCurrent } from './publish-notice-gate.mjs';
 import { verifyDiskHeadroom } from './publish-disk-space-gate.mjs';
-import { removeAllExcept, verifyAdoptedArtifactsSurvive } from './publish-adopted-artifact-gate.mjs';
+import { applyLinuxAdoptedDisposition, hostRoundPlatform, removeAllExcept, verifyAdoptedArtifactsSurvive } from './publish-adopted-artifact-gate.mjs';
 import { verifyLinuxZipsHaveNoDevCopy } from './linux-dev-copy-gate.mjs';
-import { publishPortableArchive, stagePortableSherpaAddon } from './publish-portable-archive.mjs';
+import { publishPortableArchive } from './publish-portable-archive.mjs';
 import { readValidReceipt, reuseBanner } from './gate-receipt.mjs';
 import {
-  APK_CONTROL_MARKER,
   DESKTOP_BUILD_COMMAND,
   EXE_CONTROL_MARKER,
-  MOBILE_BUILD_COMMAND,
   resolveGatedSha,
   verifyArtifactBuildSha,
 } from './build-stamp/artifact-sha-gate.mjs';
-import { portableReadmeText, releaseFolderReadmeText } from './publish-portable-readme.mjs';
+import { releaseFolderReadmeText } from './publish-portable-readme.mjs';
 import { FREEZE_FLAG, freezeNotice } from './publish-freeze-round.mjs';
 import { DEFERRED_FLAG, deferredNotice } from './publish-manifest-deferred.mjs';
 import { publishArgvRefusal } from './publish-argv.mjs';
 import { PORTABLE_MAIN_EXE, verifyWindowsArtifactsSigned } from './windows-signature-gate.mjs';
+import {
+  assembleWindowsPortableTree,
+  listVersionedMsis,
+  verifyShippedReadmeVersion,
+  verifyWindowsBuildInputs,
+} from './publish-windows-gates.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const DESKTOP = join(ROOT, 'apps', 'desktop');
@@ -79,8 +81,7 @@ const VERSION = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).ver
 let failed = false;
 const fail = (m) => { console.error(`✗ ${m}`); failed = true; };
 const ok = (m) => console.log(`✓ ${m}`);
-const sha256 = (p) => createHash('sha256').update(readFileSync(p)).digest('hex');
-const mb = (p) => (statSync(p).size / 1024 / 1024).toFixed(1);
+const stage = (src, destDir, destName = null) => stageFile(src, destDir, destName, ok);
 
 // ── S7 (0.3.0): manifest-before-artifacts, enforced not remembered ──────────
 //
@@ -131,7 +132,8 @@ const MANIFEST_DEFERRED = process.argv.includes(DEFERRED_FLAG);
 // Gate 0's minutes — and the disk one precedes the first byte this process
 // writes. Measurements, thresholds and refusal texts live in the two modules.
 if (!verifyDiskHeadroom(ROOT, fail, ok)) process.exit(1);
-const adoptedPre = verifyAdoptedArtifactsSurvive({ outDir: OUT, version: VERSION });
+const ROUND_PLAT = hostRoundPlatform();
+const adoptedPre = verifyAdoptedArtifactsSurvive({ outDir: OUT, version: VERSION, roundPlatform: ROUND_PLAT });
 if (adoptedPre.refusal) { fail(adoptedPre.refusal); process.exit(1); }
 ok(adoptedPre.notice);
 
@@ -206,109 +208,21 @@ verifyNoticeCurrent(ROOT, ok);
 // scripts/publish-apk-gates.mjs — extracted so this file stays under the
 // 800-line cap (same precedent as publish-portable-archive.mjs for UP-9).
 
-function stage(src, destDir, destName = null) {
-  const name = destName ?? src.split(/[\\/]/).pop();
-  const dest = join(destDir, name);
-  copyFileSync(src, dest);
-  const hash = sha256(dest);
-  writeFileSync(`${dest}.sha256`, `${hash}  ${name}\n`);
-  ok(`${name}  (${mb(dest)} MB)  ${hash.slice(0, 8)}…`);
-  return { name, hash, dest };
-}
-
+const gated = resolveGatedSha({ root: ROOT });
 if (process.platform === 'linux') {
   const { publishLinuxArtifacts } = await import('./publish-linux.mjs');
-  publishLinuxArtifacts({ root: ROOT, outDir: OUT, version: VERSION, log: ok });
-} else {
-// ── preflight: refuse to publish a stale or incomplete build ────────────────
-const exePath = join(RELEASE, 'flowmic-desktop.exe');
-const serverJs = join(TAURI, 'resources', 'server.js');
-const serverPkg = join(TAURI, 'resources', 'package.json');
-const stagedNode = join(TAURI, 'resources', 'node.exe');
-if (!existsSync(exePath)) fail(`no ${exePath} — run \`pnpm --filter @flowmic/desktop tauri:build\` first`);
-if (!existsSync(serverJs)) fail(`no ${serverJs} — run \`pnpm --filter @flowmic/desktop build:sidecar\` first`);
-if (!existsSync(serverPkg)) fail(`no ${serverPkg} ({"type":"module"}) — run \`pnpm --filter @flowmic/desktop build:sidecar\` first`);
-if (!existsSync(stagedNode)) fail(`no ${stagedNode} — run \`pnpm --filter @flowmic/desktop build:sidecar\` first`);
-const noticeSrc = join(ROOT, 'NOTICE');
-if (!existsSync(noticeSrc)) fail(`no ${noticeSrc} — run \`node scripts/generate-notice.mjs\` first (Gate 0b above should have already caught this)`);
-if (failed) process.exit(1);
-
-// ── GATE 0c: staged node.exe IS the pinned runtime (card IT-27) ────────────
-//
-// apps/desktop/scripts/verify-bundle.mjs already enforces this at BUILD time
-// (`pnpm --filter @flowmic/desktop tauri:build`): it reads scripts/vendor/
-// bundled-node.mjs (the SSOT declaring version + byte count + sha256 for the
-// Node runtime this platform ships) and hashes the staged binary against it —
-// not `existsSync`, because a truncated or wrong-architecture file "exists"
-// just as confidently as a correct one, and not version-only, because a
-// differently-built copy answers `-v` identically (appending one byte to the
-// staged binary leaves `node -v` saying the same thing; only the hash moves).
-//
-// That build-time gate only runs on whatever machine ran tauri:build. This
-// repo already has two developer machines whose staged node.exe disagree
-// (v22.22.3 / 86,969,160 B here vs v24.15.0 / 91,694,408 B there — see
-// docs/archive/strategy/2026-08-05-local-crosscheck-of-remote-window.md §4), and
-// nothing stopped a ./publish run from staging a node.exe that build gate
-// never re-examined — a leftover from an older checkout, a half-finished
-// re-stage, anything that leaves the right FILENAME in place with the wrong
-// BYTES. Re-verified here for the same reason the frontend/server.js content
-// markers just below are re-verified here: "a publish step that trusts an
-// earlier step is how a stale binary reaches the owner" (the 2026-07-26
-// incident this whole preflight section exists to end).
-//
-// Deliberately reads the SAME declaration verify-bundle.mjs reads (imported
-// above), rather than re-deriving what the pin "should" be — one answer to
-// "what Node do we ship", asked twice, not two answers that could drift
-// apart. Not a subprocess call to verify-bundle.mjs: that script also asserts
-// dist/NOTICE and the exe/sidecar content markers, which are their own
-// build-time concerns with their own preconditions (a staged dist/NOTICE
-// this script never requires) — invoking it wholesale here would make
-// publish depend on state this card was never asked to gate. The runtime's
-// version-usability floor (node:sqlite needs ≥ 22.13) is likewise a build-
-// time question, already enforced there; what belongs at the publish
-// boundary is the same question every other Gate 0 check asks: is what is
-// ABOUT TO SHIP actually the thing the repo declares it to be.
-{
-  const platformKey = hostPlatformKey();
-  const pin = BUNDLED_NODE[platformKey];
-  if (!pin) {
-    fail(`no pinned Node runtime declared for ${platformKey} in scripts/vendor/bundled-node.mjs — cannot verify what is about to be published`);
-  } else {
-    const stagedBytes = readFileSync(stagedNode);
-    const actualBytes = statSync(stagedNode).size;
-    const actualSha256 = createHash('sha256').update(stagedBytes).digest('hex');
-    const problems = [];
-    if (actualBytes !== pin.bytes) problems.push(`bytes: staged=${actualBytes} declared=${pin.bytes}`);
-    if (actualSha256 !== pin.sha256) problems.push(`sha256: staged=${actualSha256} declared=${pin.sha256}`);
-    if (problems.length > 0) {
-      fail(
-        `${stagedNode} is NOT the runtime scripts/vendor/bundled-node.mjs declares for ${platformKey} (${pin.version}) — ${problems.join('; ')}.\n` +
-          `    ./NOTICE tells users we ship ${pin.version}; publishing a different binary makes that a false statement.\n` +
-          `    Re-run \`pnpm --filter @flowmic/desktop tauri:build\` (its verify-bundle.mjs gate exists to catch exactly this)\n` +
-          `    before publishing again. If the pin is meant to move, update scripts/vendor/bundled-node.mjs and re-run\n` +
-          `    \`node scripts/generate-notice.mjs\` first.`,
-      );
-    } else {
-      ok(`staged node.exe IS the pinned ${platformKey} runtime (${pin.version}, sha256 ${actualSha256.slice(0, 8)}…)`);
-    }
+  publishLinuxArtifacts({ root: ROOT, outDir: OUT, version: VERSION, expectedBuildSha: gated.sha, log: ok });
+  stageAndroidApk({ root: ROOT, outDir: OUT, version: VERSION, gated, fail, ok });
+  if (failed) {
+    console.error('\n✗ publish FAILED');
+    process.exit(1);
   }
-}
-if (failed) process.exit(1);
-
-// The same content markers verify-bundle.mjs asserts, re-checked on the artifact
-// actually being published — a publish step that trusts an earlier step is how a
-// stale binary reaches the owner (the 2026-07-26 incident).
-const exeBuf = readFileSync(exePath);
-const assetDir = join(DESKTOP, 'dist', 'assets');
-const mainAsset = existsSync(assetDir) ? readdirSync(assetDir).find((f) => f.startsWith('main-') && f.endsWith('.js')) : null;
-if (!mainAsset) fail('no dist/assets/main-*.js — frontend not built');
-else if (!exeBuf.includes(Buffer.from(mainAsset))) fail(`exe does not embed the current frontend (${mainAsset}) — stale binary`);
-else ok(`exe embeds the current frontend (${mainAsset})`);
-for (const marker of ['stt:refined', 'PC_BUSY']) {
-  if (readFileSync(serverJs).includes(Buffer.from(marker))) ok(`sidecar carries ${marker}`);
-  else fail(`sidecar LACKS ${marker} — stale server.js`);
-}
-if (failed) process.exit(1);
+  const linuxAdopted = applyLinuxAdoptedDisposition({ outDir: OUT, version: VERSION, roundPlatform: ROUND_PLAT, log: ok });
+  if (linuxAdopted.refusal) { fail(linuxAdopted.refusal); process.exit(1); }
+} else {
+const winInputs = verifyWindowsBuildInputs({ root: ROOT, desktopDir: DESKTOP, tauriDir: TAURI, releaseDir: RELEASE, fail, ok });
+if (!winInputs.ok) process.exit(1);
+const { exePath, exeBuf, serverJs, serverPkg, stagedNode, noticeSrc, mainAsset } = winInputs;
 
 // ── GATE 0f: the artifacts were built from the commit the gate proved (SC-5) ─
 //
@@ -328,7 +242,6 @@ if (failed) process.exit(1);
 // (scripts/build-stamp/require-clean-sha.mjs).
 //
 // No bypass flag, matching Gate 0's precedent verbatim.
-const gated = resolveGatedSha({ root: ROOT });
 console.log(`\n── build provenance (GATE 0f) — reference: ${gated.source} ──`);
 if (!verifyArtifactBuildSha({
   label: 'desktop exe',
@@ -386,7 +299,7 @@ if (!(await verifyCopyAudited(fail, ok))) process.exit(1);
 // What counts as signed, the verifier controls and the refusal texts live in
 // scripts/windows-signature-gate.mjs; the portable tree is asked again below.
 const SIGN_SCRATCH = join(ROOT, '.local', 'windows-signature-gate');
-const msis = existsSync(BUNDLE) ? readdirSync(BUNDLE).filter((f) => f.endsWith('.msi') && f.includes(VERSION)) : [];
+const msis = listVersionedMsis(BUNDLE, VERSION);
 if (msis.length === 0) { fail(`no ${VERSION} MSI in target/release/bundle/msi (stale bundle? run tauri:build)`); process.exit(1); }
 if (!verifyWindowsArtifactsSigned({
   msis: msis.map((f) => join(BUNDLE, f)),
@@ -417,7 +330,7 @@ if (!verifyWindowsArtifactsSigned({
 // publish/ is shared between windows (up6 measured another window staging an
 // artifact there mid-card) and Gate 0 takes minutes, so the earlier answer is a
 // claim about a directory that has since moved on.
-const adoptedNow = verifyAdoptedArtifactsSurvive({ outDir: OUT, version: VERSION });
+const adoptedNow = verifyAdoptedArtifactsSurvive({ outDir: OUT, version: VERSION, roundPlatform: ROUND_PLAT });
 if (adoptedNow.refusal) { fail(adoptedNow.refusal); process.exit(1); }
 // NR-107: no `DEV:` placeholder ships in a Linux portable zip carried through this round.
 try { verifyLinuxZipsHaveNoDevCopy(OUT, adoptedNow.keep); } catch (e) { fail(e.message); process.exit(1); }
@@ -457,126 +370,22 @@ console.log('\n── installers ──');
 // `msis` = this version's installers only, chosen (and signature-gated) at GATE 0g.
 const staged = msis.map((f) => stage(join(BUNDLE, f), OUT));
 
-console.log('\n── android ──');
-// ST-1 (2026-08-19): the phone now builds two channels, and only ONE of them is
-// ours to publish. `app-direct-release.apk` is the flavour that carries the
-// self-updater; the store flavour deliberately does not, so a user who got it
-// from our site would be stranded on that version forever with no way to hear
-// about the next one.
-//
-// 🔴 The pre-flavour name is kept as a candidate and is NOT a fallback for
-// convenience: an `app-release.apk` on disk today is a leftover from a build
-// made before the split, and the gates below (version + self-update marker)
-// are what decide whether it may ship — the same three questions asked of any
-// candidate. What must never happen is the STORE artifact being staged as the
-// public download, and that cannot happen by path: its bundle is an `.aab`
-// under build/app/outputs/bundle/, which no candidate here names.
-const apkCandidates = [
-  join(ROOT, 'apps', 'mobile', 'build', 'app', 'outputs', 'flutter-apk', 'app-direct-release.apk'),
-  join(ROOT, 'apps', 'mobile', 'build', 'app', 'outputs', 'flutter-apk', 'app-release.apk'),
-  join(ROOT, '.local', 'dist', `FlowMic-${VERSION}-release.apk`),
-];
-const apk = apkCandidates.find(existsSync);
-// The name carries the version, read from the SAME root package.json the
-// version-sync lint treats as the reference. It used to be the hard-coded string
-// 'FlowMic-0.1.0-release.apk', which meant that the moment the patch digit
-// started moving (owner 2026-07-27) the filename actively LIED about which build
-// it was — the exact confusion the per-round bump exists to end.
-//
-// That fixed the STRING but not the underlying trust problem: the first
-// candidate (flutter's raw output) never had a version in its name to begin
-// with, so nothing stopped a stale build from being renamed straight into a
-// filename that now claims to be current. verifyApkVersion() reads the
-// version the APK actually declares (via aapt) before it is staged — see card
-// PUB — instead of trusting the candidate path or the string we are about to
-// write.
-//
-// Card UP-7 adds a SECOND question about the same file; card W8-6 a THIRD
-// (current LAN-TLS disclosure copy vs the pre-rewrite text). All checks are
-// RUN before any verdict is combined — that is why each call is made on its
-// own line into a local, rather than folded into one `&&` expression, which
-// would skip later checks whenever an earlier one already failed. When an APK
-// fails more than one of these, an operator should be told all of them in one
-// run rather than rebuild, re-run, and discover the next one four minutes
-// later. (Each call reports its own line via fail()/ok() as a side effect, so
-// "was it called" and "what does the operator see" are the same question here.)
-if (apk) {
-  const versionOk = Boolean(verifyApkVersion(apk, VERSION, fail, ok));
-  const featureOk = verifyApkCarriesSelfUpdate(apk, fail, ok);
-  const disclosureOk = verifyApkDisclosureCopy(apk, fail, ok);
-  // Its own gate, not a clause in the version check: "right build?" and "did
-  // the pin reach the bytes?" are two questions. (File is AT the 800 cap.)
-  const targetOk = verifyApkTargetSdk(apk, fail, ok);
-  // GATE 0f's mobile half (SC-5): the same provenance question the exe answered
-  // above. Asked here because this is where the APK bytes are in hand, and on
-  // the same terms — its own gate, its own verdict, no clause folded into
-  // another check.
-  const shaOk = verifyArtifactBuildSha({
-    label: `APK ${apk.split(/[\\/]/).pop()}`,
-    buf: readFileSync(apk),
-    controlMarker: APK_CONTROL_MARKER,
-    expectedSha: gated.sha,
-    buildCommand: MOBILE_BUILD_COMMAND,
-    fail,
-    ok,
-  });
-  if (versionOk && featureOk && disclosureOk && targetOk && shaOk) stage(apk, OUT, `FlowMic-${VERSION}-release.apk`);
-} else {
-  console.log('· no APK found — skipped (mobile unchanged this round)');
-}
+stageAndroidApk({ root: ROOT, outDir: OUT, version: VERSION, gated, fail, ok });
 
-// ── the one-click portable bundle ───────────────────────────────────────────
-console.log('\n── portable (one-click, server bound in) ──');
-stage(exePath, PORTABLE, 'FlowMic.exe');
-copyFileSync(serverJs, join(PORTABLE, 'resources', 'server.js'));
-ok(`resources/server.js  (${mb(join(PORTABLE, 'resources', 'server.js'))} MB)`);
-// `{"type":"module"}` — the bundle is ESM in a `.js`, so without this beside it
-// Node falls back to guessing module syntax, which only happens by default from
-// 22.7. The portable bundle carries its own node.exe and would survive either
-// way; it is copied anyway so the two shapes stay byte-comparable and nobody
-// later concludes the file is MSI-only trivia.
-copyFileSync(serverPkg, join(PORTABLE, 'resources', 'package.json'));
-ok('resources/package.json  ({"type":"module"})');
-
-// The private Node runtime. resolve_node_exe() (sidecar/node_runtime.rs) checks
-// for an exe-sibling node.exe FIRST, so this copy is what the bundle runs against
-// — never whatever Node the host may or may not have. Without it the bundle would
-// only "work" on machines that already have Node, which is not portable at all.
-//
-// Copied from the STAGED runtime rather than from `process.execPath`, even though
-// build-sidecar.mjs stages it out of process.execPath in the first place: since
-// owner's 2026-08-03 ruling the MSI carries this runtime too, and the two
-// artifacts have to be able to answer 「哪个 Node」 with one answer. Reading the
-// same file both installers were built from is that one answer; reading
-// process.execPath again would be a second source that merely happens to agree
-// today.
-copyFileSync(stagedNode, join(PORTABLE, 'node.exe'));
-ok(`node.exe  (${mb(join(PORTABLE, 'node.exe'))} MB)  from ${stagedNode}`);
-let nodeVersion = 'unknown';
-try {
-  nodeVersion = execFileSync(join(PORTABLE, 'node.exe'), ['-v'], { encoding: 'utf8' }).trim();
-  ok(`bundled runtime answers: node ${nodeVersion}`);
-} catch (e) {
-  fail(`bundled node.exe did not run: ${e.message}`);
-}
-
-// The sherpa addon — the half of fix-028 the distribution side never got
-// (card ENG-1b; the why/shape live on the function itself). Then the SAME gate
-// tauri:build ends with, aimed at THIS tree and running THIS bundle's node.exe
-// — a green gate on the staging dir was exactly how 0.2.62 shipped a portable
-// zip whose first utterance could not open the stock engine.
-if (stagePortableSherpaAddon({ tauriResources: join(TAURI, 'resources'), portableDir: PORTABLE, fail, ok })) {
-  const sherpaGate = spawnSync(process.execPath, [
-    join(DESKTOP, 'scripts', 'verify-sherpa-sidecar-addon.mjs'),
-    '--resources', join(PORTABLE, 'resources'),
-    '--node', join(PORTABLE, 'node.exe'),
-  ], { stdio: 'inherit' });
-  if (sherpaGate.status !== 0) fail('the portable tree cannot load the sherpa addon (gate output above)');
-  else ok('portable tree loads sherpa with its own runtime');
-}
-
-writeFileSync(join(PORTABLE, 'README.txt'), portableReadmeText(VERSION));
-ok('README.txt (portable)');
+const { nodeVersion } = assembleWindowsPortableTree({
+  desktopDir: DESKTOP,
+  tauriDir: TAURI,
+  portableDir: PORTABLE,
+  noticeSrc,
+  exePath,
+  serverJs,
+  serverPkg,
+  stagedNode,
+  version: VERSION,
+  fail,
+  ok,
+  stageNotice: false,
+});
 
 // ── the manifest owner-facing README ──────────────────────────────────────
 const filesBlock = staged.map((s) => `#   ${s.name}\n#     SHA256 ${s.hash}`).join('\n');
@@ -591,14 +400,7 @@ ok('README.txt (release folder)');
 // they carried a hard-coded `0.1.0` for four minor versions — shipped in every
 // bundle, telling the owner 「版本号恒为 0.1.0」 long after the per-round bump had
 // made that false. Filenames were templated; prose was not, and nothing checked.
-// 13 册 D5 is 「看版本号分不出新旧」; this is the same lesson leaking through the
-// one surface no lint was watching.
-for (const [label, file] of [['README.txt (portable)', join(PORTABLE, 'README.txt')], ['README.txt (release folder)', join(OUT, 'README.txt')]]) {
-  const text = readFileSync(file, 'utf8');
-  if (!text.includes(VERSION)) fail(`${label} does not mention ${VERSION} — a shipped file that lies about its own version`);
-  const stale = [...text.matchAll(/\d+\.\d+\.\d+/g)].map((m) => m[0]).filter((v) => v !== VERSION && v !== nodeVersion.replace(/^v/, ''));
-  if (stale.length > 0) fail(`${label} still carries stale version literal(s): ${[...new Set(stale)].join(', ')}`);
-}
+verifyShippedReadmeVersion({ label: 'README.txt (release folder)', file: join(OUT, 'README.txt'), version: VERSION, nodeVersion, fail });
 ok(`shipped text mentions ${VERSION} and nothing staler`);
 
 // GATE 0g, second half: the portable tree exactly as it is about to be zipped.

@@ -12,11 +12,80 @@
 
 import type { Socket } from 'socket.io';
 import type { RoomStore } from '../../room/store';
+import { audioSessionKey, getAudioSessions } from '../../engine/audio-registry';
+import { log } from '../../log';
 import {
   armWebLivenessWatchdog,
   type WatchedSocket,
   type WebLivenessArmer,
 } from '../web-liveness-watchdog';
+
+/**
+ * card SOLO-SEAT (2026-12-10) — the most live sockets ONE cloud-instance room
+ * keeps. A GUARD AGAINST RUNAWAY USE (a client stuck in a reconnect loop under
+ * fresh uids, a script), NOT a plan limit: device slots are counted elsewhere
+ * (`room/device-slots.ts`), and cloud-instance seats never consume one.
+ *
+ * Before SOLO-SEAT every device of an account shared one pairing in this room,
+ * so each arrival evicted the previous socket unconditionally (`joinAndNotify`'s
+ * same-pairing swap). Each device now has its own seat; that eviction moved
+ * from 「always」 to 「only beyond this many」. No error code is involved: the
+ * evicted socket is closed exactly as the old swap closed it.
+ */
+export const CLOUD_ROOM_LIVE_SOCKET_CAP = 8;
+
+/** Does this pairing have a live utterance on the relay right now? The audio
+ *  registry is published on every socket by audio.handler.ts
+ *  (`publishAudioSessions`); an entry with an orchestrator is a session that is
+ *  recording, a bare grace entry (orchestrator null) is not. */
+export function hasLiveAudioSession(socket: Socket, roomUuid: string, pairingId: string): boolean {
+  const entry = getAudioSessions(socket)?.get(audioSessionKey(roomUuid, pairingId));
+  return entry !== null && entry !== undefined && entry.orchestrator !== null;
+}
+
+/**
+ * Apply [[CLOUD_ROOM_LIVE_SOCKET_CAP]] after `arriving` joined a cloud-instance
+ * room. While the room holds more live sockets than the cap, close the
+ * longest-connected socket that has NO live audio session; if every one is
+ * recording, the longest-connected. The arriving socket is never chosen.
+ * Returns the evicted pairing ids (empty in every ordinary case).
+ *
+ * 「Longest connected」 = the socket's own handshake time; store order (first
+ * join of that pairing) breaks ties and stands in where the time is absent.
+ */
+export function enforceCloudRoomCap(
+  store: RoomStore<Socket>,
+  roomUuid: string,
+  arriving: Socket,
+  isRecording: (socket: Socket, roomUuid: string, pairingId: string) => boolean = hasLiveAudioSession,
+): string[] {
+  const live: { id: string; sock: Socket; order: number }[] = [];
+  for (const id of store.snapshot(roomUuid)?.mobile_ids ?? []) {
+    const sock = store.getMobile(roomUuid, id);
+    if (sock?.connected) live.push({ id, sock, order: live.length });
+  }
+  let excess = live.length - CLOUD_ROOM_LIVE_SOCKET_CAP;
+  if (excess <= 0) return [];
+  const candidates = live
+    .filter((c) => c.sock.id !== arriving.id)
+    .map((c) => ({
+      ...c,
+      since: (c.sock.handshake as { issued?: number } | undefined)?.issued ?? 0,
+      recording: isRecording(c.sock, roomUuid, c.id),
+    }))
+    .sort((a, b) => Number(a.recording) - Number(b.recording) || a.since - b.since || a.order - b.order);
+  const evicted: string[] = [];
+  for (const c of candidates) {
+    if (excess <= 0) break;
+    excess -= 1;
+    c.sock.disconnect(true);
+    evicted.push(c.id);
+    log.warn('cloud room over its live-socket guard — evicted the oldest seat', {
+      room_uuid: roomUuid, pairing_id: c.id, recording: c.recording, cap: CLOUD_ROOM_LIVE_SOCKET_CAP,
+    });
+  }
+  return evicted;
+}
 
 /**
  * A12/F2-b (2026-09-02, WP-6) — SERVER-AUTHORED CONTENTION.

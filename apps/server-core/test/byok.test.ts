@@ -1,4 +1,4 @@
-// Console BYOK policy: empty-on-register, enable switch, probe URL guard.
+// Console BYOK policy: empty-on-register, enable switch, probe URL guard (now net/endpoint-dial.ts).
 import { describe, expect, it } from 'vitest';
 import { createDbConnection } from '../src/db/connection';
 import { deriveKey } from '../src/auth/crypto';
@@ -6,12 +6,12 @@ import { seedDefaultSettings } from '../src/settings/defaults';
 import {
   authoredRoutings,
   BYOK_ENABLED_KEY,
-  byokProbeEndpointAllowed,
   consoleByokEnabled,
   isByokEnabled,
   seedSaasByokEmpty,
 } from '../src/settings/byok';
 import { loadRoutings } from '../src/stt/engine-factory';
+import { checkDialTarget, type DialCheckOptions } from '../src/net/endpoint-dial';
 import { SEED_PROVENANCE } from '../src/settings/provenance';
 
 function db() {
@@ -90,57 +90,50 @@ describe('loadRoutings honors the switch', () => {
   });
 });
 
-describe('byokProbeEndpointAllowed', () => {
-  // A hostname that is not one of the literal-string refusals resolves through
-  // `deps.resolveHost` in every case below — no real DNS lookup happens in this
-  // suite, so it stays deterministic offline and cannot flake on network access.
-  const resolvesTo = (...addresses: string[]) => ({ resolveHost: async () => addresses });
+describe('console TEST endpoint check (relay role of checkDialTarget, NR-15)', () => {
+  // No real DNS: every hostname resolves through the fake below.
+  const relay = (...addresses: string[]): DialCheckOptions => ({
+    role: 'relay',
+    extraPrivateCidrs: [],
+    resolveHost: async () => addresses.map((address) => ({ address, family: address.includes(':') ? 6 as const : 4 as const })),
+  });
+  const ok = async (endpoint: string, opts: DialCheckOptions = relay()): Promise<boolean> => (await checkDialTarget(endpoint, opts)).ok;
 
-  it('accepts public http(s)/ws(s) and refuses loopback / metadata / junk (literal-string layer)', async () => {
-    expect((await byokProbeEndpointAllowed('https://asr.example.com/v1', resolvesTo('93.184.216.34'))).ok).toBe(true);
-    expect((await byokProbeEndpointAllowed('wss://asr.example.com/ws', resolvesTo('93.184.216.34'))).ok).toBe(true);
-    expect((await byokProbeEndpointAllowed('http://10.0.0.68:10095')).ok).toBe(true); // literal IP: no DNS involved
-    expect((await byokProbeEndpointAllowed('http://127.0.0.1:9/v1')).ok).toBe(false);
-    expect((await byokProbeEndpointAllowed('http://localhost/v1')).ok).toBe(false);
-    expect((await byokProbeEndpointAllowed('http://169.254.169.254/latest')).ok).toBe(false);
-    expect((await byokProbeEndpointAllowed('file:///etc/passwd')).ok).toBe(false);
-    expect((await byokProbeEndpointAllowed('not-a-url')).ok).toBe(false);
-    expect((await byokProbeEndpointAllowed('')).ok).toBe(false);
+  it('accepts public http(s)/ws(s) and refuses loopback / metadata / private / junk', async () => {
+    expect(await ok('https://asr.example.com/v1', relay('93.184.216.34'))).toBe(true);
+    expect(await ok('wss://asr.example.com/ws', relay('93.184.216.34'))).toBe(true);
+    expect(await ok('http://10.0.0.68:10095')).toBe(false); // private: a user endpoint on the relay must be public
+    expect(await ok('http://127.0.0.1:9/v1')).toBe(false);
+    expect(await ok('http://localhost/v1')).toBe(false);
+    expect(await ok('http://169.254.169.254/latest')).toBe(false);
+    expect(await ok('file:///etc/passwd')).toBe(false);
+    expect(await ok('not-a-url')).toBe(false);
+    expect(await ok('')).toBe(false);
   });
 
-  it('REVERSE CONTROL: a hostname is judged by what it resolves to, not by its spelling', async () => {
-    // The literal-string layer alone (the code before this fix) lets this
-    // through: 'asr.attacker.example' is not 'localhost' and not
-    // '169.254.169.254'. Only the resolve-then-check layer catches it.
-    const result = await byokProbeEndpointAllowed('http://asr.attacker.example/v1', resolvesTo('169.254.169.254'));
+  it('a hostname is judged by what it resolves to, not by its spelling', async () => {
+    const result = await checkDialTarget('http://asr.attacker.example/v1', relay('169.254.169.254'));
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.reason).toMatch(/not a valid engine endpoint/);
   });
 
   it('refuses when ANY resolved address is dangerous, not just the first', async () => {
-    const result = await byokProbeEndpointAllowed('http://asr.example.com/v1', resolvesTo('93.184.216.34', '169.254.169.254'));
-    expect(result.ok).toBe(false);
+    expect(await ok('http://asr.example.com/v1', relay('93.184.216.34', '169.254.169.254'))).toBe(false);
   });
 
-  it('accepts a hostname that resolves only to a public / RFC1918 address', async () => {
-    expect((await byokProbeEndpointAllowed('http://asr.example.com/v1', resolvesTo('93.184.216.34'))).ok).toBe(true);
-    expect((await byokProbeEndpointAllowed('http://engine.lan/v1', resolvesTo('10.0.0.68'))).ok).toBe(true);
+  it('refuses IPv4-mapped IPv6 spellings and IPv6 link-local; accepts a public IPv6 address', async () => {
+    expect(await ok('http://[::ffff:169.254.169.254]/v1')).toBe(false);
+    expect(await ok('http://asr.example.com/v1', relay('::ffff:169.254.169.254'))).toBe(false);
+    expect(await ok('http://asr.example.com/v1', relay('fe80::1'))).toBe(false);
+    expect(await ok('http://asr.example.com/v1', relay('2606:4700::1111'))).toBe(true);
   });
 
-  it('refuses a literal IPv4-mapped IPv6 spelling of a blocked address', async () => {
-    expect((await byokProbeEndpointAllowed('http://[::ffff:169.254.169.254]/v1')).ok).toBe(false);
-    expect((await byokProbeEndpointAllowed('http://asr.example.com/v1', resolvesTo('::ffff:169.254.169.254'))).ok).toBe(false);
-  });
-
-  it('refuses fe80::/10 (IPv6 link-local) and accepts a public IPv6 literal', async () => {
-    expect((await byokProbeEndpointAllowed('http://asr.example.com/v1', resolvesTo('fe80::1'))).ok).toBe(false);
-    expect((await byokProbeEndpointAllowed('http://asr.example.com/v1', resolvesTo('2001:db8::1'))).ok).toBe(true);
-  });
-
-  it('refuses a hostname that fails to resolve, rather than probing an unknown address', async () => {
-    const result = await byokProbeEndpointAllowed('http://nowhere.example/v1', {
+  it('a hostname that fails to resolve is not dialled', async () => {
+    const result = await checkDialTarget('http://nowhere.example/v1', {
+      role: 'relay',
       resolveHost: async () => { throw new Error('ENOTFOUND nowhere.example'); },
     });
     expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.kind).toBe('unresolved');
   });
 });

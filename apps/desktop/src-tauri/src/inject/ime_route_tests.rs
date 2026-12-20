@@ -12,6 +12,7 @@ use crate::error_codes;
 use crate::inject::clipboard_outcome::map_routed_paste_outcome;
 use crate::inject::clipboard_paste::PasteOutcome;
 use crate::inject::sendinput::InjectError;
+use crate::inject::text_route::ConsoleSight;
 
 // ── the ROUTE, asserted through the composition (2026-08-21 / 2026-08-26) ─────
 //
@@ -70,13 +71,14 @@ mod route_wiring {
         paste: InjectOutcome,
         typed: InjectOutcome,
     ) -> Driven {
-        drive_with(text, app_id, true, store, paste, typed)
+        drive_with(text, app_id, true, ConsoleSight::NotSeen, store, paste, typed)
     }
 
     fn drive_with(
         text: &str,
         app_id: Option<&str>,
         console_line_breaks_submit: bool,
+        sight: ConsoleSight,
         store: &AppLearningStore,
         paste: InjectOutcome,
         typed: InjectOutcome,
@@ -90,7 +92,7 @@ mod route_wiring {
         let out = type_or_paste_routed(
             text,
             app_id,
-            console_line_breaks_submit,
+            ConsoleFlattening { line_breaks_submit: console_line_breaks_submit, sight },
             store,
             &|t, _id, _s| {
                 calls.borrow_mut().push("sendinput");
@@ -303,8 +305,40 @@ mod route_wiring {
         let editor = drive(REPRO, Some("Code"), &store, ok_out(InjectMode::Clipboard), ok_out(InjectMode::SendInput));
         assert_eq!(editor.texts, vec![REPRO.to_string()]);
         // The non-Windows arm (`type_or_paste` passes false off Windows): unchanged.
-        let off = drive_with(REPRO, Some("kitty"), false, &store, ok_out(InjectMode::Clipboard), ok_out(InjectMode::SendInput));
+        let off = drive_with(REPRO, Some("kitty"), false, ConsoleSight::NotSeen, &store, ok_out(InjectMode::Clipboard), ok_out(InjectMode::SendInput));
         assert_eq!(off.texts, vec![REPRO.to_string()]);
+    }
+
+    /// NR-255 gap 1: a conhost window started directly as ssh reports `ssh`,
+    /// which is not on the console list; its window class still flattens the
+    /// text, on the road the name chose (paste), and the route is unchanged.
+    #[test]
+    fn a_console_window_flattens_whatever_its_process_name() {
+        let store = AppLearningStore::new();
+        let ssh = drive_with(REPRO, Some("ssh"), true, ConsoleSight::WindowClass, &store,
+            ok_out(InjectMode::Clipboard), ok_out(InjectMode::SendInput));
+        assert_eq!((ssh.calls.clone(), ssh.paste_reason), (vec!["paste"], Some(PasteReason::DefaultPath)));
+        assert_eq!(ssh.texts, vec![REPRO.replace('\n', " ")], "no line break reaches the console");
+        assert_flattened_note(&ssh.out);
+        // The same process without a console window class keeps its breaks.
+        let gui = drive_with(REPRO, Some("ssh"), true, ConsoleSight::NotSeen, &store,
+            ok_out(InjectMode::Clipboard), ok_out(InjectMode::SendInput));
+        assert_eq!(gui.texts, vec![REPRO.to_string()]);
+    }
+
+    /// NR-255 gap 2: the terminal panel of an editor flattens on the editor's
+    /// own road (paste), and the editor without that sight keeps its breaks.
+    #[test]
+    fn an_editor_terminal_panel_flattens_on_the_paste_road() {
+        let store = AppLearningStore::new();
+        let panel = drive_with(REPRO, Some("Code"), true, ConsoleSight::TerminalPanel, &store,
+            ok_out(InjectMode::Clipboard), ok_out(InjectMode::SendInput));
+        assert_eq!((panel.calls.clone(), panel.paste_reason), (vec!["paste"], Some(PasteReason::DefaultPath)));
+        assert_eq!(panel.texts, vec![REPRO.replace('\n', " ")], "no line break reaches the terminal");
+        assert_flattened_note(&panel.out);
+        let editor = drive_with(REPRO, Some("Code"), true, ConsoleSight::NotSeen, &store,
+            ok_out(InjectMode::Clipboard), ok_out(InjectMode::SendInput));
+        assert_eq!(editor.texts, vec![REPRO.to_string()]);
     }
 
     // ── the mapper: the no-learning half is structural, the truth half is here ──

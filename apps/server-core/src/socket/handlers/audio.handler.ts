@@ -60,6 +60,8 @@ import { admitOperation } from './audio-start-operation';
 import { coverageRefOf, type RecordingCoverageRef } from '../../db/repos/recording-coverage.repo'; // NR-224
 import { hashedRoomId } from '../../http/presence-routes';
 import { armFinishWatchdog } from './audio-stop-watchdog';
+import { createPcMirrors } from './audio-pc-mirrors';
+import { focusCategoryArg } from '../../compose/app-category'; import { readPolishWhen } from '../../stt/polish-need';
 
 /**
  * 🔴 card P0-1 (fallback half) — `audio:stop`'s happy path is
@@ -157,53 +159,10 @@ export function registerAudioHandlers(socket: Socket, deps: AudioHandlerDeps): v
     usageTracker.recordLlmUsage(userId, { is_byok: isByok }, tokensIn, tokensOut, principalRefOf(socket), operationId, binding, attemptId);
   }
 
-  /** Mirror an utterance-lifecycle edge to the paired PC — iff this utterance
-   *  was fanned out at audio:start. Record-only (delivery:'none') never is, so
-   *  the PC hears nothing at all about an utterance that stayed on the phone
-   *  (GA-02 red line). The event literal stays at the call site (whitelist lint). */
-  function mirrorToPc(state: AudioSessionState, send: (pc: Socket) => void): void {
-    if (!state.fannedOut) return;
-    const roomUuid = getRoomUuid(socket);
-    if (!roomUuid) return;
-    const pc = store.getPc(roomUuid);
-    if (pc) {
-      send(pc);
-      return;
-    }
-    // B2 (2026-09-02 audit) — this branch used to be silent: the phone hears
-    // itself fine, this node's RoomStore has no PC (the pairing's home_node is
-    // a DIFFERENT process — replica or a plain disconnect race), and nothing
-    // anywhere records that the lifecycle edge died here. Both ends read
-    // green. This is diagnostics only (no ack channel exists on this path to
-    // tell the phone by name without a protocol change — flagged, not built,
-    // this round); it turns an invisible drop into a grep-able one.
-    log.warn('mirrorToPc: fanned-out utterance has no PC in this room — the edge was dropped', {
-      room: hashedRoomId(roomUuid),
-    });
-  }
-
-  /** Mirror a PHONE-lifecycle edge (pause/resume) to the paired PC. Two cases,
-   *  deliberately different — and the second one is card F1's whole seam:
-   *
-   *  - an utterance IS in flight (`state !== null`) → ride [[mirrorToPc]], so a
-   *    record-only (delivery:'none') utterance still tells the PC nothing at all
-   *    (GA-02 red line, asserted by the zero-frames test below);
-   *  - NO utterance in flight (`state === null`) → mirror anyway. `current()`
-   *    answers null ONLY for an authenticated mobile that owns a pairing inside a
-   *    room but has no live session — i.e. a paired phone BETWEEN utterances. That
-   *    is exactly "the user just switched windows", and owner ruling ① says the PC must read it
-   *    as "paused". Before this, the frame died here: the phone emitted it and the
-   *    PC had nowhere to receive it, so both halves could look correct forever.
-   *
-   *  ⚠️ NOT a protocol change — same two whitelisted events, same schemas, same
-   *  direction. The only thing that changed is which frames survive the trip. */
-  function mirrorPhoneLifecycleToPc(state: AudioSessionState | null, send: (pc: Socket) => void): void {
-    if (state !== null) return mirrorToPc(state, send);
-    const roomUuid = getRoomUuid(socket);
-    if (!roomUuid) return;
-    const pc = store.getPc(roomUuid);
-    if (pc) send(pc);
-  }
+  // The two PC-mirror helpers (mirrorToPc, mirrorPhoneLifecycleToPc) moved
+  // verbatim to ./audio-pc-mirrors.ts (createPcMirrors) — structural split
+  // only, see that file's header. Every call site below is unchanged.
+  const { mirrorToPc, mirrorPhoneLifecycleToPc } = createPcMirrors(socket, store);
 
   // The QTA-1 refusal writeup and the `refuseStart` function it documents
   // moved verbatim to ./audio-start-quota.ts (createRefuseStart) — structural
@@ -591,6 +550,8 @@ export function registerAudioHandlers(socket: Socket, deps: AudioHandlerDeps): v
         ...(isRecoveryLeg(parsed.data) ? { recoveryLeg: true as const } : {}), // card SEG-1b — a live press carries the echo too
         clientCaps: getClientCaps(socket), // card HANGUP-3 — what this client declared at admission
         ...(parsed.data.continuous === true ? { continuous: true as const } : {}), // card RC-1 — the relay's ONE reader of audio:start.continuous
+        ...focusCategoryArg(parsed.data), // 04 §3.3-c — the relay's ONE reader of audio:start.focus_category
+        ...(readPolishWhen(parsed.data) ? { polishWhen: 'needed' as const } : {}), // 04 §3.3-e — the relay's ONE reader of audio:start.polish_when
 
         // GA-04: the mobile leg follows the SESSION, not this socket. During a
         // grace window it resolves to null (nothing to emit to — the phone is

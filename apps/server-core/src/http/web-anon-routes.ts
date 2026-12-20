@@ -216,10 +216,11 @@ async function handle(
     // `origin` already passed demoOriginOf's exact host allow-list. Bind the
     // provider's hostname to that same page, including explicit local dev mode.
     hostnames: [new URL(origin).hostname],
-    // NR-121 relay-first rollout: deployed cards omit action. Remove '' only
-    // after the new renderer is deployed and cached old cards have drained.
-    // TODO(NR-121 F-B1): remove legacy empty action after rollout and old tabs drain.
-    actions: ['', 'try', 'home-try'],
+    // NR-121: the empty (legacy) action is no longer accepted. The demo card
+    // renders with `action: turnstileAction(pathname)` ('try' | 'home-try')
+    // since flowmic-web c5e4e18 (2026-09-28, in the 0.3.102 web client):
+    // flowmic-web apps/demo-card/src/turnstile.ts `turnstileAction`.
+    actions: ['try', 'home-try'],
   });
   if (!solved) {
     // Recorded against the burst brake even though nothing was minted: a script

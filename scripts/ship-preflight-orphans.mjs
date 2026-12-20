@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process';
 import { basename, dirname, join } from 'node:path';
 
 import { ORPHAN_RULES } from '../verify/run-delivery-release.mjs';
+import { classify, listProcesses as readProcessTable } from '../verify/process-table.mjs';
 
 // ── (4) orphan processes ─────────────────────────────────────────────────────
 //
@@ -76,7 +77,15 @@ const ORPHAN_EXCLUDE_SUBSTRINGS = ['language-server', 'tooling-daemon'];
  *  thread while they wait (follow-up #2). Resolves `null` on any failure —
  *  the caller must treat that as "could not check", never as "nothing found"
  *  (same rule publish-disk-space-gate.mjs applies to an unmeasurable statfs). */
-export function listProcesses({ timeoutMs = 5000 } = {}) {
+export function listProcesses({ timeoutMs = 5000, platform = process.platform } = {}) {
+  if (platform !== 'win32') {
+    // Off Windows: the shared /proc (or ps) reader, in the CIM row shape used
+    // below, plus the session id, cwd and stdout the orphan verdict needs.
+    const r = readProcessTable({ platform });
+    return Promise.resolve(r.ok ? r.procs.map((p) => ({
+      ProcessId: p.pid, ParentProcessId: p.ppid, Name: p.name, CommandLine: p.cmd, Sid: p.sid, Cwd: p.cwd, Out: p.out,
+    })) : null);
+  }
   return new Promise((resolvePromise) => {
     const cmd = 'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress';
     const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', cmd], { windowsHide: true });
@@ -140,6 +149,15 @@ export function ancestryOf(pid, procs, { maxHops = 12 } = {}) {
 //              failing here in seconds says what it would say minutes later.
 // The executable alone is never foreign evidence: our own runs use a global
 // node/cargo whose install directory can be anywhere (C:\nvm4w on this box).
+//
+// 🔴 SUPERSEDED FOR THE VERDICT (NR-238, 2026-12-16, the Linux VM): the owner
+// above now only labels the row. FAIL/WARN is the release gate's own verdict
+// (`classify` in verify/process-table.mjs): FAIL on a true orphan, on anything
+// working in THIS tree, and on a process whose tree cannot be read; a live
+// process of another tree or project WARNs. Off Windows the table comes from
+// /proc (or ps), so this check is no longer blind there.
+// TL-2: given our trees, an orphan of ANOTHER project (classify's `project`)
+// WARNs as well; an orphan in one of our trees, or unattributable, FAILs.
 
 /** Path prefixes that are tool installs and caches, never a project — a path
  *  under one says nothing about which project a process belongs to. */
@@ -197,47 +215,73 @@ export function ourTrees(repoDirs) {
  *  without depending on what else happens to be running on the test box.
  *  Without `trees` every hit is `unknown` (FAIL): the narrowing needs to be
  *  told what is ours, and is never applied by default. */
-export function findOrphans(procs, selfPid = process.pid, { trees = [], homes = toolHomes() } = {}) {
+export function findOrphans(procs, selfPid = process.pid, { trees = [], homes = toolHomes(), root = null, platform = process.platform } = {}) {
   const ancestry = ancestryOf(selfPid, procs);
+  const table = procs.map((p) => ({
+    pid: Number(p.ProcessId),
+    ppid: Number(p.ParentProcessId),
+    sid: p.Sid == null ? null : Number(p.Sid),
+    name: String(p.Name ?? ''),
+    cmd: String(p.CommandLine ?? ''),
+    cwd: p.Cwd ?? null,
+    out: p.Out ?? null,
+  }));
+  const byPid = new Map(table.map((q) => [q.pid, q]));
+  const isCandidate = (q) => q != null && candidate(q.name, q.cmd);
+  const isToolPath = (x) => {
+    const n = normPath(x);
+    return homes.some((h) => under(n, h)) || TOOL_CACHE_SEGMENTS.some((seg) => n.includes(seg));
+  };
   const orphans = [];
   for (const p of procs) {
     const pid = Number(p.ProcessId);
     if (ancestry.has(pid)) continue;
-    const name = String(p.Name ?? '').replace(/\.exe$/i, '').toLowerCase();
     const cmdline = String(p.CommandLine ?? '');
-    if (ORPHAN_EXCLUDE_SUBSTRINGS.some((s) => cmdline.includes(s))) continue; // e.g. VS Code's dart language-server / tooling-daemon
-    const bareHit = ORPHAN_BARE_NAMES.includes(name);
-    const gatedHit = ORPHAN_GATED_NAMES.includes(name)
-      && ORPHAN_GATE_PATTERNS.some((re) => re.test(cmdline));
-    if (bareHit || gatedHit) {
+    if (candidate(p.Name, cmdline)) {
       const owner = ownerOf(cmdline, { trees, homes });
       const gateRule = ORPHAN_RULES.find((r) => r.match({ pid, name: String(p.Name ?? ''), cmd: cmdline }));
-      orphans.push({ pid, name: p.Name, cmdline, owner, gateRule: gateRule?.id ?? null });
+      // NR-238: the release gate's verdict (verify/process-table.mjs). With no
+      // root nothing can be shown to be another tree, so everything refuses.
+      const verdict = root == null
+        ? { orphan: false, tree: 'unknown', refuse: true }
+        : classify(byPid.get(pid), table, { root, platform, byPid, isGateProc: isCandidate, ignorePath: isToolPath, ours: trees.length > 0 ? trees : null });
+      orphans.push({ pid, name: p.Name, cmdline, owner, gateRule: gateRule?.id ?? null, cwd: p.Cwd ?? null, ...verdict });
     }
   }
   return orphans;
 }
 
+function candidate(rawName, cmdline) {
+  const name = String(rawName ?? '').replace(/\.exe$/i, '').toLowerCase();
+  if (ORPHAN_EXCLUDE_SUBSTRINGS.some((s) => cmdline.includes(s))) return false; // e.g. VS Code's dart language-server / tooling-daemon
+  return ORPHAN_BARE_NAMES.includes(name)
+    || (ORPHAN_GATED_NAMES.includes(name) && ORPHAN_GATE_PATTERNS.some((re) => re.test(cmdline)));
+}
+
 /** `listProcessesFn` may return a value or a promise — `await` resolves
  *  either, so the drill's synthetic fixtures (plain arrow functions) and the
  *  real async `listProcesses()` both work through the same call site. */
-export async function checkOrphanProcesses(listProcessesFn = listProcesses, { trees = [], homes = toolHomes() } = {}) {
+export async function checkOrphanProcesses(listProcessesFn = listProcesses, { trees = [], homes = toolHomes(), root = null, platform = process.platform } = {}) {
   const procs = await listProcessesFn();
   if (procs == null) {
-    return [{ name: 'orphan-processes', level: 'WARN', detail: 'could not read the process table (powershell/CIM unavailable) — not checked' }];
+    return [{ name: 'orphan-processes', level: 'WARN', detail: 'could not read the process table — not checked' }];
   }
-  const orphans = findOrphans(procs, process.pid, { trees, homes });
+  const orphans = findOrphans(procs, process.pid, { trees, homes, root, platform });
   if (orphans.length === 0) {
     return [{ name: 'orphan-processes', level: 'PASS', detail: `none of [${[...ORPHAN_BARE_NAMES, ...ORPHAN_GATED_NAMES].join(', ')}] found outside this invocation's own ancestry` }];
   }
   return orphans.map((o) => {
     const cmd = o.cmdline || '(no command line readable)';
-    if (o.owner === 'foreign' && !o.gateRule) {
-      return { name: 'orphan-processes', level: 'WARN', detail: `PID ${o.pid} (${o.name}) belongs to another project (no path in its command line is under our trees) — not refused, but it shares this machine's CPU: ${cmd}` };
+    if (!o.refuse && o.orphan) {
+      return { name: 'orphan-processes', level: 'WARN', detail: `PID ${o.pid} (${o.name}) is an orphan of another project${o.cwd ? ` (${o.cwd})` : ''} — listed, not refused: it is not ours to stop, but it shares this machine's CPU: ${cmd}` };
     }
-    const whose = o.owner === 'foreign'
-      ? `belongs to another project, but the release gate refuses this shape on any tree [${o.gateRule}]`
-      : o.owner === 'ours' ? 'runs from one of our trees' : 'cannot be attributed to any project from its command line';
+    if (!o.refuse) {
+      const whose = o.owner === 'foreign' ? 'another project' : 'another tree';
+      return { name: 'orphan-processes', level: 'WARN', detail: `PID ${o.pid} (${o.name}) is live and belongs to ${whose}${o.cwd ? ` (${o.cwd})` : ''} — not refused, but it shares this machine's CPU: ${cmd}` };
+    }
+    const whose = o.orphan
+      ? 'is an orphan (its parent is gone and no live session holds it)'
+      : o.tree === 'this' ? 'works in THIS tree' : 'cannot be attributed to any tree from its cwd or command line';
     return {
       name: 'orphan-processes',
       level: 'FAIL',

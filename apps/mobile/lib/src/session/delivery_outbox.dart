@@ -40,6 +40,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import '../diag/diag_log.dart';
@@ -99,6 +100,8 @@ part 'delivery_outbox_enqueue.dart';
 // to `queued` is re-drained on a capped backoff while the link stays up (doc 15
 // §2.6-a). A part for the same 800-line reason as the five above.
 part 'delivery_outbox_retry.dart';
+// NR-292 — first frames sent beside the queue (same 800-line reason).
+part 'delivery_outbox_first_frame.dart';
 
 class DeliveryOutbox {
   final void Function(String requestId)? onPersisted;
@@ -108,6 +111,7 @@ class DeliveryOutbox {
     required OutboxDrainHost host,
     this.onPersisted,
     required bool Function() retryLinkUp,
+    required OutboxPcAway pcAway,
     int capacity = kOutboxCapacity,
     Duration inflightTimeout = kOutboxInflightTimeout,
     List<Duration> noAnswerBackoff = kOutboxNoAnswerRetryBackoff,
@@ -115,6 +119,7 @@ class DeliveryOutbox {
        _blobs = blobs,
        _host = host,
        _retryLinkUp = retryLinkUp,
+       _pcAway = pcAway,
        _capacity = capacity,
        _inflightTimeout = inflightTimeout,
        _noAnswerBackoff = noAnswerBackoff;
@@ -136,6 +141,11 @@ class DeliveryOutbox {
   /// says `() => false` out loud.
   final bool Function() _retryLinkUp;
 
+  /// 🔴 NR-298 (doc 15 §2.6-a rule 3, 2026-12-16 addition) — when a due retry
+  /// is skipped because the computer is known away, the row must stop saying
+  /// 「no answer」. REQUIRED for the same reason as [_retryLinkUp].
+  final OutboxPcAway _pcAway;
+
   /// NR-286 rule 2 — the backoff table ([kOutboxNoAnswerRetryBackoff] in
   /// production; injectable so a suite can run minutes in milliseconds).
   final List<Duration> _noAnswerBackoff;
@@ -147,6 +157,24 @@ class DeliveryOutbox {
   /// promise; the worst a restart does is start the backoff over.
   final Map<String, int> _noAnswerStreak = <String, int>{};
   final Map<String, Timer> _retryTimers = <String, Timer>{};
+
+  /// 🔴 NR-292 (doc 15 §2.6-a 「仍开着」) — items whose first frame a caller
+  /// sends beside the queue and that have had no answer yet; whole-queue
+  /// drains skip them (delivery_outbox_first_frame.dart). [_firstFrameUnsent]
+  /// is the subset whose caller has not sent yet. In memory: after a restart
+  /// nothing is in flight.
+  final Map<String, bool> _firstFrames = <String, bool>{};
+
+  /// NR-292 — this phone joined its room again; see [outboxForgetFramesOut].
+  void forgetFramesOut() => outboxForgetFramesOut(this);
+
+  /// NR-292 — the picture station reports its own first frame
+  /// ([outboxFirstFrameOutcome]); pairs with `enqueueImage(firstFrameByCaller:)`.
+  Future<void> firstFrameOutcome(String requestId, {required bool out}) =>
+      outboxFirstFrameOutcome(this, requestId, out: out);
+
+  /// Whether [requestId] currently has an active first frame claimed or in flight.
+  bool hasFirstFrameOut(String requestId) => outboxHasFirstFrameOut(this, requestId);
 
   /// 🔴 Card F12/F1-d (2026-09-02) — a retryable refusal (never terminal:
   /// `isTerminalRefusalCode` says stop, this says merely "not yet") whose
@@ -212,6 +240,9 @@ class DeliveryOutbox {
   /// defect.
   int get pendingCountTotal => _derived.totalCount;
 
+  /// True when an active in-memory item exists before `_refreshDerived` runs.
+  bool get hasMemoryPending => _memory.values.any((OutboxItem i) => !i.isTerminal);
+
   bool _loadedOnce = false;
 
   /// 🔴 Whether [pendingCountTotal] is an ANSWER yet. Before [load] returns it
@@ -228,6 +259,21 @@ class DeliveryOutbox {
   Set<String> get owedEntryIds => _derived.owedEntryIds;
 
   Set<String> get resendableImageEntryIds => _derived.resendableImageEntryIds;
+
+  /// Live-memory-aware check for [outboxResendText]; see [outboxIsEntryOwed].
+  bool isEntryOwed(String entryId) => outboxIsEntryOwed(this, entryId);
+
+  /// Live-memory-aware check for [outboxResendImage]; see [outboxIsImageResendable].
+  bool isImageResendable(String entryId) =>
+      outboxIsImageResendable(this, entryId);
+
+  /// True when an ongoing image send still holds an unsent first-frame claim.
+  bool hasUnsentImageClaim(String entryId) =>
+      outboxHasUnsentImageClaim(this, entryId);
+
+  /// True when [requestId] is already in-flight or settled terminally.
+  bool isInflightOrTerminal(String requestId) =>
+      outboxIsInflightOrTerminal(this, requestId);
 
   Future<void> _refreshDerived() async {
     _derived = OutboxPendingView.of(await _loadPendingMerged());
@@ -265,19 +311,26 @@ class DeliveryOutbox {
   // three functions that maintain this map. The three delegates below keep the
   // original names so no call site moved with them.
   final Map<String, OutboxItem> _unpersisted = <String, OutboxItem>{};
+  final Map<String, OutboxItem> _memory = <String, OutboxItem>{};
+  final Map<String, Completer<void>> _itemSections =
+      <String, Completer<void>>{};
 
-  Future<void> _persistItem(OutboxItem item, {required String op}) {
-    // NR-286 (doc 15 §2.6-a rule 7) — the ONE write door, so the one place a
-    // terminal item's retry timer and streak are dropped: settle, bytes gone
-    // and overflow all write their terminal state through here.
-    if (item.isTerminal) outboxClearNoAnswerRetry(this, item.requestId);
-    return outboxPersistItem(this, item, op: op);
-  }
+  Future<T> _withItemSection<T>(
+    String requestId,
+    Future<T> Function() work,
+  ) =>
+      outboxWithItemSection(this, requestId, work);
+
+  Future<void> _persistItem(OutboxItem item, {required String op}) =>
+      outboxPersistItem(this, item, op: op);
 
   Future<List<OutboxItem>> _loadPendingMerged() => outboxLoadPendingMerged(this);
 
-  Future<OutboxItem?> _findItemByRequestId(String requestId) =>
-      outboxFindItemByRequestId(this, requestId);
+  Future<OutboxItem?> _findItemByRequestId(
+    String requestId, {
+    bool cache = true,
+  }) =>
+      outboxFindItemByRequestId(this, requestId, cache: cache);
 
   /// Overflow that has happened in this install and has NOT been acknowledged.
   ///
@@ -369,7 +422,7 @@ class DeliveryOutbox {
     if (_terminalNotice == null) return;
     _terminalNotice = null;
     _terminalNoticeInstanceId = null;
-    _host.onOutboxChanged();
+    if (!_disposed) _host.onOutboxChanged();
   }
 
   /// Load the durable state at boot. Anything left at `inflight` from a previous
@@ -377,28 +430,7 @@ class DeliveryOutbox {
   /// verdict is gone, so nothing will ever answer it, and leaving it inflight
   /// would strand it forever — the exact 「never park at inflight」 red line, in its
   /// across-restarts form.
-  Future<void> load() async {
-    final List<OutboxItem> pending = await _loadPendingMerged();
-    int revived = 0;
-    for (final OutboxItem item in pending) {
-      if (item.state != OutboxDeliveryState.inflight) continue;
-      await _persistItem(
-        item.copyWith(
-          state: OutboxDeliveryState.queued,
-          lastRefusalNote: 'REVIVED_FROM_INFLIGHT_ON_BOOT',
-        ),
-        op: 'revive_on_boot',
-      );
-      revived++;
-    }
-    await _refreshDerived();
-    _loadedOnce = true;
-    diag('outbox.loaded', <String, Object?>{
-      'pending': pendingCountTotal,
-      'revived_from_inflight': revived,
-    });
-    _host.onOutboxChanged();
-  }
+  Future<void> load() => outboxLoad(this);
 
   // ── enqueue ────────────────────────────────────────────────────────────────
   //
@@ -421,6 +453,8 @@ class DeliveryOutbox {
     required DateTime createdAt,
     String? sourceText,
     String? deviceLabel, int? durationMs,
+    bool Function()? sendFirstFrame,
+    bool Function(String? targetPcId)? sendFirstFrameWithTarget,
   }) =>
       outboxEnqueueText(
         this,
@@ -435,6 +469,8 @@ class DeliveryOutbox {
         sourceText: sourceText,
         deviceLabel: deviceLabel,
         durationMs: durationMs,
+        sendFirstFrame: sendFirstFrame,
+        sendFirstFrameWithTarget: sendFirstFrameWithTarget,
       );
 
   Future<OutboxItem?> enqueueImage({
@@ -448,20 +484,19 @@ class DeliveryOutbox {
     required DateTime createdAt,
     String? thumbB64,
     String? deviceLabel,
-  }) =>
-      outboxEnqueueImage(
-        this,
-        requestId: requestId,
-        entryId: entryId,
-        bytes: bytes,
-        imageMime: imageMime,
-        extension: extension,
-        label: label,
-        mode: mode,
-        createdAt: createdAt,
-        thumbB64: thumbB64,
-        deviceLabel: deviceLabel,
-      );
+    bool firstFrameByCaller = false,
+    OutboxDestination? destination,
+    bool Function()? cancelIf,
+  }) => outboxEnqueueImage(
+    this, requestId: requestId, entryId: entryId, bytes: bytes,
+    imageMime: imageMime, extension: extension, label: label, mode: mode,
+    createdAt: createdAt, thumbB64: thumbB64, deviceLabel: deviceLabel,
+    firstFrameByCaller: firstFrameByCaller, destination: destination,
+    cancelIf: cancelIf,
+  );
+
+  Future<void> cancelBeforeSend(String requestId) =>
+      outboxCancelBeforeSend(this, requestId);
 
   // ── drain ──────────────────────────────────────────────────────────────────
 
@@ -475,7 +510,19 @@ class DeliveryOutbox {
   /// just pressed this" fact was. Folding the id in here means the drain
   /// that is already in flight does one more pass for it before it hands
   /// back control, so the fact survives.
-  final Set<String> _pendingUserRequestedIds = <String>{};
+  int _userRequestSeq = 0;
+  final Map<String, ({int seq, bool userResend})> _pendingUserRequestedIds =
+      <String, ({int seq, bool userResend})>{};
+  bool _pendingFollowupDrain = false;
+  final Set<String> _pendingFollowupRequestIds = <String>{};
+  String? _activeDrainOnlyRequestId;
+  String? _sendingUserResendRequestId;
+
+  bool consumeUserResend(String requestId) {
+    if (_sendingUserResendRequestId != requestId) return false;
+    _sendingUserResendRequestId = null;
+    return true;
+  }
 
   /// Attempt every pending item, oldest first.
   ///
@@ -500,8 +547,9 @@ class DeliveryOutbox {
   /// them all alike — and it would stamp them alike in the dangerous direction.
   Future<OutboxDrainReport> drain({
     Set<String> userRequestedEntryIds = const <String>{},
+    bool userResend = false,
   }) =>
-      _drainGuarded(userRequestedEntryIds);
+      _drainGuarded(userRequestedEntryIds, userResend: userResend);
 
   /// [drain], optionally narrowed to ONE item. 🔴 NR-286 S1 (doc 15 §2.6-a
   /// rule 6): a no-answer retry passes [onlyRequestId] — it re-sends the item
@@ -511,16 +559,15 @@ class DeliveryOutbox {
   Future<OutboxDrainReport> _drainGuarded(
     Set<String> userRequestedEntryIds, {
     String? onlyRequestId,
+    bool userResend = false,
   }) async {
+    _recordPendingUserRequested(userRequestedEntryIds, userResend: userResend);
     if (_draining) {
-      // Card F2 - do not drop the request: fold the ids into the running
-      // pass's follow-up (below) so the FSM's L8 "user pressed something"
-      // fact survives even though this call itself does no I/O.
-      // `busy:true` / `linkOk:null` - "nobody asked the link this call" is a
-      // different fact from "the link is down", and conflating them is
-      // exactly the defect this card exists to remove (see
-      // [OutboxDrainReport.linkOk]).
-      _pendingUserRequestedIds.addAll(userRequestedEntryIds);
+      if (onlyRequestId != null) {
+        _pendingFollowupRequestIds.add(onlyRequestId);
+      } else if (userRequestedEntryIds.isEmpty) {
+        _pendingFollowupDrain = true;
+      }
       diag('outbox.drain_busy', <String, Object?>{
         'merged_ids': userRequestedEntryIds.length,
       });
@@ -535,33 +582,32 @@ class DeliveryOutbox {
     }
     _draining = true;
     try {
-      // The report returned here is THIS call's own answer — about the items
-      // and ids it itself named — never a follow-up pass's. A caller that
-      // asked "did MY item go out" (manual_delivery.dart's
-      // `report.held.containsKey(requestId)`) must read an answer about
-      // itself; swapping in a merged pass's report here would be the very
-      // conflation this card removes, just moved one level up.
+      _activeDrainOnlyRequestId = onlyRequestId;
       final OutboxDrainReport report = await _drainOnePass(
-        userRequestedEntryIds,
         onlyRequestId: onlyRequestId,
       );
-      // Card F2 - a call that arrived while the pass above was running merged
-      // its ids into [_pendingUserRequestedIds] instead of being told
-      // `linkOk:false`; honour that merge with a follow-up pass NOW, while
-      // `_draining` is still ours, rather than leaving it for whatever
-      // unrelated drain happens to run next (which would not know these ids
-      // were user-requested and would treat them as an automatic backfill -
-      // the L8 defect this card exists to close). Its own report is not this
-      // call's to hand back — the merged caller only needed `busy:true` and
-      // gets the row's true state through [OutboxDrainHost.onOutboxChanged]
-      // like every other background drain.
-      while (_pendingUserRequestedIds.isNotEmpty) {
-        final Set<String> merged = Set<String>.of(_pendingUserRequestedIds);
-        _pendingUserRequestedIds.clear();
-        await _drainOnePass(merged);
+      while (_pendingUserRequestedIds.isNotEmpty ||
+          _pendingFollowupDrain ||
+          _pendingFollowupRequestIds.isNotEmpty) {
+        final bool wholeQueue = _pendingFollowupDrain ||
+            (_pendingUserRequestedIds.isNotEmpty &&
+                _pendingFollowupRequestIds.isEmpty);
+        final List<String> scopedIds = _pendingFollowupRequestIds.toList();
+        _pendingFollowupDrain = false;
+        _pendingFollowupRequestIds.clear();
+        if (wholeQueue) {
+          _activeDrainOnlyRequestId = null;
+          await _drainOnePass();
+        } else {
+          for (final String reqId in scopedIds) {
+            _activeDrainOnlyRequestId = reqId;
+            await _drainOnePass(onlyRequestId: reqId);
+          }
+        }
       }
       return report;
     } finally {
+      _activeDrainOnlyRequestId = null;
       _draining = false;
       // NR-286 N4 — the next pass may log its own 「retry waited on a busy
       // drain」 line (delivery_outbox_retry.dart).
@@ -573,14 +619,11 @@ class DeliveryOutbox {
   /// item every 2 s while a long pass runs.
   bool _retryBusyLogged = false;
 
-  /// One full attempt over everything currently `queued`, honouring
-  /// [userRequestedEntryIds] per L8. Split out of [drain] so a merged
-  /// follow-up pass (Card F2, above) can run it again without re-entering the
-  /// `_draining` guard it is already holding.
-  Future<OutboxDrainReport> _drainOnePass(
-    Set<String> userRequestedEntryIds, {
-    String? onlyRequestId,
-  }) async {
+  /// One full attempt over everything currently `queued`, reading L8 user
+  /// requests directly from [_pendingUserRequestedIds] at the moment each item
+  /// is sent so presses arriving mid-pass are never lost or repeated.
+  Future<OutboxDrainReport> _drainOnePass({String? onlyRequestId}) async {
+    final Map<String, int> activeAtStart = _snapshotUserRequestSeqs();
     final List<OutboxItem> pending = await _loadPendingMerged();
     final DateTime now = DateTime.now().toUtc();
     // Card F12/F1-d — a hold-out named BY THE SERVER (`_holdOutUntil`) skips an
@@ -596,8 +639,17 @@ class DeliveryOutbox {
             onlyRequestId == null || i.requestId == onlyRequestId)
         .where((OutboxItem i) =>
             !_holdOutUntil.containsKey(i.requestId) ||
-            i.coveredEntryIds.any(userRequestedEntryIds.contains))
+            i.coveredEntryIds.any(_pendingUserRequestedIds.containsKey))
         .toList();
+    // NR-292 — never a second copy of a frame that is still out (L8 aside).
+    outboxSkipFramesOut(this, queued, _pendingUserRequestedIds.keys.toSet());
+    if (onlyRequestId == null) {
+      _consumeUserRequestSeqs(<String, int>{
+        for (final MapEntry<String, int> e in activeAtStart.entries)
+          if (!queued.any((OutboxItem i) => i.coveredEntryIds.contains(e.key)))
+            e.key: e.value,
+      });
+    }
     if (queued.isEmpty) {
       return const OutboxDrainReport(
         attempted: 0,
@@ -614,6 +666,17 @@ class DeliveryOutbox {
       'link_ok': linkOk,
     });
     if (!linkOk) {
+      if (onlyRequestId == null) {
+        _consumeUserRequestSeqs(activeAtStart);
+      }
+      // Only skip arming live retries when _drainGuarded's next iteration is
+      // guaranteed to run a whole-queue follow-up pass over all queued items.
+      final bool willFollowWithWholeQueue = _pendingFollowupDrain ||
+          (_pendingUserRequestedIds.isNotEmpty &&
+              _pendingFollowupRequestIds.isEmpty);
+      if (!willFollowWithWholeQueue || onlyRequestId != null) {
+        await outboxArmLiveRetryIfStillQueued(this, queued);
+      }
       // Nothing moves. Not a failure of any item — the pipe is not there, and
       // owner ruled these wait however long it takes.
       return OutboxDrainReport(
@@ -632,14 +695,7 @@ class DeliveryOutbox {
         <String, OutboxAddressRefusal>{};
     final Map<String, String> refused = <String, String>{};
     for (final OutboxItem item in queued) {
-      final _Attempt outcome = await _attempt(
-        item,
-        // 🔴 Per ITEM. `coveredEntryIds` and not `entryId`: a ➤ over N buffered
-        // utterances is ONE delivery covering N rows, and the caller names the
-        // rows it just sent — asking only about the representative would leave
-        // the other N-1 judged as a backfill delivery inside the very press that produced them.
-        userRequested: item.coveredEntryIds.any(userRequestedEntryIds.contains),
-      );
+      final _Attempt outcome = await _attempt(item);
       if (outcome.skipped) {
         continue; // NR-286 N2 — settled/moved while this pass waited.
       } else if (outcome.held != null) {
@@ -651,7 +707,7 @@ class DeliveryOutbox {
       }
     }
     await _refreshDerived();
-    _host.onOutboxChanged();
+    if (!_disposed) _host.onOutboxChanged();
     return OutboxDrainReport(
       attempted: queued.length,
       sent: sent,
@@ -683,16 +739,12 @@ class DeliveryOutbox {
   /// nothing else — not a timer, not an emit returning true.
   Future<void> settle({
     required String correlationId,
+    String? requestId,
     required bool ok,
     String? code,
-    // Card F12/F1-d — how long the server measured before this refusal is
-    // worth trying again, when it said. See [_holdOutUntil].
     int? retryAfterMs,
   }) => outboxSettle(
-    this,
-    correlationId: correlationId,
-    ok: ok,
-    code: code,
+    this, correlationId: correlationId, requestId: requestId, ok: ok, code: code,
     retryAfterMs: retryAfterMs,
   );
 
@@ -739,5 +791,6 @@ class DeliveryOutbox {
     }
     _retryTimers.clear();
     _noAnswerStreak.clear();
+    _firstFrames.clear();
   }
 }

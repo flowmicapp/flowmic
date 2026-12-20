@@ -26,8 +26,8 @@ import '../audio/screen_wake.dart';
 import '../audio/local_stop_reasons.dart';
 import '../audio/real_audio_recorder.dart';
 import '../audio/replay_ownership.dart';
-import '../audio/retained_audio_manifest.dart'
-    show JournalInterrupt, RecordingManifest;
+import '../audio/recovery_attempt_ledger.dart' show RecoveryAttemptLedger;
+import '../audio/retained_audio_manifest.dart' show JournalInterrupt, RecordingManifest;
 import '../audio/retained_audio_spill.dart';
 import '../audio/audio_emitter.dart';
 import '../auth/token_storage.dart';
@@ -44,7 +44,8 @@ import '../session/pc_presence.dart';
 import '../session/pc_presence_probe.dart';
 import '../session/presence_route.dart';
 import '../session/recovery_identity.dart';
-import '../session/recording_route.dart' show stampRecordingRoute; // D-MKT-22 (ptt_edges.dart)
+import '../session/recording_route.dart' show kConfigSnapshotRouteEngine, routeChannelWire, stampRecordingRoute; // D-MKT-22, KL-3
+import '../session/route_engine_watch.dart'; // KL-3
 import '../session/platform_device_info.dart';
 import '../settings/declared_client_capabilities.dart' show declaredClientCapabilities; // card HANGUP-3 (ptt_pair.dart)
 import '../timeline/article.dart' show pcmBytesToMs, pcmMsToBytes;
@@ -210,7 +211,7 @@ class PttSession {
             recorderRunning: fsm.session == SessionState.recording,
             serverAudioWatermark: _reconnectAckAudioSeq,
           ),
-          shouldReconnect: () => _authValid,
+          shouldReconnect: () => authValid.value,
           onReconnected: _onReconnected,
           // B4-15 — after a network change, if the original address is
           // unreachable, fall back to this PC's other address. Inert until a
@@ -225,7 +226,7 @@ class PttSession {
       reconnect: this.reconnect,
       tokenStorage: tokenStorage,
       onDrained: (String? refusedJwt) {
-        _authValid = false;
+        authValid.value = false;
         paired.value = false;
         connectedDeviceName.value = '';
         // Cloud (JWT) socket only: the pairing-token socket is watchdog-exempt,
@@ -241,6 +242,7 @@ class PttSession {
       if (s != SocketStatus.connected) {
         _pcPresence.noteLinkNotLive();
         _stopPresencePoll();
+        articles.attempts.releaseDiscardFence();
       }
       // N1-B3 retained-audio uplink signal; body + rationale in
       // ptt_capture_pump.dart (`_noteUplinkStatus`).
@@ -259,6 +261,7 @@ class PttSession {
     continuous = ContinuousRecording(recorderState: this.audio.state);
     wireCaptureEndedEdge(); // D-1b, body + rationale in ptt_continuous.dart
     wireContinuousTerminalErrorStop(); // RC-3, ptt_continuous.dart
+    _bindDiscardFence();
   }
 
   /// Card CR-6 — the per-sitting ceiling, armed with the number the SERVER
@@ -360,6 +363,7 @@ class PttSession {
   /// recording screens. Writers: the inbound loop (ptt_inbound.dart) and the
   /// capture-boundary edge (ptt_continuous.dart); every edge is in its own file.
   final EngineReconnectState engineReconnect = EngineReconnectState();
+  final RouteEngineWatch routeEngine = RouteEngineWatch(); // KL-3: ptt_inbound.dart writes
 
   /// Card RC-3b — the capture position a long recording's engine outage began
   /// at; one writer and one reader, both in ptt_capture_pump.dart.
@@ -660,7 +664,7 @@ class PttSession {
   Timer? _presencePollTimer; // G-15①, see ptt_presence_poll.dart
   bool _presencePollInFlight = false; // re-entrancy guard, same file
 
-  bool _authValid = true;
+  final ValueNotifier<bool> authValid = ValueNotifier<bool>(true);
 
   /// Card FX-2 — the `delivery` that went out on the `audio:start` currently
   /// open, whoever opened it.

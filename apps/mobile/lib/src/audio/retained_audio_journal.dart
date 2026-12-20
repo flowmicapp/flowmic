@@ -531,15 +531,15 @@ class RetainedAudioJournal {
   /// outcome for an attempt this manifest never opened is evidence of a bug
   /// somewhere else, and inventing a record for it would hide that.
   void closeAttempt(String attemptId,
-          {required String outcome, String? failureCode}) =>
-      _manifest = _manifest.copyWith(
+      {required String outcome, String? failureCode, String? emptyReason,
+      bool sawError = false}) => _manifest = _manifest.copyWith(
         attempts: <JournalAttempt>[
           for (final JournalAttempt a in _manifest.attempts)
             a.attemptId == attemptId
-                ? a.closedWith(outcome: outcome, failureCode: failureCode)
+                ? a.closedWith(outcome: outcome, failureCode: failureCode,
+                    emptyReason: emptyReason, sawError: sawError)
                 : a,
-        ],
-      );
+        ]);
 
   /// NR-137 round 10b — [ids] were withdrawn by [attemptId]; committed on the
   /// next [commit] (a closed attempt keeps its outcome).

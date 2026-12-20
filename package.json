@@ -1,6 +1,6 @@
 {
   "name": "flowmic",
-  "version": "0.3.122",
+  "version": "0.5.6",
   "private": true,
   "description": "FlowMic — speak on your phone, type on your PC. Open-source cross-device voice input.",
   "license": "AGPL-3.0-only",
@@ -15,6 +15,7 @@
     "ship": "node scripts/ship.mjs",
     "ship:watch": "node scripts/ship-watch.mjs",
     "ship:preflight": "node scripts/ship-preflight.mjs",
+    "ship:dist": "pnpm verify:protocol-dist && pnpm --filter @flowmic/stt-cloud --fail-if-no-match build",
     "verify:receipt": "node scripts/gate-receipt.mjs --end",
     "verify:lint": "node verify/lint/run-all.mjs",
     "verify:web-target-cached-mode": "node verify/delivery-checks/web-target-cached-mode.mjs",

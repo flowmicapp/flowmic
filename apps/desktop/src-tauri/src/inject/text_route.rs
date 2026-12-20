@@ -296,10 +296,28 @@ const CONSOLE_TARGETS: &[&str] = &[
 pub struct FlattenedLineBreaks {
     pub text: String,
     pub runs: usize,
+    /// What made the target a console when its process name did not
+    /// ([`is_console_target`]); said on the forensic line. `NotSeen` = the name.
+    pub by: ConsoleSight,
 }
 
-/// `Some` iff `app_id` is a console target ([`is_console_target`]) AND `text`
-/// carries a CR or LF. Each maximal run of CR/LF characters (so `\r\n`, `\n\n`
+/// What Stage 1c saw that makes a target a console whatever its process name
+/// says (`field_check::FieldFacts::console_sight`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ConsoleSight {
+    /// Nothing beyond the name.
+    #[default]
+    NotSeen,
+    /// The foreground window is a classic console (NR-255 gap 1).
+    WindowClass,
+    /// The focused element is an xterm.js terminal (VS Code, Cursor, Windsurf
+    /// terminal panel; NR-255 gap 2).
+    TerminalPanel,
+}
+
+/// `Some` iff the target is a console — `app_id` is a console target
+/// ([`is_console_target`]) or `sight` says it is one whatever process it
+/// reports ([`ConsoleSight`]) — AND `text` carries a CR or LF. Each maximal run of CR/LF characters (so `\r\n`, `\n\n`
 /// and `\r\n\r\n` alike) becomes exactly one ASCII space; nothing else in the
 /// text changes. CR and LF are exactly the characters the typed path turns into
 /// keystrokes (`SendInputClient::type_text` splits on `['\r', '\n']`); other
@@ -308,8 +326,13 @@ pub struct FlattenedLineBreaks {
 ///
 /// Platform-free on purpose: the Windows-only decision is the caller's
 /// (`text_dispatch::type_or_paste` passes true only on Windows).
-pub fn flatten_line_breaks_for_console(text: &str, app_id: Option<&str>) -> Option<FlattenedLineBreaks> {
-    if !is_console_target(app_id) || !text.contains(['\r', '\n']) {
+pub fn flatten_line_breaks_for_console(
+    text: &str,
+    app_id: Option<&str>,
+    sight: ConsoleSight,
+) -> Option<FlattenedLineBreaks> {
+    let by_name = is_console_target(app_id);
+    if !(by_name || sight != ConsoleSight::NotSeen) || !text.contains(['\r', '\n']) {
         return None;
     }
     let mut out = String::with_capacity(text.len());
@@ -327,7 +350,8 @@ pub fn flatten_line_breaks_for_console(text: &str, app_id: Option<&str>) -> Opti
             in_run = false;
         }
     }
-    Some(FlattenedLineBreaks { text: out, runs })
+    let by = if by_name { ConsoleSight::NotSeen } else { sight };
+    Some(FlattenedLineBreaks { text: out, runs, by })
 }
 
 impl FlattenedLineBreaks {
@@ -335,10 +359,15 @@ impl FlattenedLineBreaks {
     pub fn forensic_note(&self, app_id: Option<&str>) -> String {
         format!(
             "console line breaks flattened: {} line-break run(s) sent as single spaces to console \
-             target {:?}, because a line break there is an Enter that runs the text before it \
+             target {:?}{}, because a line break there is an Enter that runs the text before it \
              (D-MKT-5, docs/rebuild/07-DESKTOP-SPEC.md §2)",
             self.runs,
             app_id.unwrap_or("-"),
+            match self.by {
+                ConsoleSight::NotSeen => "",
+                ConsoleSight::WindowClass => " by window class ConsoleWindowClass",
+                ConsoleSight::TerminalPanel => " by its focused xterm.js terminal element",
+            },
         )
     }
 }
@@ -587,7 +616,7 @@ mod route_tests {
         let repro = "V01 block one. First paragraph: the export job runs every night at two and \
                      writes a CSV to the shared folder.\nSecond paragraph: please add a check that \
                      stops the job when the folder is missing, and report it in the log.";
-        let flat = flatten_line_breaks_for_console(repro, Some("cmd")).expect("cmd is a console");
+        let flat = flatten_line_breaks_for_console(repro, Some("cmd"), ConsoleSight::NotSeen).expect("cmd is a console");
         assert!(!flat.text.contains(['\r', '\n']), "{:?}", flat.text);
         assert_eq!(flat.text, repro.replace('\n', " "));
         assert_eq!(flat.runs, 1);
@@ -602,22 +631,52 @@ mod route_tests {
             ("rm -rf build\n", "rm -rf build ", 1),
             ("  indented\n\tline", "  indented \tline", 1),
         ] {
-            let got = flatten_line_breaks_for_console(input, Some("WindowsTerminal")).unwrap();
+            let got = flatten_line_breaks_for_console(input, Some("WindowsTerminal"), ConsoleSight::NotSeen).unwrap();
             assert_eq!((got.text.as_str(), got.runs), (want, runs), "{input:?}");
+        }
+    }
+
+    /// NR-255 gap 1: a classic console window started directly as ssh/python/
+    /// wsl reports that program's name, which is not on the list; its window
+    /// class alone makes it a console.
+    #[test]
+    fn a_console_window_is_a_console_whatever_its_process_name() {
+        for app in [Some("ssh"), Some("python"), Some("wsl"), None] {
+            assert_eq!(flatten_line_breaks_for_console("a\nb", app, ConsoleSight::NotSeen), None, "{app:?}");
+            let flat = flatten_line_breaks_for_console("a\nb", app, ConsoleSight::WindowClass).expect("console window");
+            assert_eq!((flat.text.as_str(), flat.runs, flat.by), ("a b", 1, ConsoleSight::WindowClass));
+            assert!(flat.forensic_note(app).contains("by window class ConsoleWindowClass"));
+        }
+        let named = flatten_line_breaks_for_console("a\nb", Some("cmd"), ConsoleSight::WindowClass).unwrap();
+        assert_eq!(named.by, ConsoleSight::NotSeen, "a listed name keeps its own reason");
+        assert!(!named.forensic_note(Some("cmd")).contains("window class"));
+    }
+
+    /// NR-255 gap 2: an xterm.js terminal panel inside an editor process
+    /// (`code`, `Cursor`) is a console for the line-break rule; the same
+    /// editor without that sight keeps its line breaks.
+    #[test]
+    fn an_editor_terminal_panel_is_a_console_and_the_editor_is_not() {
+        for app in [Some("Code"), Some("Cursor"), Some("Windsurf")] {
+            assert_eq!(flatten_line_breaks_for_console("a\nb", app, ConsoleSight::NotSeen), None, "{app:?}");
+            let flat = flatten_line_breaks_for_console("a\r\nb\nc", app, ConsoleSight::TerminalPanel)
+                .expect("terminal panel");
+            assert_eq!((flat.text.as_str(), flat.runs, flat.by), ("a b c", 2, ConsoleSight::TerminalPanel));
+            assert!(flat.forensic_note(app).contains("xterm.js terminal"));
         }
     }
 
     #[test]
     fn console_flattening_leaves_everything_else_alone() {
         // Single-line text into a console: no change at all (10/10 exact on cmd).
-        assert_eq!(flatten_line_breaks_for_console("git status", Some("cmd")), None);
+        assert_eq!(flatten_line_breaks_for_console("git status", Some("cmd"), ConsoleSight::NotSeen), None);
         // Not a console: line breaks are the target's business (paste carries
         // them as characters; NR-253 picks the typed keystroke).
-        assert_eq!(flatten_line_breaks_for_console("a\nb", Some("Code")), None);
-        assert_eq!(flatten_line_breaks_for_console("a\nb", Some("notepad")), None);
-        assert_eq!(flatten_line_breaks_for_console("a\nb", None), None);
+        assert_eq!(flatten_line_breaks_for_console("a\nb", Some("Code"), ConsoleSight::NotSeen), None);
+        assert_eq!(flatten_line_breaks_for_console("a\nb", Some("notepad"), ConsoleSight::NotSeen), None);
+        assert_eq!(flatten_line_breaks_for_console("a\nb", None, ConsoleSight::NotSeen), None);
         // Other vertical whitespace is not a keystroke on the typed path.
-        assert_eq!(flatten_line_breaks_for_console("a\u{2028}b\u{0B}c", Some("cmd")), None);
+        assert_eq!(flatten_line_breaks_for_console("a\u{2028}b\u{0B}c", Some("cmd"), ConsoleSight::NotSeen), None);
     }
 
     #[test]

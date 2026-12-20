@@ -288,6 +288,9 @@ class _Snapshot implements PendingRecoverySource {
   PendingRetryBlocker? get retryBlocker => inner.retryBlocker;
 
   @override
+  int? get nextListChangeAtMs => null; // KL-4: a fixed list never changes by clock
+
+  @override
   Future<List<PendingRecoveryItem>> list() async => rows;
 
   @override

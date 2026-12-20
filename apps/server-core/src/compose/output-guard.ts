@@ -216,7 +216,9 @@ import {
 } from './output-guard-volume';
 import { assistantFrame } from './output-guard-frames';
 import { findCjkLatinGlue } from './output-guard-space';
+import { inventedNumbers } from './output-guard-numbers';
 import { languageDrift } from '../stt/stt-polish-guard-lang';
+import { guardRequestOutput } from './output-guard-request';
 
 // Re-exported, not re-declared: the union now lives beside `MAX_EXPANSION`, the
 // exhaustive table keyed by it. See that file for why the cycle forced the move.
@@ -235,6 +237,11 @@ export interface ComposeGuardInput {
   source_lang?: string;
   /** Declared target language (translate only). */
   target_lang?: string;
+  /** 04 §3.4-a — the person's request, post dictionary-replace, exactly as the
+   *  prompt embedded it. Present ⇒ an organize output is judged by the request
+   *  profile (`output-guard-request.ts`) instead of organize's rules. Ignored on
+   *  the other tasks, as the prompt ignores it. */
+  request?: string;
 }
 
 /** Named reasons. Machine-readable: logged, and carried in the error detail. */
@@ -249,7 +256,13 @@ export type ComposeGuardRule =
   | 'volume_runaway'
   | 'over_compressed'
   | 'script_changed'
-  | 'language_changed';
+  | 'language_changed'
+  // 04 §3.4-a — request profile only (output-guard-request.ts).
+  | 'empty_output'
+  | 'request_not_a_rewrite'
+  | 'request_echoed'
+  | 'invented_links'
+  | 'invented_names';
 
 /** A repair changed the text but did NOT reject it. Reported so a caller can
  *  log that the model needed cleaning up without failing the user's turn. */
@@ -329,84 +342,12 @@ function repairWrapping(source: string, output: string): { text: string; repaire
 // four never had a caller outside the family.
 
 // ─── rule 7: numerals available from the source ─────────────────────────────
+// 800-line cap + ORG-NUM-GUARD (2026-12-10): this section moved WHOLE to
+// `output-guard-numbers.ts` (`availableNumbers`, `cjkNumeralValue`, the CJK
+// tables and `DIGIT_RUN_RE`, byte-for-byte with their comments), next to the
+// notation-aware reading that now sits on top of it (`inventedNumbers`). Read
+// that file's header before touching rule 7.
 
-const CJK_DIGIT: Readonly<Record<string, number>> = {
-  '零': 0, '〇': 0, '一': 1, '二': 2, '两': 2, '三': 3, '四': 4,
-  '五': 5, '六': 6, '七': 7, '八': 8, '九': 9,
-};
-const CJK_UNIT: Readonly<Record<string, number>> = { '十': 10, '百': 100, '千': 1000 };
-const CJK_BIG: Readonly<Record<string, number>> = { '万': 10000, '亿': 100000000 };
-const CJK_NUM_RE = /[零〇一二两三四五六七八九十百千万亿]+/gu;
-
-/**
- * Value of one run of Chinese numerals, or null if the run is not a number
- * (「万一」 "just in case" and 「十分」 "extremely" and similar are ordinary
- * words that happen to be spelled with numeral characters — returning null for
- * anything malformed keeps them from minting phantom "available" numbers).
- */
-function cjkNumeralValue(run: string): number | null {
-  let total = 0;
-  let section = 0;
-  let digit = 0;
-  let sawAny = false;
-  for (const ch of run) {
-    if (ch in CJK_DIGIT) {
-      digit = CJK_DIGIT[ch] as number;
-      sawAny = true;
-    } else if (ch in CJK_UNIT) {
-      const unit = CJK_UNIT[ch] as number;
-      // 十五 (shí wǔ) = 15: a bare 十 (ten) leads with an implicit one.
-      section += (digit === 0 ? 1 : digit) * unit;
-      digit = 0;
-      sawAny = true;
-    } else if (ch in CJK_BIG) {
-      const big = CJK_BIG[ch] as number;
-      section += digit;
-      total += section * big;
-      section = 0;
-      digit = 0;
-      sawAny = true;
-    } else {
-      return null;
-    }
-  }
-  if (!sawAny) return null;
-  return total + section + digit;
-}
-
-/**
- * Every number the output is ALLOWED to contain, given the source.
- *
- * 🔴 The CJK-numeral trap, handled explicitly. 「三」 ("three") legitimately
- * becomes "3" when speech is tightened into writing, and a rule that fired on
- * that would be switched off within a week — which is strictly worse than not having the rule,
- * because it takes the invented-fact detector with it. So the source's Chinese
- * numerals are converted and counted as available, and only digits that are
- * neither in the source verbatim nor derivable from it are treated as invented.
- */
-function availableNumbers(source: string): Set<string> {
-  const out = new Set<string>();
-  for (const m of source.matchAll(CJK_NUM_RE)) {
-    const run = m[0];
-    // The run as ONE number: 「二十五」 (twenty-five) → 25.
-    const v = cjkNumeralValue(run);
-    if (v !== null) out.add(String(v));
-    // …and every numeral inside it on its own. A run is not necessarily a single
-    // number: 「一二三」 is an enumeration ("one, two, three") that tightens to
-    // "1 2 3", and reading it only as the integer 3 would flag "1" and "2" as
-    // invented — the exact CJK-numeral false reject this rule must not commit.
-    // Being generous here is the safe direction: a missed invented digit costs a
-    // report line, a false reject costs the user their sentence.
-    for (const ch of run) {
-      if (ch in CJK_DIGIT) out.add(String(CJK_DIGIT[ch] as number));
-      else if (ch in CJK_UNIT) out.add(String(CJK_UNIT[ch] as number));
-      else if (ch in CJK_BIG) out.add(String(CJK_BIG[ch] as number));
-    }
-  }
-  return out;
-}
-
-const DIGIT_RUN_RE = /\d+/gu;
 const LATIN_WORD_RE = /[A-Za-z]{2,}/gu;
 
 // ─── volume thresholds ──────────────────────────────────────────────────────
@@ -460,6 +401,19 @@ const reject = (
 export function guardComposeOutput(input: ComposeGuardInput): ComposeGuardVerdict {
   const repairs: ComposeGuardRepair[] = [];
   const source = String(input.source ?? '');
+
+  // ── 04 §3.4-a: organize with a request is judged by its own profile ──
+  // Before the empty pass-through below on purpose: that delegation is right for
+  // the phone's organize and wrong here (output-guard-request.ts, header of
+  // `guardRequestOutput`). Same wrapping repair as every task. Without a request
+  // nothing on this line runs and every rule below is exactly as before.
+  if (input.task === 'organize' && input.request !== undefined) {
+    const raw = String(input.output ?? '');
+    const { text, repaired } = raw.trim() === '' ? { text: '', repaired: false } : repairWrapping(source, raw);
+    if (repaired) repairs.push('stripped_wrapping');
+    const v = guardRequestOutput(source, input.request, text);
+    return v.ok ? { ok: true, text, repairs } : reject(v.rule, v.detail, repairs);
+  }
 
   // ── nothing came back ──
   //
@@ -641,13 +595,13 @@ export function guardComposeOutput(input: ComposeGuardInput): ComposeGuardVerdic
 
   if (input.task === 'organize') {
     // ── rule 7: invented numbers ──
-    const allowed = availableNumbers(source);
-    const novelDigits = [...new Set(String(text).match(DIGIT_RUN_RE) ?? [])]
-      .filter((d) => !source.includes(d) && !allowed.has(d));
-    if (novelDigits.length > 0) {
+    // A changed value is rejected; the same value in another notation (words
+    // as digits, 14,000, a clock time, list numbering) is not. output-guard-numbers.ts.
+    const novelNumbers = inventedNumbers(source, String(text), input.source_lang);
+    if (novelNumbers.length > 0) {
       return reject(
         'invented_numerals',
-        `numbers absent from the input and not derivable from its Chinese numerals: ${JSON.stringify(novelDigits)}`,
+        `numbers absent from the input and not the same value in another notation: ${JSON.stringify(novelNumbers)}`,
         repairs,
       );
     }

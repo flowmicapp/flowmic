@@ -210,6 +210,7 @@ extension ChatExplicitDelivery on ChatController {
   /// resend) fire and forget, and the outcome is told on the row and in the
   /// banner, never in a return.
   void reInject(TimelineEntry entry) {
+    if (!delivery.beginReinject(entry.id)) return;
     if (store.articleHolds.contains(entry.articleId)) {
       // POL-M1 / R12 (review P2): deliberately NOT frozen before this wait.
       // `runReInject` freezes the row once the hold releases, and it reads the
@@ -217,10 +218,16 @@ extension ChatExplicitDelivery on ChatController {
       // simply what goes out, and history still equals what was delivered.
       // Freezing here would stamp a row that may never leave (link down,
       // cloud, picture: `runReInject`'s refusals come after the wait).
-      unawaited(store.articleHolds.waitFor(entry.articleId)
-          .then((_) => delivery.reInject(entry)));
+      unawaited(
+        store.articleHolds
+            .waitFor(entry.articleId)
+            .then((_) => delivery.reInject(entry))
+            .whenComplete(() => delivery.endReinject(entry.id)),
+      );
     } else {
-      unawaited(delivery.reInject(entry));
+      unawaited(
+        delivery.reInject(entry).whenComplete(() => delivery.endReinject(entry.id)),
+      );
     }
   }
 }

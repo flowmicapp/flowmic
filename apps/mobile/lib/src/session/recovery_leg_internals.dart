@@ -154,10 +154,14 @@ class _AttemptResult {
     this.linkLost = false,
     this.fedWholeRange = true,
     this.resultEmptyReason,
+    this.sawError = false,
   });
 
   /// Card RC6 (F3) — `empty_reason` off the terminal final, when the relay put one.
   final String? resultEmptyReason;
+
+  /// Whether a wire error or stall occurred on this attempt.
+  final bool sawError;
 
   final int framesEmitted;
   final bool endedOnTerminalFinal;

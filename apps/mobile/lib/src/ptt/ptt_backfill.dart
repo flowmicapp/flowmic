@@ -122,6 +122,7 @@ extension PttSessionBackfill on PttSession {
       return BackfillStart.noLink;
     }
     if (!sessionAcceptsPttDown(fsm.session)) return BackfillStart.sessionBusy;
+    articles.attempts.releaseDiscardFence();
     segments.clear();
     // Card RC4 — BEFORE the FSM edge, because the FSM's `changes` stream is
     // synchronous: the ASR health wire reads this inside `onPttDown`.
@@ -165,6 +166,7 @@ extension PttSessionBackfill on PttSession {
         ).toJson(),
       },
     );
+    articles.attempts.noteRecoveryStartSent();
     diag('audio.backfill.begin', <String, Object?>{
       'mode': mode.name,
       if (identity != null) 'recording_id': identity.recordingId,
@@ -279,6 +281,7 @@ extension PttSessionBackfill on PttSession {
   /// the words were on their way. The wait is the recovery leg's
   /// (`RecoveryTimeouts`), and it ends it through [abortBackfill].
   void endBackfill() {
+    articles.attempts.clearRecoveryStartAwaitingStop();
     // A yielded attempt's stop already went out, with `discard`; the session
     // on the wire now is the live press's, and this would end it.
     if (articles.attempts.wireYielded) return;
@@ -365,41 +368,53 @@ extension PttSessionBackfill on PttSession {
   /// socket belongs to.
   Future<void> yieldRecoveryForAccountChange() => _yieldRecovery('account_change');
 
+  Future<void> _sendDiscardStop({required bool linked, required int fenceToken}) {
+    if (!linked) {
+      // No socket, no session on it: release via the non-ack release path.
+      articles.attempts.releaseDiscardFence(fenceToken);
+      return Future<void>.value();
+    }
+    return () async {
+      try {
+        await transport
+            .emitWithAck<Object?>(
+              FlowMicEvents.audioStop,
+              const <String, Object?>{'discard': true},
+              timeout: RecoveryAttemptLedger.kDiscardFenceTimeout,
+            )
+            .timeout(RecoveryAttemptLedger.kDiscardFenceTimeout);
+        articles.attempts.yieldedStopAcknowledged(fenceToken);
+      } on Object {
+        // Ack failed or timed out without server confirmation: release and
+        // replay any held live control frames instead of dropping them.
+        articles.attempts.releaseDiscardFence(fenceToken);
+      }
+    }();
+  }
+
   /// The one yield. The leg sees it (`wasYielded`) and returns a refusal: no
   /// failure, no backoff, the range still owed.
   Future<void> _yieldRecovery(String reason) {
     final String? id = articles.attempts.wireAttemptId;
-    articles.attempts.yieldWire();
+    final int fenceToken =
+        articles.attempts.yieldWire(forLive: reason == 'live');
     final bool linked = fsm.connection == ConnectionState.connected;
     diag(
         reason == 'live'
             ? 'audio.backfill.yielded_to_live'
             : 'audio.backfill.yielded_for_account_change',
         <String, Object?>{'attempt_id': id, 'stop_sent': linked});
-    final Future<void> acked;
-    if (linked) {
-      acked = () async {
-        try {
-          await transport.emitWithAck<Object?>(
-            FlowMicEvents.audioStop,
-            const <String, Object?>{'discard': true},
-            timeout: const Duration(seconds: 10),
-          );
-        } on Object {
-          // No acknowledgement (the link went): nothing more will come from
-          // that session over this socket either.
-        } finally {
-          articles.attempts.yieldedStopAcknowledged();
-        }
-      }();
-    } else {
-      // No socket, no session on it, no frames still to come from it.
-      articles.attempts.yieldedStopAcknowledged();
-      acked = Future<void>.value();
-    }
+    final Future<void> acked = _sendDiscardStop(
+      linked: linked,
+      fenceToken: fenceToken,
+    );
+    _releaseToIdle();
+    return acked;
+  }
+
+  void _releaseToIdle() {
     if (fsm.session == SessionState.recording) fsm.onPttUp(armNet: false);
     fsm.releaseProcessing();
-    return acked;
   }
 
   /// Abandon a recovery session that cannot finish (the link died mid-feed).
@@ -413,13 +428,19 @@ extension PttSessionBackfill on PttSession {
   /// Card RC-M — also the recovery leg's way out of a wait its own clocks
   /// ended: PROCESSING has no net for a recovery ([endBackfill]), so it is
   /// released here, without a stall banner (the journal records the failure).
-  void abortBackfill() {
+  void abortBackfill({bool sendDiscardStop = true}) {
+    final String? abortedId = articles.attempts.wireAttemptId;
+    final bool awaitingStop = articles.attempts.takeRecoveryStartAwaitingStop();
     if (articles.attempts.wireYielded) return; // see [endBackfill]
-    if (fsm.session == SessionState.recording) {
-      fsm.onPttUp();
-    } else if (fsm.session == SessionState.processing) {
-      fsm.releaseProcessing();
+    final bool discardSent = sendDiscardStop &&
+        awaitingStop &&
+        fsm.connection == ConnectionState.connected;
+    if (discardSent) {
+      articles.attempts.noteDiscardedAttempt(abortedId);
+      final int fenceToken = articles.attempts.beginDiscardUntilAck();
+      unawaited(_sendDiscardStop(linked: true, fenceToken: fenceToken));
     }
-    diag('audio.backfill.aborted', const <String, Object?>{});
+    _releaseToIdle();
+    diag('audio.backfill.aborted', <String, Object?>{'discard_sent': discardSent});
   }
 }

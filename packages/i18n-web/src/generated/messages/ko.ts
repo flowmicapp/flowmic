@@ -409,4 +409,5 @@ export const KO: WebMessages = {
   "pcAdmissionRefusalNote_INJECT_TARGET_NOT_READY": "대상이 아직 준비되지 않았습니다. 이 항목은 대기 상태로 남아 자동으로 다시 시도합니다.",
   "sttStallIntegratorQuotaExceeded": "이 웹사이트의 음성 변환 사용량이 모두 소진되어 이 녹음은 변환되지 않았습니다",
   "integratorVoiceUnavailable": "이 페이지에서는 음성 입력을 사용할 수 없습니다.",
+  "recordingStoppedLinkLoss": "연결이 끊겨 녹음이 중지되었습니다",
 };

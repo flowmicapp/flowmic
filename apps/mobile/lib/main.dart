@@ -27,6 +27,9 @@ import 'src/crypto/blind_store_keyring.dart';
 import 'src/diag/build_stamp.dart';
 import 'src/diag/diag_log.dart';
 import 'src/destination/destination_controller.dart';
+import 'src/float/float_bubble_channel.dart';
+import 'src/float/float_lifecycle_coordinator.dart';
+import 'src/float/float_surface.dart';
 import 'src/mcp/mcp_service.dart';
 import 'src/mcp/mcp_scope.dart';
 import 'src/mcp/mcp_settings_backup.dart';
@@ -79,6 +82,7 @@ import 'src/ui/history_page.dart';
 import 'src/ui/login_sheet.dart' show showLoginSheet;
 import 'src/ui/onboarding/first_run_onboarding_page.dart';
 import 'src/ui/settings_page.dart';
+import 'src/ui/settings_route.dart'; // NR-272
 import 'src/session/platform_device_info.dart';
 import 'src/ui/text_scale_scope.dart';
 import 'src/ui/tokens.dart';
@@ -253,6 +257,9 @@ class _FlowMicAppState extends State<FlowMicApp> {
   late final CloudSummaryController _cloudSummary;
   late final ChatController _controller;
   late final ConnectionsController _connections;
+  late final FloatBubblePlatform _floatPlatform;
+  late final FloatSurface _floatSurface;
+  late final FloatLifecycleCoordinator _floatLifecycle;
   late final PortableController _portable;
   late final AssetInventory _inventory;
   late final UpdateController _update;
@@ -386,6 +393,7 @@ class _FlowMicAppState extends State<FlowMicApp> {
       appSettings: widget.appSettings,
       llmCapability: _settingsRoot.llmCapability, // card LLM-NOTICE: the mode row's standing note
       phonePrefs: _settingsRoot.phonePrefs.frame, // 🔴 THE production wire for the phone-owned bundle: without this line every audio:start/compose:start leaves without `prefs` and the server silently defaults (chat_controller.dart says the rest)
+      accountIdentity: () => _login.email,
       // Window B3-2a — the delivery queue's disk.
       //
       // ⚠️ THE FALLBACK IS EXPLICIT AND IS A REAL DEGRADATION. When SQLite could
@@ -449,6 +457,29 @@ class _FlowMicAppState extends State<FlowMicApp> {
       // connected edge that normally pulls the settings snapshot.
       onPaired: () => unawaited(_settingsRoot.client.hydrate()),
     );
+    // NR-271 — the instance list's production caller of `network_watch.dart`.
+    _connections.followNetwork(lost: _networkWatch.lost, returned: _networkWatch.returned);
+    _floatPlatform = MethodChannelFloatBubblePlatform();
+    _floatSurface = FloatSurface(
+      controller: _controller,
+      platform: _floatPlatform,
+      computerName: () => _controller.noPcTarget
+          ? null
+          : (_connections.activePairingDisplayName ??
+                _controller.pcDisplayName),
+    );
+    _floatLifecycle = FloatLifecycleCoordinator(
+      pauseCapture: () {
+        _mcp.background();
+        return onAppBackground(_session);
+      },
+      resumeCapture: () {
+        _mcp.foreground();
+        return onAppForeground(session: _session, connections: _connections);
+      },
+      onForegroundResumed: _floatSurface.onAppResumed,
+    )..bindFloatSurface(_floatSurface);
+    unawaited(_floatSurface.refreshCapabilities());
     // UP-2 in-app update. 🔴 `version:` and the 「About」 section, the export
     // metadata, are the **SAME** port
     // implementation (`_buildSettings`'s `PackageAppVersion` below) — 「what
@@ -585,6 +616,9 @@ class _FlowMicAppState extends State<FlowMicApp> {
     _blindStore?.dispose();
     _update.dispose();
     _portable.dispose();
+    _floatLifecycle.dispose();
+    _floatSurface.dispose();
+    unawaited(_floatPlatform.dispose());
     _connections.dispose();
     _controller.dispose();
     // Before [_login]: it holds a listener on that controller, and a notifier
@@ -615,11 +649,8 @@ class _FlowMicAppState extends State<FlowMicApp> {
     // all. The wire frames now always go out; the bridge (not a recorder-state
     // guard) is what makes the edges idempotent and pairs them 1:1.
     return AppLifecycleBridge(
-      onBackground: () { _mcp.background(); return onAppBackground(_session); },
-      onForeground: () {
-        _mcp.foreground();
-        return onAppForeground(session: _session, connections: _connections);
-      },
+      onBackground: _floatLifecycle.onAppBackground,
+      onForeground: _floatLifecycle.onAppForeground,
       // V2-07.3/.4: the palette is switchable and the settings selector is
       // WIRED (history: the visual contract was dark-only and a non-functional
       // theme selector was once removed as a façade — this listener is the
@@ -712,6 +743,9 @@ class _FlowMicAppState extends State<FlowMicApp> {
             appSettings: widget.appSettings,
             login: _login,
             destination: _destination,
+            batchSummaryListenable: _controller,
+            batchSummary: () => _controller.imageSend.batchSummaryForConnections,
+            onDismissBatchSummary: _controller.imageSend.dismissBatchSummary,
             chatPageBuilder: _buildChat,
             // FM-002 — the device list acts on Settings' `enter` pop result.
             settingsPageBuilder: () => _buildSettings(SettingsNotesAction.enter),

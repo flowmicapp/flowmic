@@ -13,6 +13,21 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LlmConfig, LlmProtocol } from '@flowmic/protocol';
+
+const guardMock = vi.hoisted(() => ({ throwNext: false }));
+vi.mock('../src/stt/stt-polish-guard', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../src/stt/stt-polish-guard')>();
+  return {
+    ...real,
+    checkMeaningPreserved: (...args: Parameters<typeof real.checkMeaningPreserved>) => {
+      if (guardMock.throwNext) {
+        guardMock.throwNext = false;
+        throw new Error('guard boom');
+      }
+      return real.checkMeaningPreserved(...args);
+    },
+  };
+});
 import {
   checkMeaningPreserved,
   polishFinalText,
@@ -22,6 +37,7 @@ import {
   POLISH_BUDGET_MS,
   POLISH_BUDGET_MAX_MS,
   __resetPolishCacheForTest,
+  __promptDigestCountForTest,
 } from '../src/stt/stt-polish';
 import type { LlmEvent, LlmStreamer } from '../src/compose/llm';
 
@@ -372,5 +388,133 @@ describe('polish latency budget scales with input length', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('cached guard fallback and exception usage accounting', () => {
+  it('if the cached guard throws, falls through to the LLM as a cache miss', async () => {
+    let calls = 0;
+    const streamerFor = (_p: LlmProtocol): LlmStreamer => async function* () {
+      calls += 1;
+      yield { kind: 'done', full: '我们去会议室开会。', usage: { tokens_in: 10, tokens_out: 6 } };
+    };
+    const first = await polishFinalText('我们去会议室开会', CFG, { streamerFor });
+    expect(first.applied).toBe(true);
+    expect(calls).toBe(1);
+
+    guardMock.throwNext = true;
+    const second = await polishFinalText('我们去会议室开会', CFG, { streamerFor });
+    expect(guardMock.throwNext).toBe(false);
+    expect(calls).toBe(2);
+    expect(second.applied).toBe(true);
+    expect(second.usage).toEqual({ tokensIn: 10, tokensOut: 6 });
+  });
+
+  it('outer exception handler preserves already-spent usage for metering', async () => {
+    const streamerFor = (_p: LlmProtocol): LlmStreamer => async function* () {
+      yield { kind: 'done', full: '我们去会议室开会。', usage: { tokens_in: 15, tokens_out: 9 } };
+    };
+    guardMock.throwNext = true;
+    const res = await polishFinalText('我们去会议室开会', CFG, { streamerFor });
+    expect(guardMock.throwNext).toBe(false);
+    expect(res.applied).toBe(false);
+    expect(res.reason).toBe('exception');
+    expect(res.skipReason).toBe('llm_error');
+    expect(res.usage).toEqual({ tokensIn: 15, tokensOut: 9 });
+  });
+});
+
+describe('polish cache isolation and bounded promptDigests', () => {
+  it('isolates cache entries by answering endpoint (BYOK output cannot leak to managed route)', async () => {
+    let calls = 0;
+    const streamerFor = (cfg: { endpoint: string }) => {
+      const answer = cfg.endpoint.includes('byok') ? 'See you tomorrow!' : 'See you tomorrow.';
+      const streamer: LlmStreamer = async function* () {
+        calls += 1;
+        yield { kind: 'done', full: answer, usage: { tokens_in: 10, tokens_out: 4 } };
+      };
+      return streamer;
+    };
+    const byok: LlmConfig = { ...CFG, endpoint: 'https://byok.example/v1' };
+    const managed: LlmConfig = { ...CFG, endpoint: 'https://managed.example/v1' };
+
+    const a = await polishFinalText('See you tomorrow', byok, { streamerFor: () => streamerFor(byok) });
+    expect(a.text).toBe('See you tomorrow!');
+    const b = await polishFinalText('See you tomorrow', managed, { streamerFor: () => streamerFor(managed) });
+    expect(b.text).toBe('See you tomorrow.');
+    expect(b.timing?.cacheHit).toBe(false);
+    expect(b.usage).toEqual({ tokensIn: 10, tokensOut: 4 });
+    expect(calls).toBe(2);
+  });
+
+  it('partitions cache when declaredForms are present without altering sessions with none', async () => {
+    let calls = 0;
+    const streamerFor = (): LlmStreamer => async function* () {
+      calls += 1;
+      yield { kind: 'done', full: '今天用FlowMic录音', usage: { tokens_in: 8, tokens_out: 5 } };
+    };
+    // Session with declaredForms gets cached under its declared-forms partition.
+    const a = await polishFinalText('今天用飞麦录音', CFG, {
+      streamerFor,
+      protectedTerms: ['FlowMic'],
+      scenarioBlock: 'Preferred: FlowMic',
+      declaredForms: [{ term: 'FlowMic', aliases: ['飞麦'], heardAs: [] }],
+    });
+    expect(a.applied).toBe(true);
+    // Session without declaredForms must miss A's entry and call the LLM cleanly.
+    const b = await polishFinalText('今天用飞麦录音', CFG, {
+      streamerFor,
+      protectedTerms: ['FlowMic'],
+      scenarioBlock: 'Preferred: FlowMic',
+    });
+    expect(calls).toBe(2);
+    expect(b.skipReason).toBe('guard_reject');
+    // Positive control: a second session with NO declaredForms (even empty []) hits B's key? B wasn't cached because guard rejected.
+    // Repeat with an accepted response for C1 (undefined) and C2 (empty []): same key, single LLM call.
+    let okCalls = 0;
+    const okStreamer = (): LlmStreamer => async function* () {
+      okCalls += 1;
+      yield { kind: 'done', full: '你好世界。', usage: { tokens_in: 6, tokens_out: 3 } };
+    };
+    const c1 = await polishFinalText('你好世界', CFG, { streamerFor: okStreamer });
+    const c2 = await polishFinalText('你好世界', CFG, { streamerFor: okStreamer, declaredForms: [] });
+    expect(c1.applied).toBe(true);
+    expect(c2.timing?.cacheHit).toBe(true);
+    expect(okCalls).toBe(1);
+  });
+
+  it('caps promptDigests map size so distinct scenario prompts do not leak memory', async () => {
+    const streamerFor = (): LlmStreamer => async function* () {
+      yield { kind: 'done', full: 'Hello.', usage: { tokens_in: 5, tokens_out: 2 } };
+    };
+    for (let i = 0; i < 260; i++) {
+      await polishFinalText('Hello', CFG, { streamerFor, scenarioBlock: `term-${i}` });
+    }
+    expect(__promptDigestCountForTest()).toBeLessThanOrEqual(200);
+  });
+
+  it('declaredFormsTag ignores malformed declaredForms entries (null entry, null aliases, null heardAs) without throwing', async () => {
+    let calls = 0;
+    const streamerFor = (): LlmStreamer => async function* () {
+      calls += 1;
+      yield { kind: 'done', full: 'Hello world.', usage: { tokens_in: 5, tokens_out: 3 } };
+    };
+    const res = await polishFinalText('Hello world', CFG, {
+      streamerFor,
+      declaredForms: [
+        null as never,
+        { term: 'Bar', aliases: null as never, heardAs: null as never },
+        { term: 'Baz', aliases: [null as never, 'qux'], heardAs: undefined as never },
+      ],
+    });
+    expect(res.applied).toBe(true);
+    expect(res.text).toBe('Hello world.');
+    expect(res.reason).toBeUndefined();
+    const cached = await polishFinalText('Hello world', CFG, {
+      streamerFor,
+      declaredForms: [{ term: 'Baz', aliases: ['qux'], heardAs: [] }],
+    });
+    expect(cached.timing?.cacheHit).toBe(true);
+    expect(calls).toBe(1);
   });
 });

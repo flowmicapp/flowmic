@@ -58,19 +58,19 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-
 // Uint8List and @immutable both come from foundation; importing dart:typed_data
 // and package:meta as well would be redundant (analyzer info-level warning).
 import 'package:flutter/foundation.dart';
-
 // Card LS-4 — the tombstone writes one diag line (and never a user-visible
 // notice; the reason is in retained_audio_tombstone.dart's body).
 import '../diag/diag_log.dart' show diag;
-
 // Card LS-3 — the sweep has to read a manifest to know whether a recording
 // settled, and `RetainedAudioJournal` owns the file-name suffixes. Data and
 // names only; nothing here opens a journal.
+import 'pcm_frame_level.dart' show pcmBytesDurationMs;
+import 'retained_audio_deleted.dart';
 import 'retained_audio_journal.dart';
+import 'retained_audio_junk.dart';
 
 // 700-line cap — the retention policy family (sweep / dropAll). Same library,
 // same rule as every other split in this repo: nothing moved changed behaviour
@@ -93,6 +93,7 @@ part 'retained_audio_unverified.dart';
 // parsers it slips past are in that header).
 part 'retained_audio_legacy_retry.dart';
 part 'retained_audio_withdrawn.dart'; // NR-137 round 10b
+part 'retained_audio_covered.dart'; // NR-165
 
 /// A retention event the user (or at minimum the diagnostics log) MUST hear
 /// about. "No silent failure" (没有静默失败) runs in both directions: dropping
@@ -607,6 +608,15 @@ class RetainedAudioStore {
   Future<void> clearWithdrawnRows(String session) =>
       _clearWithdrawnRows(this, session);
 
+  /// NR-165 — segments a re-transcribed note already holds (empty: none;
+  /// null: unreadable). Bodies in retained_audio_covered.dart.
+  Future<Set<int>?> coveredSegments(String session) =>
+      _coveredSegments(this, session);
+  Future<bool> recordCoveredSegments(String session, Iterable<int> idxs) =>
+      _recordCoveredSegments(this, session, idxs);
+  Future<void> clearCoveredSegments(String session) =>
+      _clearCoveredSegments(this, session);
+
   /// Retained bytes for one segment, or null when nothing is retained.
   Future<Uint8List?> read(int segmentIdx, {String? session}) async {
     final File f = _fileFor(segmentIdx, session: session);
@@ -618,7 +628,37 @@ class RetainedAudioStore {
   /// [RecordingManifest.settled], which no legacy segment file has and nothing
   /// writes yet — see [kDefaultTtl] and the body in retained_audio_policy.dart
   /// for what that retires and what pays for it.
-  Future<void> sweep() => _sweep(this);
+  Future<void> sweep() => _serializeStoreSweep(this, () => _sweep(this));
+
+  /// Startup junk cleanup (RECL): removes `cancelled` and `< 2000 ms` silent
+  /// no-words `emptyResult` / `emptyConfirmed`. Serialized with [sweep] so
+  /// neither reads or deletes under the other.
+  Future<int> sweepJunk({
+    DeletedRecordings? deleted,
+    Future<bool?> Function(RecordingManifest)? hasWords,
+    bool Function(String recordingId)? shouldSkip,
+    JournalFileSystem? journalFs,
+    void Function()? onDiskChange,
+  }) =>
+      _serializeStoreSweep(
+        this,
+        () => _sweepJunk(
+          this,
+          deleted: deleted,
+          hasWords: hasWords,
+          shouldSkip: shouldSkip,
+          journalFs: journalFs,
+          onDiskChange: onDiskChange,
+        ),
+      );
+
+  Future<void>? _sweepOp;
+  final Map<String, Future<void>> _journalDeleteOps = <String, Future<void>>{};
+
+  /// Serialize file deletion for one [recordingId] across junk sweep and user Delete.
+  Future<T> serializeJournalDelete<T>(
+          String recordingId, Future<T> Function() action) =>
+      _serializeStoreJournalDelete(this, recordingId, action);
 
   /// Drop everything. Used by teardown paths that know no segment can ever be
   /// claimed again; still announces, because bytes we said we were holding do
@@ -700,8 +740,10 @@ class RetainedAudioStore {
 
   /// Where a journal recording's PCM lives, given its id.
   String _pcmPathFor(String recordingId) =>
-      '${_dir.path}${Platform.pathSeparator}'
-      '$recordingId${RetainedAudioJournal.pcmSuffix}';
+      _journalPathFor(recordingId, RetainedAudioJournal.pcmSuffix);
+
+  String _journalPathFor(String recordingId, String suffix) =>
+      '${_dir.path}${Platform.pathSeparator}$recordingId$suffix';
 
   Future<List<File>> _segmentFiles() async {
     if (!await _dir.exists()) return const <File>[];

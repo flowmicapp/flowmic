@@ -223,7 +223,22 @@ Future<ComposeSendFailure?> runReInject(
   // own `createdAt` note below. Pinned: outbox_stations_test 「backfill
   // delivery persists to disk before sending」.
   final DateTime resentAt = DateTime.now().toUtc();
-  await d._host.outbox.enqueueText(
+  // 🔴 NR-292 (doc 15 §2.6-a, PH-4) — the queue sends this frame for us right
+  // after the item is on disk, so it knows the frame is out and a whole-queue
+  // drain does not send it again. Null ⇒ refused at the door, not sent yet.
+  bool? sent;
+  bool send(String? targetPcId) {
+    sent = false;
+    return sent = _emitReInject(
+      d,
+      entry,
+      text,
+      requestId,
+      resentAt,
+      targetPcId: targetPcId,
+    );
+  }
+  final OutboxItem? queued = await d._host.outbox.enqueueText(
     requestId: requestId,
     entryId: entry.id,
     // Backfill delivery is ABOUT this row (RV-72 mints a NEW PC row) ⇒ the frame names it.
@@ -238,8 +253,39 @@ Future<ComposeSendFailure?> runReInject(
     // words, and they
     // took the same time to say. Null stays null (typed rows).
     durationMs: entry.durationMs,
+    sendFirstFrameWithTarget: (String? targetPcId) => send(targetPcId),
   );
+  if (queued != null && sent == null) {
+    // Live connection no longer matches the frozen destination: item stays
+    // queued, claim released, row stays queued (markReinjecting above).
+    diag('reinject.held_for_destination', <String, Object?>{
+      'entry_id': entry.id,
+      'request_id': requestId,
+    });
+    d._host.deliveryNotify();
+    return null;
+  }
+  // The frame never left the device: the row goes back to ✗ with a named
+  // reason instead of pretending a delivery is in flight.
+  if (!(sent ?? send(d._host.targetPcId))) {
+    return d.failSettled(<String>[entry.id], ComposeSendFailure.wireFailed);
+  }
+  d._host.deliveryNotify();
+  return null;
+}
 
+/// The re-inject frame itself, split out of [runReInject] so the queue can send
+/// it the moment the item is durable (NR-292). Every field and note below is
+/// unchanged; the result watch is armed here, right after a frame that left,
+/// exactly as before (no `await` between the emit and the claim).
+bool _emitReInject(
+  ManualDelivery d,
+  TimelineEntry entry,
+  String text,
+  String requestId,
+  DateTime resentAt, {
+  required String? targetPcId,
+}) {
   final bool ok = d._gate.emitInject(
     InjectRequestPayload(
       text: text,
@@ -295,7 +341,7 @@ Future<ComposeSendFailure?> runReInject(
       // line, so entryType/thumbB64 stay omitted — a re-inject is always a
       // plain transcript resend.
       deviceLabel: cachedDeviceLabel(),
-      targetPcId: d._host.targetPcId,
+      targetPcId: targetPcId,
     ),
   );
   diag('emit.reinject', <String, Object?>{
@@ -305,18 +351,9 @@ Future<ComposeSendFailure?> runReInject(
     'text_chars': text.length,
     'handed_to_socket': ok,
   });
-  // The frame never left the device: the row goes back to ✗ with a named
-  // reason instead of pretending a delivery is in flight.
-  if (!ok) {
-    return d.failSettled(<String>[entry.id], ComposeSendFailure.wireFailed);
-  }
-  // The claim stays keyed on the ENTRY id now that the frame also carries a
-  // request_id, because that is the key the answer will really arrive under:
-  // the PC echoes BOTH verbatim (A-58) and `InjectResult.correlationId` prefers
-  // `entry_id`. So this is not a second claim mechanism — the registry is
-  // unchanged, and `_armResultWatch` still supersedes by `covered`, which is
-  // what makes a re-inject of the same row take over its predecessor's claim.
-  _armResultWatch(d, entry.id, <String>[entry.id]);
-  d._host.deliveryNotify();
-  return null;
+  if (!ok) return false;
+  // Key the claim by `requestId` so a verdict echoing a stale/old request_id
+  // cannot hijack an active re-inject via `entry_id` fallback.
+  _armResultWatch(d, requestId, <String>[entry.id]);
+  return true;
 }

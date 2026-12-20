@@ -61,7 +61,11 @@ enum SttPolish { applied, skipped }
 /// server-core engine/stt-factory.ts `resolvePolishDep`). NR-130 added
 /// `model_rejected` (a model IS set up and its provider refused it: bad key or
 /// unknown model; producer: server-core stt/stt-polish.ts
-/// `polishSkipReasonForCode`).
+/// `polishSkipReasonForCode`). LAT-3 added `not_needed` (server judged the
+/// line already clean on a `polish_when: 'needed'` session and skipped the
+/// model wait; producer: server-core stt/polish-need.ts `NOT_NEEDED_REASON`).
+const String kSttPolishReasonNotNeeded = 'not_needed';
+
 const Set<String> kSttPolishReasons = <String>{
   'timeout',
   'llm_error',
@@ -69,6 +73,7 @@ const Set<String> kSttPolishReasons = <String>{
   'guard_reject',
   'not_configured',
   'model_rejected',
+  kSttPolishReasonNotNeeded,
 };
 
 /// stt:final — SttFinalSchema. [isSegment] true = a soft-segment boundary

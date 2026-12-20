@@ -130,7 +130,7 @@ const DE_MORPH: readonly (readonly [string, Kind | 'und' | 'zehn', number])[] = 
   ['sechzig', 'tens', 60], ['siebzig', 'tens', 70], ['achtzig', 'tens', 80], ['neunzig', 'tens', 90],
   ['hundert', 'hundred', 100], ['tausend', 'thousand', 1000], ['und', 'und', 0],
 ] as const).slice().sort((a, b) => b[0].length - a[0].length);
-const DE_ORDINAL_IRREGULAR: Readonly<Record<string, number>> = { erst: 1, dritt: 3, siebt: 7, acht: 8 };
+const DE_ORDINAL_IRREGULAR: ReadonlyMap<string, number> = new Map([['erst', 1], ['dritt', 3], ['siebt', 7], ['acht', 8]]);
 const DE_SCALE = table([
   ['million', W('million', 1000000)], ['millionen', W('million', 1000000)],
   ['milliarde', W('billion', 1000000000)], ['milliarden', W('billion', 1000000000)],
@@ -177,7 +177,7 @@ function deWord(w: string): Word | null {
   // Ordinals: vierzehnten, zwanzigsten, dritte, ersten.
   const m = /^(.+?)(s?t)(e|en|er|em|es)$/u.exec(w);
   if (m) {
-    const irregular = DE_ORDINAL_IRREGULAR[m[1]! + m[2]!];
+    const irregular = DE_ORDINAL_IRREGULAR.get(m[1]! + m[2]!);
     if (irregular !== undefined) return W('teen', irregular);
     const o = deCompound(m[1]!);
     if (o !== null && o > 0n) return W('teen', o);
@@ -235,12 +235,17 @@ function combine(words: readonly Word[], fr: boolean): bigint[] {
 
 export interface WordNumber { at: number; end: number; values: bigint[] }
 
-const LATIN_WORD_RE = /\p{L}+(?:-\p{L}+)*/gu;
+// A word of one alphabet: a Han, kana or Hangul character written right
+// against it ends it like a space ("vingt-deux了" is 22, not 20).
+const LATIN_WORD_RE = /[\p{Script=Latin}\p{Script=Cyrillic}\p{M}]+(?:-[\p{Script=Latin}\p{Script=Cyrillic}\p{M}]+)*/gu;
+// Main's word (547fb222c): a letter of any script continues it. Used only by
+// the main-reader pass of numberDrift (fourth review, full proof).
+const MAIN_WORD_RE = /\p{L}+(?:-\p{L}+)*/gu;
 
 /** Number-word runs in a Latin-script language: tokens joined by space,
  *  hyphen, or the language's "and" (et / y). */
-function latinRuns(s: string, lookup: (w: string) => Word | null, runOnly: Map<string, Word>, connector: string, fr: boolean): WordNumber[] {
-  const toks = [...s.matchAll(LATIN_WORD_RE)].flatMap((m) => {
+function latinRuns(s: string, lookup: (w: string) => Word | null, runOnly: Map<string, Word>, connector: string, fr: boolean, main = false): WordNumber[] {
+  const toks = [...s.matchAll(main ? MAIN_WORD_RE : LATIN_WORD_RE)].flatMap((m) => {
     // A hyphenated compound is read part by part (vingt-cinq, dix-sept).
     let off = m.index;
     return m[0].split('-').map((part) => { const t = { text: part, at: off }; off += part.length + 1; return t; });
@@ -393,12 +398,13 @@ export function localNumberSurface(text: string, lang: string | undefined): stri
 }
 
 /** Number-word runs in `s` (already blanked where other readers matched). */
-export function wordNumbers(s: string, lang: string | undefined): WordNumber[] {
+/** `main`: read words as main's reader does (a letter of any script continues a word). */
+export function wordNumbers(s: string, lang: string | undefined, main = false): WordNumber[] {
   const out: WordNumber[] = [];
   const lookup = lang !== undefined && LATIN_LANGS.has(lang) ? lookupFor(lang) : null;
   if (lookup) {
     const runOnly = lang === 'fr' ? FR_RUN_ONLY : lang === 'es' ? ES_RUN_ONLY : new Map<string, Word>();
-    out.push(...latinRuns(s, lookup, runOnly, lang === 'fr' ? 'et' : lang === 'es' ? 'y' : 'und', lang === 'fr'));
+    out.push(...latinRuns(s, lookup, runOnly, lang === 'fr' ? 'et' : lang === 'es' ? 'y' : 'und', lang === 'fr', main));
   }
   if (/\p{Script=Cyrillic}/u.test(s)) {
     const cyr = s.replace(/[^\p{Script=Cyrillic}\s-]/gu, (c) => ' '.repeat(c.length));
@@ -410,14 +416,14 @@ export function wordNumbers(s: string, lang: string | undefined): WordNumber[] {
 
 /** Code units of `text` spelled as number words this file reads — what a
  *  value-checked rewrite to digits may remove without it counting as an edit. */
-export function numberWordChars(text: string, lang: string | undefined): number {
-  return wordNumbers(localNumberSurface(text, lang), lang).reduce((n, w) => n + (w.end - w.at), 0);
+export function numberWordChars(text: string, lang: string | undefined, main = false): number {
+  return wordNumbers(localNumberSurface(text, lang), lang, main).reduce((n, w) => n + (w.end - w.at), 0);
 }
 
 /** Words of `text` spelled as number words this file reads (двадцать пять = 2). */
-export function numberWordCount(text: string, lang: string | undefined): number {
+export function numberWordCount(text: string, lang: string | undefined, main = false): number {
   const s = localNumberSurface(text, lang);
-  return wordNumbers(s, lang).reduce((n, w) => n + (s.slice(w.at, w.end).match(/\p{L}+/gu)?.length ?? 0), 0);
+  return wordNumbers(s, lang, main).reduce((n, w) => n + (s.slice(w.at, w.end).match(/\p{L}+/gu)?.length ?? 0), 0);
 }
 
 /** True when `w` (lowercased) is a number word in a Latin-script language this

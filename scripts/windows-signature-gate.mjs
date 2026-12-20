@@ -67,7 +67,7 @@ import {
   judgeMsiWebView2,
   microsoftRootProblem,
 } from './msi-webview2-offline.mjs';
-import { PORTABLE_DIR_NAME } from './pack-portable.mjs';
+import { PORTABLE_DIR_NAME, resolveArchiver } from './pack-portable.mjs';
 import {
   SIGNTOOL_MISSING,
   classifySignature,
@@ -125,6 +125,15 @@ export function extractMsiPes(dark, msi, outDir) {
   return decompileMsi(dark, msi, outDir).pes;
 }
 
+/** Expected raw `controls` object reported by a healthy verifier (positive
+ *  control signed/timestamped -> 'ok', stripped negative control -> 'unsigned').
+ *  One source of truth shared with windows-stage.mjs, adopt-artifact.mjs, and drills. */
+export const EXPECTED_VERIFIER_CONTROLS = Object.freeze({
+  ok: true,
+  positive: 'ok',
+  negative: 'unsigned',
+});
+
 /** POSITIVE + NEGATIVE control of the verifier itself. */
 export function runVerifierControls(signtool, scratchDir, verify = verifyWithSigntool) {
   const positive = classifySignature(verify(signtool, signtool));
@@ -133,12 +142,13 @@ export function runVerifierControls(signtool, scratchDir, verify = verifyWithSig
   writeFileSync(stripped, stripAuthenticode(readFileSync(signtool)));
   const negative = classifySignature(verify(signtool, stripped));
   rmSync(stripped, { force: true });
-  const ok = positive === 'ok' && negative === 'unsigned';
+  const ok = positive === EXPECTED_VERIFIER_CONTROLS.positive
+    && negative === EXPECTED_VERIFIER_CONTROLS.negative;
   return {
     ok,
     positive,
     negative,
-    line: `controls: positive=${positive} (signtool.exe, expect ok) · negative=${negative} (stripped copy, expect unsigned)`,
+    line: `controls: positive=${positive} (signtool.exe, expect ${EXPECTED_VERIFIER_CONTROLS.positive}) · negative=${negative} (stripped copy, expect ${EXPECTED_VERIFIER_CONTROLS.negative})`,
   };
 }
 
@@ -208,14 +218,20 @@ export function verifyWindowsArtifactsSigned({
   // MSI branch from real decompiled tables); production passes nothing.
   decompile = decompileMsi,
   sizeOf = (p) => statSync(p).size,
+  onReport = null,
 }) {
   console.log('\n── Windows signatures (IT-19) ──');
   if (platform !== 'win32') {
     fail('Windows artifacts can only be signature-checked on Windows (signtool). Refusing rather than guessing.');
+    onReport?.({ ok: false, controls: null, thumbprint: null });
     return false;
   }
   const st = findSigntool(env);
-  if (!st) { fail(`cannot verify Windows signatures: ${SIGNTOOL_MISSING}`); return false; }
+  if (!st) {
+    fail(`cannot verify Windows signatures: ${SIGNTOOL_MISSING}`);
+    onReport?.({ ok: false, controls: null, thumbprint: null });
+    return false;
+  }
   // `{}`, not `env`: the signer's FLOWMIC_SIGN_THUMBPRINT override must not be
   // able to tell the GATE that some other certificate counts as ours.
   const config = signingConfig({});
@@ -225,6 +241,7 @@ export function verifyWindowsArtifactsSigned({
     if (!controls.ok) {
       fail(`the signature check is BLIND — ${controls.line}. This says NOTHING about the artifacts; ` +
         `fix the verifier (${st.path}) before trusting any verdict.`);
+      onReport?.({ ok: false, controls: { ok: false, positive: controls.positive, negative: controls.negative }, thumbprint: config.thumbprint });
       return false;
     }
     ok(controls.line);
@@ -234,11 +251,13 @@ export function verifyWindowsArtifactsSigned({
       if (!MSI_VARIANTS.includes(msiVariant)) {
         fail(`msiVariant must be ${MSI_VARIANTS.map((v) => `'${v}'`).join(' or ')} (got ${JSON.stringify(msiVariant)}) — ` +
           'the caller says which Windows MSI it is checking; the gate never guesses it from the file name.');
+        onReport?.({ ok: false, controls: { ok: controls.ok, positive: controls.positive, negative: controls.negative }, thumbprint: config.thumbprint });
         return false;
       }
       const dark = findDark(env);
       if (!dark) {
         fail('cannot look inside the MSI: WiX dark.exe not found (%LOCALAPPDATA%\\tauri\\WixTools314\\dark.exe, or set FLOWMIC_WIX_DARK).');
+        onReport?.({ ok: false, controls: { ok: controls.ok, positive: controls.positive, negative: controls.negative }, thumbprint: config.thumbprint });
         return false;
       }
       msis.forEach((msi, i) => {
@@ -300,6 +319,7 @@ export function verifyWindowsArtifactsSigned({
     if (!good) {
       fail(`unsigned or untimestamped Windows artifacts are not published. Rebuild with:  ${WINDOWS_REBUILD_COMMAND}`);
     }
+    onReport?.({ ok: good, controls: { ok: controls.ok, positive: controls.positive, negative: controls.negative }, thumbprint: config.thumbprint });
     return good;
   } finally {
     rmSync(scratch, { recursive: true, force: true });
@@ -308,7 +328,7 @@ export function verifyWindowsArtifactsSigned({
 
 /** For callers that hold a zip (adopt-artifact.mjs): unpack with the same
  *  libarchive archiver pack-portable.mjs proves, then gate the tree. */
-export function verifyWindowsPortableZipSigned({ zipPath, archiver, scratchRoot, fail, ok, env = process.env, platform = process.platform }) {
+export function verifyWindowsPortableZipSigned({ zipPath, archiver = null, scratchRoot, fail, ok, env = process.env, platform = process.platform }) {
   const dir = join(scratchRoot, `zip-${process.pid}-${Date.now()}`);
   mkdirSync(dir, { recursive: true });
   try {
@@ -316,7 +336,8 @@ export function verifyWindowsPortableZipSigned({ zipPath, archiver, scratchRoot,
       fail('Windows artifacts can only be signature-checked on Windows (signtool). Refusing rather than guessing.');
       return false;
     }
-    const r = spawnSync(archiver, ['-x', '-f', zipPath, '-C', dir], { encoding: 'utf8', windowsHide: true });
+    const resolvedArchiver = archiver ?? resolveArchiver(env, platform).path;
+    const r = spawnSync(resolvedArchiver, ['-x', '-f', zipPath, '-C', dir], { encoding: 'utf8', windowsHide: true });
     if (r.status !== 0) { fail(`could not unpack ${zipPath}: ${(r.stderr || '').trim()}`); return false; }
     return verifyWindowsArtifactsSigned({
       trees: [{ dir: join(dir, PORTABLE_DIR_NAME), label: basename(zipPath), mainExe: PORTABLE_MAIN_EXE }],

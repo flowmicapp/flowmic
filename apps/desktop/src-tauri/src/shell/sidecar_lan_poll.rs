@@ -4,6 +4,9 @@
 // this function always could — VERBATIM move, no visibility widened.
 
 use super::*;
+use crate::socket::net_watch;
+use std::collections::BTreeSet;
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// P2 (2026-09-02 audit): "spawn_lan_poll reads lan_resolved once → a DHCP IP
@@ -103,18 +106,21 @@ pub(super) fn spawn_lan_poll(app: &AppHandle) {
                 // same thread alive as the generation's long-lived watcher
                 // instead of a bare `return` — a second, brand-new thread for
                 // the same job would be pure waste.
-                watch_for_lan_ip_changes(generation, &lan, &host, port);
+                watch_for_lan_ip_changes(generation, &lan, &cands, &host, port);
                 return;
             }
             std::thread::sleep(Duration::from_secs(3));
         }
         forensic::record("sidecar", "LAN-IP poll gave up (no non-loopback IPv4 in ~10min)");
+        // DN-2: keep watching; a network that arrives later is still published.
+        watch_for_lan_ip_changes(generation, &lan, &cands, &host, port);
     });
 }
 
 /// How often the long-lived watch (after resolution, or a call that found the
 /// endpoint already resolved by an earlier generation) re-checks the primary
-/// IP. Slow relative to the discovery loop's 3s: nothing here is time-critical
+/// IP when this machine's addresses did not change (DN-2: a change is seen within
+/// `net_watch::SAMPLE_EVERY` and re-read at once). Slow relative to the discovery loop's 3s: nothing here is time-critical
 /// once an endpoint exists (a DHCP lease is measured in hours), and a live
 /// pairing session should not see a flurry of extra requests to its own
 /// sidecar's `/api/network` for a check that almost always finds no change.
@@ -127,39 +133,110 @@ const LAN_WATCH_INTERVAL: Duration = Duration::from_secs(60);
 fn spawn_watch_only(app: &AppHandle, generation: u64) {
     let state: State<SidecarState> = app.state();
     let lan = state.lan_handle();
+    let cands = state.lan_candidates_handle();
     let host = state.host.clone();
     let port = state.port;
-    std::thread::spawn(move || watch_for_lan_ip_changes(generation, &lan, &host, port));
+    std::thread::spawn(move || watch_for_lan_ip_changes(generation, &lan, &cands, &host, port));
 }
 
-/// Re-reads the primary LAN IP every [`LAN_WATCH_INTERVAL`] and republishes it
-/// ONLY when it differs from what is already there — a same-value write would
-/// cost a lock for nothing, and a difference is the one case worth a forensic
-/// line: a silent IP change is exactly what "the QR now carries a dead
-/// address" looks like from a user's side. Exits the moment a NEWER generation
-/// exists (see [`POLL_GENERATION`]'s doc comment for why a generation check
-/// rather than a stop flag) — an old bring-up's watcher must never keep
-/// touching a slot a newer bring-up now owns.
-fn watch_for_lan_ip_changes(generation: u64, lan: &Arc<Mutex<Option<String>>>, host: &str, port: u16) {
+/// Re-reads the primary LAN IP and the candidate list, and republishes them ONLY
+/// when they differ from what is already there. A silent IP change is exactly what
+/// "the QR now carries a dead address" looks like from a user's side. Exits the
+/// moment a NEWER generation exists (see [`POLL_GENERATION`]'s doc comment for why a
+/// generation check rather than a stop flag).
+///
+/// DN-2: this machine's own addresses are sampled every `net_watch::SAMPLE_EVERY`
+/// (local, no request); a change triggers the re-read at once, otherwise it runs every
+/// [`LAN_WATCH_INTERVAL`]. What is published is checked against those addresses, so
+/// an address this machine no longer has is never offered ([`next_lan_state`]).
+fn watch_for_lan_ip_changes(
+    generation: u64,
+    lan: &Arc<Mutex<Option<String>>>,
+    cands: &Arc<Mutex<Vec<String>>>,
+    host: &str,
+    port: u16,
+) {
+    let mut here = net_watch::interface_addrs();
+    let mut last_read = Instant::now();
     loop {
-        std::thread::sleep(LAN_WATCH_INTERVAL);
+        std::thread::sleep(net_watch::SAMPLE_EVERY);
         if POLL_GENERATION.load(Ordering::SeqCst) != generation {
             return;
         }
-        // A transient miss (the sidecar briefly unreachable, an interface
-        // flapping) must NOT clear a known-good endpoint — only a NEW, DIFFERENT
-        // answer is worth acting on.
-        let Some(ip) = io::fetch_lan_primary(host, port) else {
+        let now_here = net_watch::interface_addrs();
+        let changed = now_here.is_some() && now_here != here;
+        if !changed && last_read.elapsed() < LAN_WATCH_INTERVAL {
             continue;
-        };
+        }
+        if now_here.is_some() {
+            here = now_here;
+        }
+        last_read = Instant::now();
+        let fetched_primary = io::fetch_lan_primary(host, port);
+        let fetched_cands = io::fetch_lan_candidates(host, port);
         let current = lan.lock().ok().and_then(|g| g.clone());
-        if let Some(ep) = lan_endpoint_if_changed(current.as_deref(), &ip, port) {
+        let current_cands = cands.lock().map(|g| g.clone()).unwrap_or_default();
+        let (ep, cs) = next_lan_state(
+            current.as_deref(),
+            &current_cands,
+            fetched_primary.as_deref(),
+            &fetched_cands,
+            here.as_ref(),
+            port,
+        );
+        if ep != current {
             if let Ok(mut g) = lan.lock() {
-                *g = Some(ep.clone());
+                *g = ep.clone();
             }
-            forensic::record("sidecar", &format!("LAN pairing endpoint CHANGED (DHCP?): now {ep}"));
+            let why = if changed { "this machine's addresses changed" } else { "periodic re-read" };
+            match &ep {
+                Some(ep) => forensic::record("sidecar", &format!("LAN pairing endpoint CHANGED ({why}): now {ep}")),
+                None => forensic::record(
+                    "sidecar",
+                    &format!("LAN pairing endpoint WITHDRAWN ({why}): this machine no longer has {current:?}"),
+                ),
+            }
+        }
+        if cs != current_cands {
+            forensic::record("sidecar", &format!("LAN candidates now {cs:?} (were {current_cands:?})"));
+            if let Ok(mut g) = cands.lock() {
+                *g = cs;
+            }
         }
     }
+}
+
+/// DN-2 — what the watch publishes after one read. `fetched_*`: the sidecar's answer
+/// (an empty or `None` answer also when it could not be reached). `here`: this
+/// machine's addresses now, `None` when the OS would not say (then nothing is removed).
+/// Rules: never publish an address not in `here`; a sidecar that answers nothing keeps
+/// what is still true rather than clearing it.
+fn next_lan_state(
+    current: Option<&str>,
+    current_cands: &[String],
+    fetched_primary: Option<&str>,
+    fetched_cands: &[String],
+    here: Option<&BTreeSet<IpAddr>>,
+    port: u16,
+) -> (Option<String>, Vec<String>) {
+    let has = |ip: &str| match (here, ip.parse::<IpAddr>()) {
+        (Some(set), Ok(addr)) => set.contains(&addr),
+        (Some(_), Err(_)) => false,
+        (None, _) => true,
+    };
+    let endpoint = match fetched_primary.filter(|ip| has(ip)) {
+        Some(ip) => lan_endpoint_if_changed(current, ip, port).or_else(|| current.map(str::to_string)),
+        None => current.filter(|ep| endpoint_host(ep).is_some_and(has)).map(str::to_string),
+    };
+    let base = if fetched_cands.is_empty() { current_cands } else { fetched_cands };
+    let cands = base.iter().filter(|c| has(c)).cloned().collect();
+    (endpoint, cands)
+}
+
+/// The host of an `http://<ip>:<port>` endpoint this module published.
+fn endpoint_host(ep: &str) -> Option<&str> {
+    let rest = ep.strip_prefix("http://")?;
+    rest.rsplit_once(':').map(|(host, _)| host)
 }
 
 /// The pure decision `watch_for_lan_ip_changes` acts on: given what is
@@ -214,5 +291,56 @@ mod tests {
             lan_endpoint_if_changed(Some("http://192.168.1.5:8420"), "192.168.1.5", 8421),
             Some("http://192.168.1.5:8421".to_string())
         );
+    }
+
+    // ── DN-2: never offer an address this machine no longer has ──
+
+    fn set(ips: &[&str]) -> BTreeSet<IpAddr> {
+        ips.iter().map(|ip| ip.parse().unwrap()).collect()
+    }
+
+    #[test]
+    fn a_vanished_address_is_withdrawn_when_the_sidecar_has_no_other() {
+        let here = set(&[]);
+        let (ep, cands) = next_lan_state(
+            Some("http://192.168.1.5:8420"),
+            &["192.168.1.5".into(), "10.0.0.7".into()],
+            None,
+            &[],
+            Some(&here),
+            8420,
+        );
+        assert_eq!(ep, None, "the old address stayed on offer");
+        assert!(cands.is_empty(), "{cands:?}");
+    }
+
+    #[test]
+    fn a_sidecar_that_answers_nothing_does_not_clear_what_is_still_true() {
+        let here = set(&["192.168.1.5"]);
+        let (ep, cands) = next_lan_state(Some("http://192.168.1.5:8420"), &["192.168.1.5".into()], None, &[], Some(&here), 8420);
+        assert_eq!(ep.as_deref(), Some("http://192.168.1.5:8420"));
+        assert_eq!(cands, vec!["192.168.1.5".to_string()]);
+    }
+
+    #[test]
+    fn a_new_network_replaces_both_the_endpoint_and_the_candidates() {
+        let here = set(&["10.0.0.7"]);
+        let (ep, cands) = next_lan_state(
+            Some("http://192.168.1.5:8420"),
+            &["192.168.1.5".into()],
+            Some("10.0.0.7"),
+            &["10.0.0.7".into()],
+            Some(&here),
+            8420,
+        );
+        assert_eq!(ep.as_deref(), Some("http://10.0.0.7:8420"));
+        assert_eq!(cands, vec!["10.0.0.7".to_string()]);
+    }
+
+    #[test]
+    fn unknown_local_addresses_remove_nothing() {
+        let (ep, cands) = next_lan_state(Some("http://192.168.1.5:8420"), &["192.168.1.5".into()], None, &[], None, 8420);
+        assert_eq!(ep.as_deref(), Some("http://192.168.1.5:8420"));
+        assert_eq!(cands.len(), 1);
     }
 }

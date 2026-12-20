@@ -131,7 +131,7 @@ function pcSocket(id = 'pc-sock'): Socket {
 }
 
 function wireMobile(socket: FakeSocket, node: NodeShape = {}): FakeSocket {
-  registerMobileHandlers(socket as unknown as Socket, {
+  registerMobileHandlers(socket as unknown as Socket, { sessions: { closeRotated: () => ({ evicted: 0, pairings: [], pcs: [] }) },
     io: {} as Server,
     registry,
     store,

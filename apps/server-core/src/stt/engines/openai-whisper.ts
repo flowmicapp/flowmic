@@ -133,6 +133,7 @@ export class OpenAiWhisperEngine extends EventEmitter implements SttEngine {
 }
 
 function wrapTimeout(err: unknown, fallback: string): SttEngineError {
+  if (err instanceof SttEngineError) return err; // already coded by the fetch seam (engine-factory.ts sttDialFetch)
   const msg = (err as Error)?.message ?? fallback;
   return new SttEngineError('STT_ENGINE_TIMEOUT', msg, true);
 }

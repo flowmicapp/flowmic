@@ -20,12 +20,33 @@
 // ② a 1.6 s raw hole ⇒ owed (3.6 s with the edges); its recovery comes back
 //   empty and the relay stamps `empty_reason: 'no_voice'` ⇒ that is silence: the
 //   recording settles, its audio goes, the head adds up.
+//   ⚠️ KL-2 (2026-12-16): the audio around the hole is now quiet (~-69 dBFS);
+//   until then the fixture fed the rig's ~-17 dBFS sawtooth and called it
+//   silence, which the phone's own look at the bytes now refuses;
+// ③ KL-2: the same hole with sound in it (the rig's default level) and the
+//   same `no_voice` ⇒ the phone's bytes disagree with the relay: the audio is
+//   kept and the card says nothing was recognised, on the pending page.
+//   MEASURED (reverse control, 2026-12-16): with `_stretchHasSound` answering
+//   false, ③ fails at 「a frame above the relay gate's floor keeps the audio」;
+//   restored, it passes.
+//   ⚠️ KL-2b (2026-12-16): the hole in ③ now holds a syllable pattern (loud
+//   250 ms, quiet 150 ms): a steady level no longer counts as sound;
+// ④ KL-2b: the hole holds a steady room tone well above -62 dBFS and the relay
+//   says no_voice ⇒ released as in ②, not kept as a card.
+// PH-3 (b): ③'s card says no words came back for PART of the recording
+//   (`pendingRecoveryStateEmptyPart`): the recording has live words.
+
+import 'dart:math' as math;
 
 import 'package:flowmic/generated/flowmic_events.g.dart';
 import 'package:flowmic/src/audio/retained_audio_journal.dart';
 import 'package:flowmic/src/session/chat_controller.dart';
+import 'package:flowmic/src/session/pending_recovery.dart';
 import 'package:flowmic/src/session/recovery_backoff.dart';
+import 'package:flowmic/src/settings/app_settings.dart' show AppLocale;
+import 'package:flowmic/src/settings/app_strings.dart';
 import 'package:flowmic/src/timeline/timeline_entry.dart';
+import 'package:flowmic/src/ui/pending_recovery_page.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -38,8 +59,26 @@ const int _totalMs = 124000;
 
 /// [replayFromMs] — where the relay's replay began, as the phone computes it
 /// (its capture at `ready`, 112.0 s, minus `replayed_ms`).
-Future<Rc3Rig> _outageReplayedInPlace(int replayFromMs) async {
+///
+/// [holeAmplitude] — the level of the audio from 70 s to the reconnect, where
+/// the owed stretch lies (20 ≈ -69 dBFS, under the relay gate's floor).
+/// [holeSyllables] — instead, a pattern of 250 ms at the rig's default level
+/// and 150 ms at 20, which moves like speech (KL-2b).
+Future<Rc3Rig> _outageReplayedInPlace(int replayFromMs,
+    {int holeAmplitude = 20, bool holeSyllables = false}) async {
   final Rc3Rig r = await Rc3Rig.open();
+  Future<void> hole(int ms) async {
+    if (!holeSyllables) return r.feedMs(ms, amplitude: holeAmplitude);
+    for (int done = 0; done < ms;) {
+      final int on = math.min(250, ms - done);
+      await r.feedMs(on);
+      done += on;
+      final int off = math.min(150, ms - done);
+      if (off > 0) await r.feedMs(off, amplitude: 20);
+      done += off;
+    }
+  }
+
   r.relay.onStop = (Rc3Stop stop) {
     Future<void>.delayed(const Duration(milliseconds: 20), () {
       if (stop.recovery) {
@@ -57,10 +96,11 @@ Future<Rc3Rig> _outageReplayedInPlace(int replayFromMs) async {
   await r.begin();
   await r.feedMs(60000);
   await r.segment(_row0, 0, 60000);
-  await r.feedMs(20300); // to 80.3 s
+  await r.feedMs(10000); // to 70.0 s
+  await hole(10300); // to 80.3 s
   await r.interim(1, ackedMs: 80000); // the dead leg had answered to 80.0 s
   await r.engine('reconnecting');
-  await r.feedMs(31700); // to 112.0 s
+  await hole(31700); // to 112.0 s
   await r.engine('ready', replayedMs: 112000 - replayFromMs);
   await r.feedMs(8000); // to 120.0 s
   await r.segment(_spanning, 1, 60000); // the relay's clock: 60 → 120 s
@@ -119,5 +159,62 @@ void main() {
 
     await rc3MountAndOpen(tester, r);
     expect(find.byKey(const Key('article.backfill')), findsNothing);
+  });
+
+  testWidgets(
+      '🔴 KL-2 ③: the same hole with sound in it, the relay still says no_voice ⇒ '
+      'the audio is kept and the pending page says nothing was recognised',
+      (WidgetTester tester) async {
+    final AppStrings en = AppStrings(AppLocale.en);
+    late final Rc3Rig r;
+    await tester.runAsync(() async {
+      r = await _outageReplayedInPlace(81600, holeSyllables: true);
+    });
+    addTearDown(() => tester.runAsync(r.dispose));
+
+    expect(r.relay.recoveryStarts, hasLength(1), reason: 'positive control: the hole was owed and fed');
+    final RecordingManifest m = (await tester.runAsync<RecordingManifest?>(r.manifest))!;
+    expect(r.pcmPresent, isTrue, reason: 'a level that moves like speech keeps the audio');
+    expect(m.settled, isFalse);
+    expect(r.rows.map((TimelineEntry e) => e.displayText).toList(), <String>[_row0, _spanning, _last],
+        reason: 'the live words stay as they were');
+
+    tester.view.physicalSize = const Size(1080, 2400);
+    tester.view.devicePixelRatio = 3.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(MaterialApp(
+      home: PendingRecoveryPage(source: pendingRecoveryOf(r.controller), strings: en),
+    ));
+    for (int i = 0; i < 20; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+      await tester.pump();
+    }
+    final PendingRecoveryItem item =
+        (await tester.runAsync(() => pendingRecoveryOf(r.controller).list()))!.single;
+    expect(item.state, PendingRecoveryState.emptyResult);
+    // PH-3 (b): the recording has words, so the card speaks of a part of it.
+    expect(item.wordsElsewhere, isTrue);
+    expect(find.textContaining(en.pendingRecoveryStateEmptyPart), findsOneWidget,
+        reason: 'a recording with words is not 「nothing recognised」 as a whole');
+    expect(find.textContaining(en.pendingRecoveryStateEmptyResult), findsNothing);
+    expect(find.text(en.pendingRecoveryRetryNow), findsOneWidget);
+  });
+
+  testWidgets(
+      '🔴 KL-2b ④: the hole holds a steady room tone above -62 dBFS and the relay '
+      'says no_voice ⇒ released as silence, no card',
+      (WidgetTester tester) async {
+    late final Rc3Rig r;
+    await tester.runAsync(() async {
+      r = await _outageReplayedInPlace(81600, holeAmplitude: 600); // ≈ -40 dBFS
+    });
+    addTearDown(() => tester.runAsync(r.dispose));
+
+    expect(r.relay.recoveryStarts, hasLength(1), reason: 'positive control: the hole was owed and fed');
+    final RecordingManifest m = (await tester.runAsync<RecordingManifest?>(r.manifest))!;
+    expect(m.settled, isTrue, reason: 'a steady room tone is not speech');
+    expect(r.pcmPresent, isFalse);
+    expect((await tester.runAsync(() => pendingRecoveryOf(r.controller).list()))!, isEmpty,
+        reason: 'no card for a pause');
   });
 }

@@ -26,7 +26,7 @@
 // change: no new event, no new error code.
 
 import type { Socket } from 'socket.io';
-import { pcAbsenceReasons } from '../../room/pc-absence';
+import type { PcAbsenceRecorder } from '../../room/pc-absence';
 import { getAuth, getRoomUuid, setAccount } from '../wire';
 
 export interface AuthExpiryClock {
@@ -70,8 +70,16 @@ export const MAX_TIMEOUT_MS = 2 ** 31 - 1;
  *     honest statement is "there is nothing to watch for", and arming nothing is
  *     how you say that.
  *  Legacy 7-day tokens still in the wild are far inside the limit, so their
- *  behaviour here is byte-identical to before. */
-export function armAuthExpiry(socket: Socket, expEpochSec: number, clock: AuthExpiryClock = {}): void {
+ *  behaviour here is byte-identical to before.
+ *
+ *  `absence` (NR-212): where write site ① files the reason. Null only where the
+ *  socket cannot be a PC (auth.handler's in-session mobile:login). */
+export function armAuthExpiry(
+  socket: Socket,
+  expEpochSec: number,
+  absence: PcAbsenceRecorder | null,
+  clock: AuthExpiryClock = {},
+): void {
   const nowMs = clock.nowMs ?? Date.now;
   const setT = clock.setTimeoutFn ?? setTimeout;
   const clearT = clock.clearTimeoutFn ?? clearTimeout;
@@ -93,8 +101,8 @@ export function armAuthExpiry(socket: Socket, expEpochSec: number, clock: AuthEx
     // together by pc:register/pc:reconnect, so the pair is the same fact.
     const auth = getAuth(socket);
     const roomUuid = getRoomUuid(socket);
-    if (auth?.kind === 'pc' && roomUuid !== null) {
-      pcAbsenceReasons.noteByRoom(roomUuid, 'auth_expired');
+    if (auth?.kind === 'pc' && auth.deviceId !== undefined && roomUuid !== null) {
+      absence?.note(auth.deviceId, 'auth_expired');
     }
     setAccount(socket, null);
     socket.disconnect(true);

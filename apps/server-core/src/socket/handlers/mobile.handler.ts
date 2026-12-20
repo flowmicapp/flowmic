@@ -34,7 +34,7 @@ import { getAccount, getAuth, safeAck, setAuth, setClientCaps, setCloudSession, 
 import { pushJoinBudget, pushMeteringSwitchBudget, withTarget } from './budget-frames';
 import { meteringPrincipal, roomKindOf, type MeteringPrincipalInput, type RoomKind } from '../../auth/metering-principal';
 import { clientIpFromHandshake } from '../../http/trusted-proxy';
-import { joinAndNotify, liveContender } from './mobile-room-admission';
+import { enforceCloudRoomCap, joinAndNotify, liveContender } from './mobile-room-admission';
 import { makeMobileReconnectHandler } from './mobile-reconnect';
 import { type MobileHandlerDeps, refuseRestricted } from './mobile-handler-deps';
 import { log } from '../../log';
@@ -233,7 +233,10 @@ export function registerMobileHandlers(socket: Socket, deps: MobileHandlerDeps):
       // admission where the account is known before any resolve.
       if (refuseRestricted(deps, acting.userId, ack)) return;
       try {
-        const { pc, mobile, token } = registry.admitCloudInstance(acting.userId);
+        // card SOLO-SEAT — the device's own uid picks its seat; absent (an old
+        // client, or a malformed uid the schema degraded to absent) → the
+        // account's earliest row, exactly as before.
+        const { pc, mobile, token } = registry.admitCloudInstance(acting.userId, parsed.data.device_uid);
         // card MP-6 — `'self'` is a MEASUREMENT here, not a default: this
         // admission exists because a verified account asked for its OWN cloud
         // instance (`resolveActingUser` above), so `resolvePayer` step 1 is what
@@ -251,8 +254,10 @@ export function registerMobileHandlers(socket: Socket, deps: MobileHandlerDeps):
         setClientCaps(socket, parsed.data.client_caps); // card HANGUP-3
         setCloudSession(socket);
         // No desktop ever occupies a cloud-instance room, so the notify inside is
-        // a no-op here; the displaced-socket handling is what this path wants.
+        // a no-op here; the displaced-socket handling is what this path wants —
+        // and since SOLO-SEAT it only ever displaces THIS device's own old socket.
         joinAndNotify(store, pc.room_uuid, mobile, socket, deps.armWebLiveness);
+        enforceCloudRoomCap(store, pc.room_uuid, socket);
         return safeAck(ack, {
           // card RC-C (2026-09-24) — this arm never carried the recovery bits
           // (PR-1 put them on the code-pair arm and on reconnect only), so a
@@ -340,6 +345,7 @@ export function registerMobileHandlers(socket: Socket, deps: MobileHandlerDeps):
       if (refuseUnbillableRoom(target, 'mobile:pair', ack)) return;
       const { mobile, pc, token } = registry.pairMobile(input);
       pairLimiter.recordSuccess(socket.id);
+      deps.sessions.closeRotated({ pairingId: mobile.id }, socket); // NR-233
       // A12/F2-b — the pairing row is real and the token is good (the phone can
       // retry with it); the ROOM is what is occupied. Refused BEFORE `setAuth`/
       // `joinAndNotify`, so this socket never takes the slot and the PC never

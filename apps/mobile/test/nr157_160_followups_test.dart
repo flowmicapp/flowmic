@@ -40,6 +40,7 @@ import 'package:flowmic/src/audio/retained_audio_journal.dart';
 import 'package:flowmic/src/audio/retained_audio_store.dart';
 import 'package:flowmic/src/crypto/blind_store_keyring.dart';
 import 'package:flowmic/src/diag/diag_log.dart';
+import 'package:flowmic/src/session/backfill_runner.dart' show kLegacySealWait;
 import 'package:flowmic/src/session/pending_recovery.dart';
 import 'package:flowmic/src/session/pending_recovery_store.dart';
 import 'package:flowmic/src/session/recovery_backoff.dart';
@@ -697,6 +698,87 @@ void main() {
       });
     }
   }
+
+  // NR-165 — the release took effect, one segment's delete fails twice: the
+  // press says done (the note holds the words), and that segment must not be
+  // offered for another press of the same words.
+  test('NR-165: a segment the note holds but that cannot be deleted is '
+      'offered only Delete', () async {
+    final SharedPreferences prefs = await nr137EmptyPrefs();
+    final _Slot slot = _Slot(await _backend(_B.sqlite, prefs));
+    final LegacyRig r = await LegacyRig.open(persistence: slot);
+    addTearDown(r.dispose);
+    const String session = 'nr165-covered';
+    await r.seed(session);
+    await r.seed(session, idx: 1);
+    await r.store.markUnverified(0, session: session);
+    await r.store.markUnverified(1, session: session);
+    r.relay.replyWords('Both kept segments, one answer');
+    final _SlowDeleteIo io = _SlowDeleteIo(
+        '${r.tmp.path}${Platform.pathSeparator}${session}__seg-1.pcm',
+        fail: true)
+      ..resume.complete();
+    final PendingRecoveryItem before = (await r.pending.list()).single;
+    expect(before.actions, contains(PendingRecoveryAction.retryNow),
+        reason: 'control: kept words are offered a re-transcription');
+    final PendingRetryOutcome out =
+        await IOOverrides.runWithIOOverrides(() => r.pending.retryNow(before), io);
+    await r.idle();
+    final Set<int> left = (await r.store
+            .pendingSegments(session: session, includeUnverified: true))
+        .toSet();
+    final PendingRecoveryItem after = (await r.pending.list()).single;
+
+    expect(io.entered.isCompleted, isTrue, reason: 'control: the delete was refused');
+    expect(out, PendingRetryOutcome.done, reason: 'the note holds the words');
+    expect(left, <int>{1}, reason: 'control: segment 1 stayed on disk');
+    expect(after.actions, <PendingRecoveryAction>{PendingRecoveryAction.delete},
+        reason: 'feeding it again would make a second note of the same words');
+    expect(r.relay.starts, hasLength(1));
+  });
+
+  // NR-166 — a late delete that never returns: the press answers within the
+  // bound, and when the delete does land the list is published again.
+  test('NR-166: a held delete past the bound ⇒ the press says failed within '
+      'it; the delete landing later frees the audio and publishes', () async {
+    final SharedPreferences prefs = await nr137EmptyPrefs();
+    final _Slot slot = _Slot(await _backend(_B.sqlite, prefs));
+    final LegacyRig r = await LegacyRig.open(persistence: slot);
+    addTearDown(r.dispose);
+    const String session = 'nr166-held';
+    await r.seed(session);
+    await r.store.markUnverified(0, session: session);
+    r.relay.replyWords('Whole supported legacy answer');
+    final _SlowDeleteIo io = _SlowDeleteIo(
+        '${r.tmp.path}${Platform.pathSeparator}${session}__seg-0.pcm');
+    addTearDown(() {
+      if (!io.resume.isCompleted) io.resume.complete();
+    });
+    final PendingRecoveryItem entry = (await r.pending.list()).single;
+    final Stopwatch sw = Stopwatch()..start();
+    final PendingRetryOutcome out = await IOOverrides.runWithIOOverrides(
+        () => r.pending.retryNow(entry), io)
+        .timeout(kLegacySealWait + const Duration(seconds: 10));
+    sw.stop();
+    expect(io.entered.isCompleted, isTrue, reason: 'control: the delete was issued');
+    expect(io.resume.isCompleted, isFalse, reason: 'control: it was still held');
+    expect(out, PendingRetryOutcome.failed);
+    expect(sw.elapsed, lessThan(kLegacySealWait + const Duration(seconds: 5)));
+    expect(await r.store.bytesForSession(session), 6400);
+
+    int published = 0;
+    void count() => published++;
+    r.runner.progress.addListener(count);
+    addTearDown(() => r.runner.progress.removeListener(count));
+    io.resume.complete();
+    final DateTime deadline = DateTime.now().add(const Duration(seconds: 10));
+    while (published == 0 && DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    expect(published, greaterThan(0), reason: 'the list is told when the delete lands');
+    expect(await r.store.bytesForSession(session), 0);
+    expect(await r.pending.list(), isEmpty);
+  });
 
   test('SCAN: a PCM deleted between exists and lengthOf is absent, not an error',
       () async {

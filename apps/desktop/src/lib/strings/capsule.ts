@@ -70,7 +70,7 @@ import { getLocale } from './locale';
 // hasn't gotten weaker: the assertion moved from grepping this file to
 // grepping that data.
 import { shardCatalogue } from './shard';
-import { INJECT_FAIL_REASON_BY_LOCALE } from './generated/catalogue.g';
+import { INJECT_FAIL_REASON_BY_LOCALE, INJECT_FAIL_REASON_FULL_BY_LOCALE } from './generated/catalogue.g';
 import { CAPSULE_MSG_BY_LOCALE } from './generated/msg.g';
 import type { CapsuleMsg } from './contract';
 
@@ -302,3 +302,27 @@ export const INJECT_FAIL_REASON: Record<string, string> = {
 
 /** Test/guard surface (locale-parity.test.ts): raw per-locale reason tables. */
 export const INJECT_FAIL_REASON_CATALOGUES = INJECT_FAIL_REASON_BY_LOCALE;
+
+/** NR-80 (DW-1): the FULL reason, for the main window's timeline row (its
+ *  status line and the status tooltip). The capsule keeps the short sentence
+ *  above: same code, same cause, two lengths (15-UI-STATE-COPY.md §2.5c,
+ *  「词必须一致，详略可以不同」). Same getter shape, so the row resolves the
+ *  CURRENT locale at render time. Hand-written like the list above;
+ *  inject-fail-reason-full.test.ts asserts it covers every catalogue code. */
+export const INJECT_FAIL_REASON_FULL: Record<string, string> = {
+  get INJECT_WAYLAND_UNSUPPORTED() { return INJECT_FAIL_REASON_FULL_BY_LOCALE[getLocale()].INJECT_WAYLAND_UNSUPPORTED!; },
+  get INJECT_DISPLAY_UNAVAILABLE() { return INJECT_FAIL_REASON_FULL_BY_LOCALE[getLocale()].INJECT_DISPLAY_UNAVAILABLE!; },
+  get INJECT_SUBMISSION_UNCERTAIN() { return INJECT_FAIL_REASON_FULL_BY_LOCALE[getLocale()].INJECT_SUBMISSION_UNCERTAIN!; },
+  get INJECT_FOCUS_LOST() { return INJECT_FAIL_REASON_FULL_BY_LOCALE[getLocale()].INJECT_FOCUS_LOST!; },
+  get INJECT_TARGET_INVALID() { return INJECT_FAIL_REASON_FULL_BY_LOCALE[getLocale()].INJECT_TARGET_INVALID!; },
+  get INJECT_CLIPBOARD_FAIL() { return INJECT_FAIL_REASON_FULL_BY_LOCALE[getLocale()].INJECT_CLIPBOARD_FAIL!; },
+  get INJECT_SENDINPUT_FAIL() { return INJECT_FAIL_REASON_FULL_BY_LOCALE[getLocale()].INJECT_SENDINPUT_FAIL!; },
+  get INJECT_DEFERRED_NOT_AUTOINJECTED() { return INJECT_FAIL_REASON_FULL_BY_LOCALE[getLocale()].INJECT_DEFERRED_NOT_AUTOINJECTED!; },
+  get INJECT_SELF_WINDOW_NO_INPUT() { return INJECT_FAIL_REASON_FULL_BY_LOCALE[getLocale()].INJECT_SELF_WINDOW_NO_INPUT!; },
+  get INJECT_NO_TEXT_TARGET() { return INJECT_FAIL_REASON_FULL_BY_LOCALE[getLocale()].INJECT_NO_TEXT_TARGET!; },
+  get INJECT_IMAGE_UNSUPPORTED() { return INJECT_FAIL_REASON_FULL_BY_LOCALE[getLocale()].INJECT_IMAGE_UNSUPPORTED!; },
+  get INJECT_SECURE_INPUT_ACTIVE() { return INJECT_FAIL_REASON_FULL_BY_LOCALE[getLocale()].INJECT_SECURE_INPUT_ACTIVE!; },
+  get INJECT_NO_ACCESSIBILITY() { return INJECT_FAIL_REASON_FULL_BY_LOCALE[getLocale()].INJECT_NO_ACCESSIBILITY!; },
+  get INJECT_TARGET_ELEVATED() { return INJECT_FAIL_REASON_FULL_BY_LOCALE[getLocale()].INJECT_TARGET_ELEVATED!; },
+};
+export const INJECT_FAIL_REASON_FULL_CATALOGUES = INJECT_FAIL_REASON_FULL_BY_LOCALE;

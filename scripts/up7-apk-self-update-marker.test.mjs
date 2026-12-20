@@ -151,22 +151,26 @@ section('§3 each refusal names the action, and the two are not interchangeable'
 // the wiring is proven from publish.mjs's source text.
 section('§4 publish.mjs actually calls it, before staging, with no bypass');
 {
-  // W8-6 extracted the APK gates into publish-apk-gates.mjs (800-line cap).
-  // The scanner import and verifyApkCarriesSelfUpdate body live there; publish
-  // must still CALL the gate before stage() — that is the wiring this section
-  // proves. Matching UP-9's publish-portable-archive.mjs precedent.
+  // W8-6 extracted the APK gates into publish-apk-gates.mjs (800-line cap),
+  // and PUB-1b moved the shared stageAndroidApk() coordinator there too so both
+  // Linux and non-Linux branches in publish.mjs call one function.
   const GATES_SRC = readFileSync(join(ROOT, 'scripts', 'publish-apk-gates.mjs'), 'utf8');
   assertTrue(
-    /import\s*\{[^}]*verifyApkCarriesSelfUpdate[^}]*\}\s*from\s*'\.\/publish-apk-gates\.mjs'/s.test(PUBLISH_SRC),
-    'publish.mjs imports verifyApkCarriesSelfUpdate from publish-apk-gates.mjs'
+    /import\s*\{[^}]*\bstageAndroidApk\b[^}]*\}\s*from\s*'\.\/publish-apk-gates\.mjs'/s.test(PUBLISH_SRC),
+    'publish.mjs imports stageAndroidApk from publish-apk-gates.mjs'
+  );
+  assertTrue(
+    /\bstageAndroidApk\s*\(\s*\{/.test(PUBLISH_SRC),
+    'publish.mjs calls stageAndroidApk()'
   );
   assertTrue(
     /import\s*\{[^}]*scanApkForSelfUpdate[^}]*\}\s*from\s*'\.\/apk-self-update-marker\.mjs'/s.test(GATES_SRC),
     'publish-apk-gates.mjs imports the scanner from the helper module'
   );
   assertTrue(/export function verifyApkCarriesSelfUpdate\(/.test(GATES_SRC), 'publish-apk-gates.mjs defines verifyApkCarriesSelfUpdate()');
+  const stageBody = GATES_SRC.slice(GATES_SRC.indexOf('export function stageAndroidApk('));
   assertTrue(
-    /const featureOk = verifyApkCarriesSelfUpdate\(apk, fail, ok\)/.test(PUBLISH_SRC),
+    /const featureOk = verifyApkCarriesSelfUpdate\(apk, fail, ok\)/.test(stageBody),
     'it is called on the APK candidate'
   );
   // The staging condition is asserted as a WHOLE, not just "featureOk is in
@@ -179,12 +183,12 @@ section('§4 publish.mjs actually calls it, before staging, with no bypass');
   // + build sha (SC-5, GATE 0f — scripts/build-stamp-artifact-sha-gate.test.mjs;
   // it arrived as this visible edit, which is what the pin is for).
   assertTrue(
-    /if \(versionOk && featureOk && disclosureOk && targetOk && shaOk\) stage\(apk, OUT/.test(PUBLISH_SRC),
+    /if \(versionOk && featureOk && disclosureOk && targetOk && shaOk\) stage\(apk, outDir/.test(stageBody),
     'staging is gated on version + feature + disclosure-copy + target-SDK + build sha'
   );
   // Not short-circuited: both questions get answered in one run.
-  const callIdx = PUBLISH_SRC.indexOf('const featureOk = verifyApkCarriesSelfUpdate(apk, fail, ok)');
-  const stageIdx = PUBLISH_SRC.indexOf('stage(apk, OUT');
+  const callIdx = stageBody.indexOf('const featureOk = verifyApkCarriesSelfUpdate(apk, fail, ok)');
+  const stageIdx = stageBody.indexOf('stage(apk, outDir');
   assertTrue(callIdx !== -1 && stageIdx !== -1 && callIdx < stageIdx, 'the check runs BEFORE stage() copies anything into publish/');
   assertTrue(
     !/verifyApkCarriesSelfUpdate[\s\S]{0,400}?process\.env\./.test(

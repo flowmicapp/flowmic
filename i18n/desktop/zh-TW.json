@@ -737,6 +737,20 @@
     "injectFailReason.INJECT_WAYLAND_UNSUPPORTED": "'Wayland 不支援輸入至其他視窗'",
     "injectFailReason.INJECT_DISPLAY_UNAVAILABLE": "'無法在此顯示環境輸入'",
     "injectFailReason.INJECT_SUBMISSION_UNCERTAIN": "'部分文字可能已輸入。'",
-    "openSourceLicenses": "'開放原始碼授權'"
+    "openSourceLicenses": "'開放原始碼授權'",
+    "injectFailReasonFull.INJECT_FOCUS_LOST": "'沒有找到可以輸入的視窗，未輸入任何文字。文字已保留在此列，點進要輸入的欄位後再按「重新注入」。'",
+    "injectFailReasonFull.INJECT_TARGET_INVALID": "'這段文字超過單次可輸入的長度，一個字都沒有輸入，文字已保留在此列。'",
+    "injectFailReasonFull.INJECT_CLIPBOARD_FAIL": "'貼上未完成，這段文字沒有進入視窗。若輸入法正開著選字視窗或有未完成的輸入，請先確認或關閉，文字已保留在此列，完成後再按「重新注入」。'",
+    "injectFailReasonFull.INJECT_SENDINPUT_FAIL": "'鍵盤輸入沒有成功，未輸入任何文字。文字已保留在此列，可按「重新注入」再試一次。'",
+    "injectFailReasonFull.INJECT_DEFERRED_NOT_AUTOINJECTED": "'這則訊息較晚送達，因前景視窗可能已改變，FlowMic 刻意不自動輸入。文字已保留在此列，將游標停在要輸入的位置後再按「重新注入」。'",
+    "injectFailReasonFull.INJECT_SELF_WINDOW_NO_INPUT": "'當時在最前面的是 FlowMic 自己的視窗，且游標沒有停在輸入框，因此沒有輸入任何文字。點進要輸入的欄位後，再按「重新注入」。'",
+    "injectFailReasonFull.INJECT_NO_TEXT_TARGET": "'當時最前面的視窗沒有可輸入文字的位置（例如正開著選單或沒有輸入焦點），為避免誤觸快捷鍵而未輸入。文字已保留在此列，將游標停進輸入框後可按「重新注入」。'",
+    "injectFailReasonFull.INJECT_IMAGE_UNSUPPORTED": "'無法處理這張圖片（格式不支援或檔案太大），沒有貼入視窗，圖片已保留在此列。'",
+    "injectFailReasonFull.INJECT_SECURE_INPUT_ACTIVE": "'系統正處於安全輸入狀態（例如密碼欄位），會阻擋應用程式送出的按鍵，因此沒有輸入任何文字。文字已保留在此列，離開該欄位後再按「重新注入」。'",
+    "injectFailReasonFull.INJECT_NO_ACCESSIBILITY": "'還沒給 FlowMic「輔助使用」權限，系統會丟掉送出的按鍵，未輸入文字。文字已留在此列，到「系統設定 ▸ 隱私權與安全性 ▸ 輔助使用」開啟 FlowMic 後按「重新注入」。'",
+    "injectFailReasonFull.INJECT_TARGET_ELEVATED": "'最前面的視窗正以系統管理員身分執行，Windows 不允許 FlowMic 輸入，因此未輸入任何文字。文字已保留在此列，切換到其他視窗後再按「重新注入」。'",
+    "injectFailReasonFull.INJECT_WAYLAND_UNSUPPORTED": "'在目前的 Wayland 工作階段中，FlowMic 無法輸入至其他應用程式，未輸入任何文字。文字已保留在此列，可按「複製」後手動貼上。'",
+    "injectFailReasonFull.INJECT_DISPLAY_UNAVAILABLE": "'找不到支援的顯示環境，未輸入任何文字。文字已保留在此列，可按「複製」後手動貼上。'",
+    "injectFailReasonFull.INJECT_SUBMISSION_UNCERTAIN": "'已將文字送出，但無法確認是否全部輸入完成。視窗裡可能已有部分或完整內容，為避免重複，FlowMic 沒有自動再輸入一次。請先查看視窗，若有缺少再按「重新注入」。'"
   }
 }

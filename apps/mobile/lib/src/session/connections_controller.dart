@@ -34,8 +34,8 @@ import '../signaling/http_endpoint.dart';
 // controller only
 // forwards it. Same reason `app_strings.dart` imports `decodeCandidateFailure`
 // rather than re-parsing: one format, one reading.
-import '../signaling/mobile_reconnect_flow.dart'
-    show ReconnectRefusal, encodeHoldOut;
+import '../signaling/mobile_reconnect_flow.dart' show ReconnectRefusal, encodeHoldOut;
+import '../signaling/state_machine.dart' show SessionState;
 import '../signaling/wire_payloads.dart';
 import 'instance_probe.dart';
 import 'machine_key.dart' show scopeKeyFor;
@@ -466,20 +466,7 @@ class ConnectionsController extends ChangeNotifier
   /// EXPIRED credential is not a sign-out decision, and the desktop applies the
   /// same split (socket/pairing.rs — only a deliberate action or a dead token
   /// clears a pairing credential; a lapsed account key keeps it).
-  Future<void> signOutCloud() async {
-    if (activePairing?.channel == 'saas') {
-      await leaveRoom();
-    }
-    await login.logout();
-    final List<MobileSession> remembered =
-        await session.tokenStorage.readPairings();
-    for (final MobileSession p in remembered) {
-      if (p.channel == 'saas') {
-        await session.tokenStorage.removePairing(p);
-      }
-    }
-    await load();
-  }
+  Future<void> signOutCloud() => _signOutCloudRouted(this);
 
   /// Stop everything that could dial, THEN drop the socket. Every arm that ends
   /// a connection — [leaveRoom] and each failure arm below — goes through here.
