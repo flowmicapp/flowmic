@@ -236,7 +236,7 @@ try {
   pPut('resources/helper-no-ext', syntheticElf(['libc.so.6']));
   symlinkSync(join(portableTree, '.flowmic-desktop-bin'), join(portableTree, 'resources', 'link-to-bin'));
   symlinkSync('/nonexistent/target', join(portableTree, 'resources', 'broken-link'));
-  const foundElfs = elfFilesUnder(portableTree).map((p) => p.slice(portableTree.length + 1));
+  const foundElfs = elfFilesUnder(portableTree).map((p) => p.slice(portableTree.length + 1).replace(/\\/g, '/'));
   assert.ok(foundElfs.includes('resources/helper-no-ext'), 'extensionless ELF discovered by magic');
   assert.ok(!foundElfs.includes('resources/link-to-bin') && !foundElfs.includes('resources/broken-link'), 'symlinks skipped');
   pass('elfFilesUnder discovers extensionless ELF by magic and skips symlinks');

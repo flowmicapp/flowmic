@@ -22,7 +22,7 @@ import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { AdoptError, adoptArtifact, checkVersionAgreement, choosePlatform } from './adopt-artifact.mjs';
@@ -221,8 +221,9 @@ section('§7 CLI refusals, and the adopted artifact flowing into the manifest');
     writeFileSync(dstFile, text);
     for (const m of text.matchAll(/(?:from|import\s*\()\s*['"](\.[^'"]+)['"]/g)) {
       const targetAbs = resolve(dirname(srcFile), m[1]);
-      if (!targetAbs.startsWith(`${srcScripts}/`)) continue;
-      copyScriptWithImports(targetAbs.slice(srcScripts.length + 1));
+      const rel = relative(srcScripts, targetAbs);
+      if (rel === '' || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) continue;
+      copyScriptWithImports(rel);
     }
   }
   copyScriptWithImports('build-update-manifest.mjs');

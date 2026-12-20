@@ -43,7 +43,10 @@ function freshDb(dbPath = ':memory:'): DbConnection {
   dbs.push(db);
   return db;
 }
-afterEach(() => { while (dbs.length > 0) dbs.pop()!.close(); });
+function closeDbs(): void {
+  while (dbs.length > 0) dbs.pop()!.close();
+}
+afterEach(closeDbs);
 
 function tracker(db: DbConnection, operations = true): UsageTracker {
   return makeUsageTracker(db.usage, {
@@ -62,7 +65,13 @@ function rows(db: DbConnection): TraceRow[] {
 describe('NR-150 migration — four nullable columns, idempotent, no backfill', () => {
   let dir: string;
   beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'nr150-')); });
-  afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
+  // Close open SQLite handles before unlinking the temp dir: Vitest runs inner
+  // afterEach hooks before top-level ones, and Windows refuses EBUSY on unlink
+  // while a DB handle is still open.
+  afterEach(() => {
+    closeDbs();
+    rmSync(dir, { recursive: true, force: true });
+  });
 
   it('a database from before NR-150 gains the columns, its old rows read NULL, and a second open changes nothing', () => {
     const path = join(dir, 'legacy.db');
@@ -70,19 +79,23 @@ describe('NR-150 migration — four nullable columns, idempotent, no backfill', 
     const first = freshDb(path);
     first.close(); dbs.pop();
     const raw = new DatabaseSync(path);
-    // DROP COLUMN cannot rewrite this table's commented DDL, so the table is rebuilt in its 0.3.136 shape.
-    raw.exec(`DROP TABLE usage_events;
-      CREATE TABLE usage_events (
-        id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-        occurred_at INTEGER NOT NULL, kind TEXT NOT NULL, stt_ms INTEGER NOT NULL DEFAULT 0,
-        tokens_in INTEGER NOT NULL DEFAULT 0, tokens_out INTEGER NOT NULL DEFAULT 0, is_byok INTEGER NOT NULL DEFAULT 0,
-        channel TEXT, outcome TEXT NOT NULL, transcript_chars INTEGER, delivered_chars INTEGER, refused_user_id TEXT,
-        payer_reason TEXT, speaker_ref TEXT, integrator_key_id TEXT);
-      CREATE INDEX idx_usage_events_user_seq ON usage_events(user_id, id);`);
-    raw.prepare("INSERT INTO usage_events (user_id, occurred_at, kind, stt_ms, is_byok, outcome) VALUES (?,?,?,?,0,'ok')")
-      .run(USER, NOW, 'stt', 60_000);
-    const before = (raw.prepare('PRAGMA table_info(usage_events)').all() as { name: string }[]).map((c) => c.name);
-    raw.close();
+    let before: string[];
+    try {
+      // DROP COLUMN cannot rewrite this table's commented DDL, so the table is rebuilt in its 0.3.136 shape.
+      raw.exec(`DROP TABLE usage_events;
+        CREATE TABLE usage_events (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          occurred_at INTEGER NOT NULL, kind TEXT NOT NULL, stt_ms INTEGER NOT NULL DEFAULT 0,
+          tokens_in INTEGER NOT NULL DEFAULT 0, tokens_out INTEGER NOT NULL DEFAULT 0, is_byok INTEGER NOT NULL DEFAULT 0,
+          channel TEXT, outcome TEXT NOT NULL, transcript_chars INTEGER, delivered_chars INTEGER, refused_user_id TEXT,
+          payer_reason TEXT, speaker_ref TEXT, integrator_key_id TEXT);
+        CREATE INDEX idx_usage_events_user_seq ON usage_events(user_id, id);`);
+      raw.prepare("INSERT INTO usage_events (user_id, occurred_at, kind, stt_ms, is_byok, outcome) VALUES (?,?,?,?,0,'ok')")
+        .run(USER, NOW, 'stt', 60_000);
+      before = (raw.prepare('PRAGMA table_info(usage_events)').all() as { name: string }[]).map((c) => c.name);
+    } finally {
+      raw.close();
+    }
     // The premise, asserted: this really is the old shape.
     for (const c of TRACE_COLS) expect(before).not.toContain(c);
 

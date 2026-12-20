@@ -371,9 +371,16 @@ export const TIMED_OUT_CODE = 124;
 export function spawnStep(step, { logStream = null, label = '', timeoutMs = null } = {}) {
   return new Promise((resolve) => {
     const started = Date.now();
+    // On Windows, bare shims like `pnpm` (.cmd) and `flutter` (.bat) need
+    // `shell: true`, but direct `.exe` binaries (notably `process.execPath`,
+    // which may live under `C:\Program Files\...` and receive `-e` code with
+    // quotes/spaces) must bypass cmd.exe or argv and spaces get mangled.
+    const useShell = process.platform === 'win32'
+      && step.cmd !== process.execPath
+      && !/\.exe$/i.test(step.cmd);
     const child = spawn(step.cmd, step.args, {
       cwd: step.cwd ?? ROOT,
-      shell: process.platform === 'win32',
+      shell: useShell,
       env: { ...process.env, ...(step.env ?? {}) },
       stdio: ['ignore', 'pipe', 'pipe'],
     });

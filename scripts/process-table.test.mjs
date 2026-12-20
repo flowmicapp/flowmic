@@ -17,14 +17,20 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { classify, isOrphan, listProcesses, pathsIn, projectOf, treeOf, treesBeside } from '../verify/process-table.mjs';
+import { classify, isOrphan, listProcesses, parsePsOutput, pathsIn, projectOf, treeOf, treesBeside } from '../verify/process-table.mjs';
 
+const skipProcSymlinks = process.platform === 'win32';
 let failures = 0;
 let checks = 0;
+const skippedCases = [];
 function check(ok, what) {
   checks += 1;
   if (ok) console.log(`  PASS ${what}`);
   else { failures += 1; console.log(`  FAIL ${what}`); }
+}
+function skipCase(what, reason) {
+  skippedCases.push(what);
+  console.log(`  SKIP ${what} — ${reason}`);
 }
 
 const ROOT = '/w/flowmic-app-worktrees/lane-j';
@@ -110,8 +116,10 @@ try {
     mkdirSync(path.join(d, 'fd'), { recursive: true });
     writeFileSync(path.join(d, 'stat'), stat);
     writeFileSync(path.join(d, 'cmdline'), cmdline);
-    if (cwd) symlinkSync(cwd, path.join(d, 'cwd'));
-    if (out) symlinkSync(out, path.join(d, 'fd', '1'));
+    if (!skipProcSymlinks) {
+      if (cwd) symlinkSync(cwd, path.join(d, 'cwd'));
+      if (out) symlinkSync(out, path.join(d, 'fd', '1'));
+    }
   };
   mk(42, '42 (node (vitest 1)) S 41 42 40 0 -1 ...', 'node (vitest 1)\0', '/w/a', '/w/a/out.log');
   mk(43, '43 (flutter_tester) S 1 43 43 0', '/x/flutter_tester\0--packages=/w/b/p.json\0', null, null);
@@ -121,7 +129,11 @@ try {
   const b = r.procs.find((p) => p.pid === 43);
   check(r.ok && r.procs.length === 2, 'two numeric entries read, the rest skipped');
   check(a?.name === 'node (vitest 1)' && a?.ppid === 41 && a?.sid === 40, 'a name with spaces and parens does not shift ppid/sid');
-  check(a?.cwd === '/w/a' && a?.out === '/w/a/out.log', 'cwd and stdout are read from the links');
+  if (skipProcSymlinks) {
+    skipCase('cwd and stdout are read from the links', 'Linux /proc symlink reader is Linux-only; win32 rewrites POSIX symlink targets');
+  } else {
+    check(a?.cwd === '/w/a' && a?.out === '/w/a/out.log', 'cwd and stdout are read from the links');
+  }
   check(b?.cmd === '/x/flutter_tester --packages=/w/b/p.json' && b?.cwd === null, 'cmdline NULs become spaces; an unreadable cwd is null, not a throw');
   const empty = listProcesses({ platform: 'linux', procDir: path.join(tmp, 'nope') });
   check(empty.ok === false && /could not read/.test(empty.reason), 'an unreadable /proc is "could not ask", never an empty table');
@@ -132,16 +144,36 @@ try {
   const fromSlot = treesBeside(path.join(top, 'repo-worktrees', 'lane-a')).sort();
   check(JSON.stringify(fromSlot) === JSON.stringify(['repo', 'repo-web', 'repo-worktrees'].map((d) => path.join(top, d)).sort()),
     `a slot sees its checkout, the slots and the repo-… siblings, not repoish or other (got ${JSON.stringify(fromSlot)})`);
-  const ours = [path.join(top, 'repo'), path.join(top, 'repo-worktrees')];
+  const linuxTop = '/w/disk';
+  const ours = [`${linuxTop}/repo`, `${linuxTop}/repo-worktrees`];
   check(projectOf(P(1, 0, 0, 'cargo', 'cargo test', '/srv/other'), ours, 'linux') === 'foreign', 'a cwd elsewhere is another project');
-  check(projectOf(P(1, 0, 0, 'cargo', 'cargo test', `${top}/repo-worktrees/lane-b`), ours, 'linux') === 'ours', 'a cwd in one of our slots is ours');
-  check(projectOf(P(1, 0, 0, 'cargo', `cargo test --manifest-path=${top}/repo/Cargo.toml`, '/srv/other'), ours, 'linux') === 'ours', 'one of our paths anywhere makes it ours');
+  check(projectOf(P(1, 0, 0, 'cargo', 'cargo test', `${linuxTop}/repo-worktrees/lane-b`), ours, 'linux') === 'ours', 'a cwd in one of our slots is ours');
+  check(projectOf(P(1, 0, 0, 'cargo', `cargo test --manifest-path=${linuxTop}/repo/Cargo.toml`, '/srv/other'), ours, 'linux') === 'ours', 'one of our paths anywhere makes it ours');
   check(projectOf(P(1, 0, 0, 'cargo', 'cargo test', '/tmp/drill-1'), ours, 'linux') === 'unknown', 'a temp-dir cwd is no evidence (our drills run there)');
   check(projectOf(P(1, 0, 0, 'cargo', 'cargo test', null), ours, 'linux') === 'unknown', 'nothing readable: unknown');
   const orphanForeign = classify(P(9, 1, 777, 'cargo', 'cargo test', '/srv/other'), [P(9, 1, 777, 'cargo', 'cargo test', '/srv/other')], { root: ours[0], platform: 'linux', ours });
   check(orphanForeign.orphan && orphanForeign.refuse === false, 'classify: an orphan of another project is listed, not refused');
   const orphanNoOurs = classify(P(9, 1, 777, 'cargo', 'cargo test', '/srv/other'), [P(9, 1, 777, 'cargo', 'cargo test', '/srv/other')], { root: ours[0], platform: 'linux' });
   check(orphanNoOurs.refuse === true, 'classify without `ours`: every orphan is refused, as before');
+
+  console.log('\nthe BSD/macOS ps parser:');
+  const psRows = parsePsOutput([
+    '27137 27136 node             27137 /Users/runner/.local/node-v22/bin/node -e setTimeout(()=>{},60000) -- --vitest --marker',
+    '  692     1 Activity Monitor   692 /System/Applications/Utilities/Activity Monitor.app/Contents/MacOS/Activity Monitor',
+    '  999     1 defunct            999',
+  ].join('\n'));
+  check(psRows.length === 3, `parses all three ps rows (got ${psRows.length})`);
+  check(
+    psRows[0]?.pid === 27137 && psRows[0]?.ppid === 27136 && psRows[0]?.name === 'node'
+      && psRows[0]?.cmd.includes('--vitest --marker'),
+    'absolute-path node keeps basename name ("node") and full args',
+  );
+  check(
+    psRows[1]?.name === 'Activity Monitor'
+      && psRows[1]?.cmd === '/System/Applications/Utilities/Activity Monitor.app/Contents/MacOS/Activity Monitor',
+    'ucomm with spaces does not spill into cmd',
+  );
+  check(psRows[2]?.name === 'defunct' && psRows[2]?.cmd === '', 'empty args yields empty cmd rather than dropping the row');
 } finally {
   rmSync(tmp, { recursive: true, force: true });
 }
@@ -150,11 +182,19 @@ if (process.platform === 'linux') {
   const live = listProcesses();
   const me = live.procs.find((p) => p.pid === process.pid);
   check(live.ok && me != null && me.cwd === process.cwd(), 'live: this process is in the real table, with its real cwd');
+} else if (process.platform === 'darwin') {
+  const live = listProcesses();
+  const me = live.procs.find((p) => p.pid === process.pid);
+  check(live.ok && me != null && me.name === 'node', `live (darwin): this process is in the real table with basename name "node" (got ${JSON.stringify(me?.name)})`);
 }
 
 if (failures > 0) {
   console.log(`\nFAIL process-table: ${failures}/${checks} failed`);
   process.exit(1);
+}
+if (skippedCases.length > 0) {
+  console.log(`\nSKIP: on ${process.platform}, Linux /proc link assertions were NOT verified (${skippedCases.join('; ')}); ${checks}/${checks} cross-platform checks passed`);
+  process.exit(2);
 }
 console.log(`\nPASS process-table: ${checks}/${checks} checks`);
 process.exit(0);

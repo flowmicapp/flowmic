@@ -62,6 +62,22 @@ function readLinuxProc(dir = '/proc') {
   return { ok: true, procs };
 }
 
+/** Parse `ps -ww -eo pid=,ppid=,ucomm=,pid=,args=` output (macOS / BSD).
+ *  Uses `ucomm` (the kernel's executable basename, e.g. `node`, `flutter_tester`),
+ *  not `comm`: on macOS `comm` is the full `argv[0]` path truncated to 16 chars
+ *  when not the last column, so `/Users/.../bin/node` becomes `/Users/FlowMic-a`
+ *  and never matches by process name. Repeating `pid=` right after `ucomm=`
+ *  delimits names containing spaces (e.g. `Activity Monitor`, `Cursor Helper`)
+ *  without hardcoding column widths. */
+export function parsePsOutput(stdout) {
+  const procs = [];
+  for (const line of String(stdout).split('\n')) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(.+?)\s+\1(?:\s+(.*))?$/.exec(line);
+    if (m) procs.push({ pid: Number(m[1]), ppid: Number(m[2]), sid: null, name: m[3], cmd: m[4] ?? '', cwd: null });
+  }
+  return procs;
+}
+
 /** Read the process table. Returns `{ ok, procs, reason }` — never throws, and
  *  never reports an empty list as success when the read itself failed. */
 export function listProcesses({ platform = process.platform, procDir = '/proc' } = {}) {
@@ -99,16 +115,11 @@ export function listProcesses({ platform = process.platform, procDir = '/proc' }
     };
   }
   if (platform === 'linux') return readLinuxProc(procDir);
-  const r = spawnSync('ps', ['-eo', 'pid=,ppid=,comm=,args='], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  const r = spawnSync('ps', ['-ww', '-eo', 'pid=,ppid=,ucomm=,pid=,args='], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   if (r.error || r.status !== 0) {
     return { ok: false, procs: [], reason: `ps could not list processes (${r.error?.message ?? `exit ${r.status}`})` };
   }
-  const procs = [];
-  for (const line of r.stdout.split('\n')) {
-    const m = /^\s*(\d+)\s+(\d+)\s+(\S+)\s*(.*)$/.exec(line);
-    if (m) procs.push({ pid: Number(m[1]), ppid: Number(m[2]), sid: null, name: m[3], cmd: m[4], cwd: null });
-  }
-  return { ok: true, procs };
+  return { ok: true, procs: parsePsOutput(r.stdout) };
 }
 
 const known = (n) => Number.isInteger(n) && n > 0;

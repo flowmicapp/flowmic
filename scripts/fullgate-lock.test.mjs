@@ -43,30 +43,38 @@ import {
 import { listProcesses } from '../verify/process-table.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const skipPosixSharedCtl = process.platform === 'win32';
 let failures = 0;
 let checks = 0;
+const skippedCases = [];
 function check(ok, what) {
   checks += 1;
   if (ok) console.log(`  PASS ${what}`);
   else { failures += 1; console.log(`  FAIL ${what}`); }
+}
+function skipCase(what, reason) {
+  skippedCases.push(what);
+  console.log(`  SKIP ${what} — ${reason}`);
 }
 
 const tmp = mkdtempSync(path.join(tmpdir(), 'fullgate-lock-'));
 try {
   const record = path.join(tmp, 'argv.json');
   const fake = path.join(tmp, 'shared-ctl');
-  writeFileSync(fake, [
-    `#!${process.execPath}`,
-    "const { spawnSync } = require('node:child_process');",
-    "const { writeFileSync } = require('node:fs');",
-    'const argv = process.argv.slice(2);',
-    `writeFileSync(${JSON.stringify(record)}, JSON.stringify({ argv, held: process.env.${LOCK_ENV} ?? null }));`,
-    "const cmd = argv.slice(argv.indexOf('--') + 1);",
-    "const r = spawnSync(cmd[0], cmd.slice(1), { stdio: 'inherit' });",
-    'process.exit(r.status ?? 1);',
-    '',
-  ].join('\n'));
-  chmodSync(fake, 0o755);
+  if (!skipPosixSharedCtl) {
+    writeFileSync(fake, [
+      `#!${process.execPath}`,
+      "const { spawnSync } = require('node:child_process');",
+      "const { writeFileSync } = require('node:fs');",
+      'const argv = process.argv.slice(2);',
+      `writeFileSync(${JSON.stringify(record)}, JSON.stringify({ argv, held: process.env.${LOCK_ENV} ?? null }));`,
+      "const cmd = argv.slice(argv.indexOf('--') + 1);",
+      "const r = spawnSync(cmd[0], cmd.slice(1), { stdio: 'inherit' });",
+      'process.exit(r.status ?? 1);',
+      '',
+    ].join('\n'));
+    chmodSync(fake, 0o755);
+  }
   const child = path.join(tmp, 'gate.mjs');
   writeFileSync(child, 'process.exit(Number(process.argv[2] ?? 0));\n');
   const lockDir = path.join(tmp, 'locks', `${FULLGATE_LOCK}.lock`);
@@ -81,28 +89,40 @@ try {
     'a holder that is someone else is waited for');
   check(insideLock({ env: {}, holder: { host: 'another-vm', pid: 99 }, ancestry: new Set([1, 99]) }) === false,
     'the same pid on another host is not us');
-  check(lockDirOf(FULLGATE_LOCK, {}) === '/shared/locks/solo-r2-fullgate.lock', 'the real lock is the one the sessions on this VM agreed on');
+  if (skipPosixSharedCtl) {
+    skipCase('lockDirOf default /shared/locks POSIX path', 'shared-ctl /shared/locks is Linux cluster-only (win32 uses backslash separators)');
+  } else {
+    check(lockDirOf(FULLGATE_LOCK, {}) === '/shared/locks/solo-r2-fullgate.lock', 'the real lock is the one the sessions on this VM agreed on');
+  }
 
   console.log('\nthe locked run:');
   let out = '';
-  const code = await relockUnderSharedCtl({
-    script: child, argv: ['7'], sharedCtl: fake, lockDir, env: {}, ancestry: null, write: (s) => { out += s; },
-  });
-  const seen = JSON.parse(readFileSync(record, 'utf8'));
-  check(code === 7, `the locked run's exit code is the gate's (got ${code})`);
-  check(JSON.stringify(seen.argv) === JSON.stringify(['lock', '--timeout', '3000', FULLGATE_LOCK, '--', process.execPath, child, '7']),
-    `shared-ctl gets: lock --timeout 3000 ${FULLGATE_LOCK} -- node <script> <args>, options before the name (got ${JSON.stringify(seen.argv)})`);
-  check(seen.held === '1', 'the locked child is told it holds the lock, so it does not lock again');
+  if (skipPosixSharedCtl) {
+    skipCase('the locked run (fake shared-ctl spawn, exit code, argv, LOCK_ENV)', 'shared-ctl is a Linux cluster tool; win32 cannot execute POSIX shebang scripts');
+  } else {
+    const code = await relockUnderSharedCtl({
+      script: child, argv: ['7'], sharedCtl: fake, lockDir, env: {}, ancestry: null, write: (s) => { out += s; },
+    });
+    const seen = JSON.parse(readFileSync(record, 'utf8'));
+    check(code === 7, `the locked run's exit code is the gate's (got ${code})`);
+    check(JSON.stringify(seen.argv) === JSON.stringify(['lock', '--timeout', '3000', FULLGATE_LOCK, '--', process.execPath, child, '7']),
+      `shared-ctl gets: lock --timeout 3000 ${FULLGATE_LOCK} -- node <script> <args>, options before the name (got ${JSON.stringify(seen.argv)})`);
+    check(seen.held === '1', 'the locked child is told it holds the lock, so it does not lock again');
+  }
 
   console.log('\nwhile waiting:');
   mkdirSync(lockDir, { recursive: true });
-  const holder = { host: 'another-vm', pid: 31337, acquired_at_utc: '2026-12-16T11:00:00Z', acquired_at_epoch: Math.floor(Date.now() / 1000) - 600, cmd: 'pnpm verify:delivery:release' };
-  writeFileSync(path.join(lockDir, 'owner.json'), JSON.stringify(holder));
-  out = '';
-  await relockUnderSharedCtl({ script: child, sharedCtl: fake, lockDir, env: {}, ancestry: new Set([1]), write: (s) => { out += s; } });
-  check(out.includes(`waiting: held by ${describeHolder(holder)}`), 'a held lock names its holder before waiting (host, pid, since, command)');
-  check(/for 10 min/.test(out) && out.includes('another-vm'), `...how long it has held it, and that it is on another VM (got ${JSON.stringify(out)})`);
-  check(/every VM/.test(out) && !/on this machine/.test(out), 'the lock is described as covering every VM, not this machine');
+  if (skipPosixSharedCtl) {
+    skipCase('while waiting (held lock banner via fake shared-ctl)', 'shared-ctl is a Linux cluster tool; win32 cannot execute POSIX shebang scripts');
+  } else {
+    const holder = { host: 'another-vm', pid: 31337, acquired_at_utc: '2026-12-16T11:00:00Z', acquired_at_epoch: Math.floor(Date.now() / 1000) - 600, cmd: 'pnpm verify:delivery:release' };
+    writeFileSync(path.join(lockDir, 'owner.json'), JSON.stringify(holder));
+    out = '';
+    await relockUnderSharedCtl({ script: child, sharedCtl: fake, lockDir, env: {}, ancestry: new Set([1]), write: (s) => { out += s; } });
+    check(out.includes(`waiting: held by ${describeHolder(holder)}`), 'a held lock names its holder before waiting (host, pid, since, command)');
+    check(/for 10 min/.test(out) && out.includes('another-vm'), `...how long it has held it, and that it is on another VM (got ${JSON.stringify(out)})`);
+    check(/every VM/.test(out) && !/on this machine/.test(out), 'the lock is described as covering every VM, not this machine');
+  }
 
   // TL-2 item 4: a holder killed on THIS host leaves the lock dir behind and
   // shared-ctl would wait the full 3000 s for it. Say whose it is, how old,
@@ -110,8 +130,10 @@ try {
   console.log('\na holder that is gone:');
   const sleeper = path.join(tmp, 'shared-ctl-sleeps');
   const started = path.join(tmp, 'sleeper-started');
-  writeFileSync(sleeper, [`#!${process.execPath}`, `require('node:fs').writeFileSync(${JSON.stringify(started)}, String(process.pid));`, 'setTimeout(() => process.exit(0), 30000);', ''].join('\n'));
-  chmodSync(sleeper, 0o755);
+  if (!skipPosixSharedCtl) {
+    writeFileSync(sleeper, [`#!${process.execPath}`, `require('node:fs').writeFileSync(${JSON.stringify(started)}, String(process.pid));`, 'setTimeout(() => process.exit(0), 30000);', ''].join('\n'));
+    chmodSync(sleeper, 0o755);
+  }
   const shellTable = (extra = []) => ({ ok: true, procs: [{ pid: 1, ppid: 0, cmd: '/sbin/init' }, ...extra] });
   const dead = { host: hostname(), pid: 4242, acquired_at_utc: '2026-12-16T09:00:00Z', acquired_at_epoch: Math.floor(Date.now() / 1000) - 7200, cmd: 'node verify/run-delivery-fast.mjs' };
   writeFileSync(path.join(lockDir, 'owner.json'), JSON.stringify(dead));
@@ -132,19 +154,23 @@ try {
   check(recycled === 1 && !existsSync(started), 'a pid now running something other than shared-ctl is a recycled number: still gone');
 
   // Killed while we wait: the next check notices, stops our own shared-ctl child.
-  const liveHolder = [{ pid: 4242, ppid: 1, cmd: '/usr/bin/python3 /usr/local/bin/shared-ctl lock --timeout 3000 solo-r2-fullgate -- node x' }];
-  let calls = 0;
-  out = '';
-  const t0 = Date.now();
-  const midway = await within(relockUnderSharedCtl({
-    script: child, sharedCtl: sleeper, lockDir, env: {}, ancestry: new Set([1]), write: (s) => { out += s; }, pollMs: 200,
-    readProcs: () => { calls += 1; return shellTable(calls <= 2 ? liveHolder : []); },
-  }), 8000);
-  check(midway === 1 && Date.now() - t0 < 8000, `a holder killed while we wait ends the wait at the next check (exit ${midway}, ${Date.now() - t0} ms)`);
-  const sleeperPid = existsSync(started) ? Number(readFileSync(started, 'utf8')) : null;
-  let sleeperAlive = false;
-  if (sleeperPid) { try { process.kill(sleeperPid, 0); sleeperAlive = true; } catch { /* gone */ } }
-  check(sleeperPid != null && !sleeperAlive, '...and our queued shared-ctl is stopped, not left waiting');
+  if (skipPosixSharedCtl) {
+    skipCase('a holder killed while we wait (queued shared-ctl SIGTERM stop)', 'shared-ctl is a Linux cluster tool; win32 cannot execute POSIX shebang scripts');
+  } else {
+    const liveHolder = [{ pid: 4242, ppid: 1, cmd: '/usr/bin/python3 /usr/local/bin/shared-ctl lock --timeout 3000 solo-r2-fullgate -- node x' }];
+    let calls = 0;
+    out = '';
+    const t0 = Date.now();
+    const midway = await within(relockUnderSharedCtl({
+      script: child, sharedCtl: sleeper, lockDir, env: {}, ancestry: new Set([1]), write: (s) => { out += s; }, pollMs: 200,
+      readProcs: () => { calls += 1; return shellTable(calls <= 2 ? liveHolder : []); },
+    }), 8000);
+    check(midway === 1 && Date.now() - t0 < 8000, `a holder killed while we wait ends the wait at the next check (exit ${midway}, ${Date.now() - t0} ms)`);
+    const sleeperPid = existsSync(started) ? Number(readFileSync(started, 'utf8')) : null;
+    let sleeperAlive = false;
+    if (sleeperPid) { try { process.kill(sleeperPid, 0); sleeperAlive = true; } catch { /* gone */ } }
+    check(sleeperPid != null && !sleeperAlive, '...and our queued shared-ctl is stopped, not left waiting');
+  }
   rmSync(path.join(lockDir, 'owner.json'));
 
   // THE REAL TOOL, when this machine has it. The argv above is only right if
@@ -203,6 +229,10 @@ try {
 if (failures > 0) {
   console.log(`\nFAIL fullgate-lock: ${failures}/${checks} failed`);
   process.exit(1);
+}
+if (skippedCases.length > 0) {
+  console.log(`\nSKIP: on ${process.platform}, Linux cluster shared-ctl assertions were NOT verified (${skippedCases.join('; ')}); ${checks}/${checks} platform-independent checks passed`);
+  process.exit(2);
 }
 console.log(`\nPASS fullgate-lock: ${checks}/${checks} checks`);
 process.exit(0);

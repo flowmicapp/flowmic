@@ -327,7 +327,7 @@ export function runLinuxRuntimeDepsGate({
   ];
   for (const path of elfFilesUnder(resourcesDir)) {
     elfFiles.push({
-      label: path.slice(resourcesDir.length + 1),
+      label: relative(resourcesDir, path).replace(/\\/g, '/'),
       needed: readElfNeeded(path),
       bundled: new Set(readdirSync(dirname(path))),
     });
