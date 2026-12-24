@@ -202,7 +202,7 @@ describe('GA-02 stt:* fan-out gate (delivery:none content does not go to the PC)
     vi.restoreAllMocks();
   });
 
-  it('stt:error is WARN-logged at the fan-out seam with wire code+message', () => {
+  it('stt:error is WARN-logged at the fan-out seam with the code and the provider\'s type', () => {
     const warn = vi.spyOn(log, 'warn').mockImplementation(() => undefined);
     const { mobile, emit } = emitterFor('inject');
     emit('stt:error', {
@@ -214,12 +214,13 @@ describe('GA-02 stt:* fan-out gate (delivery:none content does not go to the PC)
       'stt.error emitted',
       expect.objectContaining({
         code: 'STT_CONFIG_MISSING',
-        message: '[invalid_request] bad audio format',
+        // NR-369: the type is ours to know, the sentence is not on the short list.
+        message: '[invalid_request] a sentence this log does not repeat (16 characters)',
         retryable: false,
         room: 'room-1',
       }),
     );
-    // Logging must not swallow delivery.
-    expect(mobile.received('stt:error')).toHaveLength(1);
+    // Logging must not swallow delivery, nor change what is delivered.
+    expect(mobile.received('stt:error')).toEqual([expect.objectContaining({ message: '[invalid_request] bad audio format' })]);
   });
 });

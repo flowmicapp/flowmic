@@ -23,9 +23,8 @@
 // This command therefore routes the write through the OS clipboard API
 // DIRECTLY, which has no concept of "document focus" at all — focus is a
 // browser/DOM notion, not a property either native clipboard API ever
-// inspects (Win32's `OpenClipboard` takes a window handle only to attribute
-// ownership/for `WM_DESTROYCLIPBOARD` bookkeeping; NSPasteboard has no window
-// parameter at all). So this path is STRUCTURALLY IMMUNE to the WebView2-
+// inspects (Win32's `OpenClipboard` takes a window handle to say who has it
+// open, not who has the focus; NSPasteboard has no window parameter at all). So this path is STRUCTURALLY IMMUNE to the WebView2-
 // focus hazard, not merely likely to dodge it.
 //
 // ── B3 (2026-08-11): the entry is PLATFORM-NEUTRAL, the halves are per-OS ────
@@ -71,8 +70,11 @@
 //     note in the round's handoff report for why NOT holding it is safe here
 //     (`WinClipboardApi::open()` already retries `ERROR_ACCESS_DENIED` 10×15ms
 //     — the exact contention class a concurrent writer produces — and Win32
-//     serialises `OpenClipboard` globally, so the two call sites can only
-//     ever interleave, never corrupt one another).
+//     keeps the second of two callers out as long as each opens the clipboard
+//     under a window of its own, so the two call sites can only interleave.
+//     Until 2026-12-23 neither had a window, Windows let both in, and a copy
+//     during a paste's save crashed the process: NR-390,
+//     `clipboard_snapshot.rs::WinClipboardApi`).
 //   · `configure_capsule_window` / any window-flag code.
 //   · Any file under `inject/` is imported from, never edited (the B3 round
 //     added `pasteboard::write_text` in the inject layer as the macOS half;

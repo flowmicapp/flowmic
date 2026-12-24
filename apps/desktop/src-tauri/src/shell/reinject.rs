@@ -36,7 +36,7 @@ use serde_json::Value;
 use tauri::State;
 use crate::socket::blocking::run_blocking;
 
-use crate::socket::local_inject::{reinject_image_with_handles, reinject_text_with_handles, InjectHandles};
+use crate::socket::local_inject::InjectHandles;
 
 use super::{with_socket, SocketState};
 
@@ -86,7 +86,7 @@ use super::{with_socket, SocketState};
 /// P1-2 (2026-09-02 audit §3-D): the `SocketState` mutex is held only long enough to
 /// clone the session's `InjectHandles` (four Arcs — microseconds), NOT for the whole
 /// pipeline. The old shape ran `reinject_locally` (SendInput / clipboard-paste-and-hold,
-/// up to 1.5s of PASTE_HOLD) inside `with_socket`'s closure, i.e. inside the lock guard —
+/// 1.5s then, up to 15s now) inside `with_socket`'s closure, i.e. inside the lock guard —
 /// freezing every other Tauri command that touches `SocketState` (settings, pairing, the
 /// device page, every inbound socket handler) for that whole run. Marked `async` on top
 /// of that so the wait itself is off the Tauri main thread (D1).
@@ -97,7 +97,7 @@ pub fn timeline_reinject(
     id: String,
 ) -> Option<Value> {
     // P0 2026-09-03 — `#[tauri::command(async)]` puts this on a tokio
-    // worker, and the body blocks on the inject pipeline (up to 1.5 s of PASTE_HOLD). See `socket::blocking`.
+    // worker, and the body blocks on the inject pipeline (a paste is waited for, and the text before it: up to 15 s). See `socket::blocking`.
     run_blocking(|| {
         // The OUTER Option answers「有会话跑了这次补投吗」("did a session run this
         // re-inject") and the inner one「跑出结果了吗」("did it produce a result").
@@ -108,9 +108,9 @@ pub fn timeline_reinject(
         // The lock is dropped as soon as this line returns — it only had to clone the
         // handle bundle, not run anything.
         let handles: Option<InjectHandles> = with_socket(&state, |s| Some(s.inject_handles()), None);
-        let ran: Option<Option<Value>> = handles.map(|h| reinject_text_with_handles(&h, &text, &id));
+        let ran: Option<Option<Value>> = handles.map(|h| h.reinject_text(text, id.clone()));
         match ran {
-            // A session ran it; `reinject_text_with_handles` already recorded the true outcome.
+            // A session ran it; `InjectHandles::reinject_text` already recorded the true outcome.
             Some(result) => result,
             None => {
                 crate::forensic::record(
@@ -145,7 +145,7 @@ pub fn timeline_reinject(
 #[tauri::command(async)]
 pub fn timeline_reinject_image(state: State<'_, SocketState>, id: String) -> Option<Value> {
     // P0 2026-09-03 — `#[tauri::command(async)]` puts this on a tokio
-    // worker, and the body blocks on the inject pipeline (up to 1.5 s of PASTE_HOLD). See `socket::blocking`.
+    // worker, and the body blocks on the inject pipeline (a paste is waited for, and the text before it: up to 15 s). See `socket::blocking`.
     run_blocking(|| {
         let (mime, bytes, _which) = match crate::shell::clipboard_image::picture_bytes_in(
             &crate::socket::row_image::dir(),
@@ -166,10 +166,10 @@ pub fn timeline_reinject_image(state: State<'_, SocketState>, id: String) -> Opt
         };
         let b64 = crate::socket::row_image::encode_b64(&bytes);
         // Same P1-2 shape as `timeline_reinject`: the lock is held only to clone the
-        // handle bundle, then dropped before the (potentially 1.5s) paste-and-hold runs.
+        // handle bundle, then dropped before the paste-and-hold runs.
         let handles: Option<InjectHandles> = with_socket(&state, |s| Some(s.inject_handles()), None);
         let ran: Option<Option<Value>> =
-            handles.map(|h| reinject_image_with_handles(&h, &b64, mime.wire(), &id));
+            handles.map(|h| h.reinject_image(b64, mime.wire(), id.clone()));
         match ran {
             Some(result) => result,
             None => {

@@ -47,6 +47,8 @@ import { accountUserFromBearer } from './account-auth';
 import { sendJson } from './console-http';
 import { readBounded } from './body';
 import { log } from '../log';
+import { errorPlace } from '../obs/no-text';
+import { answering } from './answer';
 
 /** HTTP-LOCAL error strings, not protocol `ErrorCode`s — the same choice the
  *  sibling routes made: minting a protocol code no FlowMic client reads is a
@@ -242,7 +244,7 @@ export function tryHandleSubscriptionCheckoutRoutes(
   }
   const user = who.user;
 
-  void (async (): Promise<void> => {
+  answering(res, () => (async (): Promise<void> => {
     const body = await readBounded(req, MAX_BODY_BYTES).catch(() => null);
     if (body === null || body === 'TOO_LARGE') {
       sendJson(res, 400, { error: SUB_BODY_UNREADABLE });
@@ -364,13 +366,13 @@ export function tryHandleSubscriptionCheckoutRoutes(
     });
     sendJson(res, 200, { checkout_url: out.data.checkout_url, tier });
   })().catch((e) => {
-    log.warn('subscription checkout route failed', { error: String(e) });
+    log.warn('subscription checkout route failed', { error: errorPlace(e) });
     try {
       sendJson(res, 500, { error: SUB_CHECKOUT_FAILED });
     } catch {
       /* headers already sent */
     }
-  });
+  }));
 
   return true;
 }
@@ -405,7 +407,7 @@ function handleChangePlan(req: IncomingMessage, res: ServerResponse, deps: Subsc
   }
   const user = who.user;
 
-  void (async (): Promise<void> => {
+  answering(res, () => (async (): Promise<void> => {
     const body = await readBounded(req, MAX_BODY_BYTES).catch(() => null);
     if (body === null || body === 'TOO_LARGE') {
       sendJson(res, 400, { error: SUB_BODY_UNREADABLE });
@@ -500,13 +502,13 @@ function handleChangePlan(req: IncomingMessage, res: ServerResponse, deps: Subsc
     // yet updated — the same receipt shape cancel returns.
     sendJson(res, 200, { ok: true, to: tier, provider_status: out.data.status, settles_via_webhook: true });
   })().catch((e) => {
-    log.warn('billing: plan change route failed', { error: String(e) });
+    log.warn('billing: plan change route failed', { error: errorPlace(e) });
     try {
       sendJson(res, 500, { error: SWITCH_REFUSED });
     } catch {
       /* headers already sent */
     }
-  });
+  }));
 
   return true;
 }

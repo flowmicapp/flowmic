@@ -450,12 +450,12 @@ describe('P2-5 (2026-09-02 audit): the daily account-mint cap covers this route 
 
 describe('2026-09-07 production lockout: a spent MINT budget must not close SIGN-IN', () => {
   it('🔴 an account that already exists still signs in after the address has spent its daily mint cap', async () => {
-    // WHAT HAPPENED, from the NY origin's own log (ip 183.158.73.135):
-    //   04:06:35Z  auth: account minted   (register)   <- slot 1 of 2
-    //   04:07:08Z  auth: account minted   (register)   <- slot 2 of 2
-    //   04:59:14Z  google login: account creation refused ... retry_after_ms 83240466
-    //   05:40:19Z  google login: account creation refused ... retry_after_ms 80775667
-    // The refused account had existed since 2026-08-14 and was creating nothing.
+    // WHAT HAPPENED, in the order of the server's own log (address replaced by
+    // a documentation one, 203.0.113.7; clock times left out on purpose):
+    //   auth: account minted   (register)              <- slot 1 of 2
+    //   auth: account minted   (register)              <- slot 2 of 2
+    //   google login: account creation refused         <- twice, wait about 23 hours
+    // The refused account had existed for weeks and was creating nothing.
     // The console renders REGISTER_RATE_LIMITED as「尝试次数过多，请等几分钟再试」
     // while the real wait was 23 hours, so the message could not be acted on
     // either.
@@ -470,7 +470,7 @@ describe('2026-09-07 production lockout: a spent MINT budget must not close SIGN
     const returning = mint({ sub: 'g-lockout-returning', email: 'returning@gmail.com' });
 
     // The returning account exists first (this is its original creation, and it
-    // spends slot 1 — exactly as the real account's 2026-08-14 sign-up did).
+    // spends slot 1 — exactly as the real account's own sign-up once did).
     expect((await google(url, returning)).status).toBe(201);
     // Somebody on this same address burns the second and last slot of the day.
     expect((await google(url, mint({ sub: 'g-lockout-other', email: 'other@gmail.com' }))).status).toBe(201);

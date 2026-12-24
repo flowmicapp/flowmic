@@ -10,7 +10,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { log } from '../src/log';
 import { SttSessionBridge } from '../src/engine/stt-session';
 import { SttEngineOrchestrator } from '../src/stt/orchestrator-core';
-import { __resetPolishCacheForTest } from '../src/stt/stt-polish';
 import { __resetLatencyState, markAudioStop, markInjectRequest, markInjectResult, markPolishTiming, markSttFinal } from '../src/obs/latency';
 import type { AudioSession } from '../src/stt/audio/session';
 import type { SttEngineId, LlmConfig, LlmProtocol } from '@flowmic/protocol';
@@ -59,7 +58,7 @@ function bridgeWith(polish: boolean, timings: TerminalPolishTiming[]): { bridge:
 describe('card INC-1c — the polish wait, measured on the bridge', () => {
   const infos: { msg: string; fields: Record<string, unknown> }[] = [];
   beforeEach(() => {
-    __resetPolishCacheForTest(); __resetLatencyState(); infos.splice(0);
+    __resetLatencyState(); infos.splice(0);
     vi.spyOn(log, 'info').mockImplementation((msg: string, fields?: Record<string, unknown>) => { infos.push({ msg, fields: fields ?? {} }); });
   });
   afterEach(() => vi.restoreAllMocks());

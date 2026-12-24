@@ -87,7 +87,7 @@ writeFileSync(out, JSON.stringify({ meta: { at: new Date().toISOString(), stt: r
 
 let done = 0;
 await pool(jobs, concurrency, async ({ it, source, strength, input }) => {
-  product.__resetPolishCacheForTest();
+  product.__resetPolishCacheForTest?.(); // only builds before 2026-12-22 keep answers
   const t = Date.now();
   let r, err = null, candidate = null;
   // ML-0: one entry per model call. A refused smooth attempt is followed by a

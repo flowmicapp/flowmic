@@ -52,7 +52,7 @@ extension PttSessionInbound on PttSession {
   void _dropFencedFrames(List<Object> dropped) {
     for (final Object frame in dropped) {
       diag('ptt.yielded.frame_dropped', <String, Object?>{
-        'event': frame is EventEnvelope ? frame.name : '$frame',
+        'event': frame is EventEnvelope ? frame.name : frame.runtimeType,
         'held_until_ack': true,
       });
     }
@@ -298,7 +298,8 @@ extension PttSessionInbound on PttSession {
           // 「nothing came back, and we don't know why」.
           diag('stt.error.retryable', <String, Object?>{
             'code': e.code,
-            'message': e.message,
+            // Its length only: an engine's sentence may quote what it heard.
+            'message_chars': e.message.length,
           });
           // AW-1b — the same fact, fed to the read-only health tracker via the
           // FSM's passive observation method (never touches _sess/_conn; see

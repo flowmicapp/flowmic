@@ -11,16 +11,21 @@
 // elsewhere that cite `socket/inject_ops.rs` `run_control_key` /
 // `run_control_key_with` resolve to this file, a child module of inject_ops.
 
+#[cfg(test)]
 use std::sync::Mutex;
 
 use crate::error_codes;
-use crate::focus::{self, FocusStateMachine};
+use crate::focus;
+#[cfg(test)]
+use crate::focus::FocusStateMachine;
 use crate::forensic;
 use crate::inject;
 use crate::socket::chord_exit::ChordExit;
 use crate::socket::control_row::{ControlOutcome, KeyReceipt, REASON_UNSUPPORTED_HERE};
 
-use super::{apply_allowlist, resolve_inject_target, TargetIntent};
+#[cfg(test)]
+use super::TargetIntent;
+use super::{apply_allowlist, Aim};
 
 /// What one `control:key` press produced: the local row (when it mints one) and
 /// the wire receipt (always). Two fields rather than two calls, because they are
@@ -57,6 +62,14 @@ pub(in crate::socket) struct ControlKeyRun {
 /// bridge sink and the channel, emitting needs the socket — all socket-lifecycle
 /// facts — the same split `run_inject` / `mint_row` already uses, and it keeps this
 /// function testable without a window and without a connection.
+///
+/// `aim` was taken when the press arrived: it waits for its turn behind the text before it.
+pub(in crate::socket) fn run_control_key_at(kind: &str, allowlist: &Option<Vec<String>>, aim: &Aim) -> ControlKeyRun {
+    press(kind, allowlist, aim, focus::set_foreground_window, inject::send_chords)
+}
+
+/// [`run_control_key_at`] for a press that does not wait.
+#[cfg(test)]
 pub(in crate::socket) fn run_control_key(
     kind: &str,
     allowlist: &Option<Vec<String>>,
@@ -65,16 +78,27 @@ pub(in crate::socket) fn run_control_key(
     run_control_key_with(kind, allowlist, fsm, focus::set_foreground_window, inject::send_chords)
 }
 
-/// The OS key poster `run_control_key` hands the chord path (`inject::send_chords`).
+/// The OS key poster `run_control_key_at` hands the chord path (`inject::send_chords`).
 pub(super) type ChordSender = fn(&[inject::KeyChord], u64) -> Result<(), inject::FlowKeyError>;
 
 /// [`run_control_key`] with its two OS acts injected — the foreground switch and
 /// the key poster — so a test can prove a refusal performed NEITHER (the seam shape
 /// of `pipeline::FocusSwitcher`). Production passes the real pair, above.
+#[cfg(test)]
 pub(super) fn run_control_key_with(
     kind: &str,
     allowlist: &Option<Vec<String>>,
     fsm: &Mutex<FocusStateMachine>,
+    set_foreground: inject::FocusSwitcher,
+    send_chords: ChordSender,
+) -> ControlKeyRun {
+    press(kind, allowlist, &Aim::take(fsm, TargetIntent::LiveForeground), set_foreground, send_chords)
+}
+
+fn press(
+    kind: &str,
+    allowlist: &Option<Vec<String>>,
+    aim: &Aim,
     set_foreground: inject::FocusSwitcher,
     send_chords: ChordSender,
 ) -> ControlKeyRun {
@@ -98,7 +122,7 @@ pub(super) fn run_control_key_with(
     // receipt. A second hand-rolled keystroke path would have had none of those,
     // and would have drifted from them the first time one changed.
     if let Some(glyph) = inject::punctuation_for(kind) {
-        let target = apply_allowlist(resolve_inject_target(fsm, TargetIntent::LiveForeground), allowlist, "control:key");
+        let target = apply_allowlist(aim.target.clone(), allowlist, "control:key");
         let (locked, app_id) = match &target {
             Some((h, _t, app)) => (Some(*h), Some(app.as_str())),
             None => (None, None),
@@ -153,7 +177,7 @@ pub(super) fn run_control_key_with(
     }
     match inject::key_sequence_for(kind) {
         Some(seq) => {
-            let target = apply_allowlist(resolve_inject_target(fsm, TargetIntent::LiveForeground), allowlist, "control:key");
+            let target = apply_allowlist(aim.target.clone(), allowlist, "control:key");
             // RV-25 — the three exits below used to leave no trace at all. The
             // predicates and the order are untouched; each exit now says which
             // precondition failed (ChordExit), so a chord that did nothing is

@@ -17,7 +17,7 @@
 //   every online user at once, and systemd restarted it into the same wall
 //   (crash loop). This layer NEVER swallows-and-continues (red line: a
 //   process that has thrown past every frame is in unknown state): it logs
-//   loudly with the stack, attempts the existing RV-65 graceful close on a
+//   loudly with the stack's places, attempts the existing RV-65 graceful close on a
 //   hard budget, and exits NON-ZERO so systemd restarts a fresh process.
 //
 //   LAYER 2 — wrapSocketHandlers(): per-socket containment so layer 1 is the
@@ -29,12 +29,15 @@
 //   remove-by-reference (room/liveness.ts:94 removes its sys:pong probe
 //   listener by the original function identity).
 //
-// PRIVACY: handler-failure log lines carry event name, socket id, error
-// message and stack — NEVER the event payload. Payloads can contain user
-// speech (inject:request text, stt frames); the log file must not.
+// PRIVACY: handler-failure log lines carry event name, socket id, and the kind,
+// code and places of the error (obs/no-text.ts `errorPlace`, `errorFrames`) —
+// NEVER the event payload and, since NR-370, never the error's MESSAGE either:
+// payloads can contain user speech, and an exception thrown next to one can
+// quote it. Pinned by test/refusal-log-privacy.test.ts and log-raw-error.test.ts.
 
 import type { Socket } from 'socket.io';
 import { log } from './log';
+import { errorFrames, errorPlace } from './obs/no-text';
 
 type LogFields = Record<string, unknown>;
 export interface GuardLogger {
@@ -110,10 +113,6 @@ export class RateGate {
   }
 }
 
-function asError(reason: unknown): Error {
-  return reason instanceof Error ? reason : new Error(String(reason));
-}
-
 /** The narrow slice of `process` the guards need — injectable so tests never
  *  hang real handlers off the vitest process. */
 export interface ProcessLike {
@@ -155,7 +154,6 @@ export function installProcessGuards(opts: ProcessGuardOpts): () => void {
   let fatalInProgress = false;
 
   const onFatal = (kind: 'uncaughtException' | 'unhandledRejection', reason: unknown): void => {
-    const err = asError(reason);
     if (fatalInProgress) {
       // Shutdown is already draining and the hard timer already guarantees a
       // non-zero exit — re-entering close() here could recurse forever if the
@@ -164,7 +162,7 @@ export function installProcessGuards(opts: ProcessGuardOpts): () => void {
       if (suppressed !== null) {
         logger.error('fatal (re-entry): another fatal while shutting down', {
           kind,
-          error: err.message,
+          error: errorPlace(reason),
           suppressedSinceLastLine: suppressed,
         });
       }
@@ -172,8 +170,8 @@ export function installProcessGuards(opts: ProcessGuardOpts): () => void {
     }
     fatalInProgress = true;
     logger.error(`fatal: ${kind} — attempting graceful close, then exiting non-zero`, {
-      error: err.message,
-      stack: err.stack ?? null,
+      error: errorPlace(reason),
+      stack: errorFrames(reason),
     });
     const timer = setTimeoutFn(() => {
       logger.error('fatal: graceful close overran its budget, forcing exit', { hardExitMs });
@@ -192,7 +190,7 @@ export function installProcessGuards(opts: ProcessGuardOpts): () => void {
         (closeErr: unknown) => {
           logger.error('fatal: graceful close itself failed — exiting non-zero', {
             kind,
-            error: asError(closeErr).message,
+            error: errorPlace(closeErr),
           });
           exit(FATAL_EXIT_CODE);
         },
@@ -242,7 +240,8 @@ function defaultGateFor(event: string): RateGate {
  * throw or an async rejection fails that ONE event (the client's ack, if it
  * expected one, times out — the event honestly did fail) and the socket, the
  * other sockets and the process live on. The failure is logged with event
- * name + socket id + stack, never the payload (user text).
+ * name + socket id + the places of the stack, never the payload or the error's
+ * message (user text).
  *
  * `off`/`removeListener` are patched to translate the caller's original
  * listener reference to the wrapped one, so remove-by-reference
@@ -256,14 +255,13 @@ export function wrapSocketHandlers(socket: Socket | WrappableSocket, opts: WrapS
   const wrappedBy = new Map<string, Map<(...args: unknown[]) => void, (...args: unknown[]) => void>>();
 
   const report = (event: string, reason: unknown): void => {
-    const err = asError(reason);
     const suppressed = gateFor(event).tryAcquire();
     if (suppressed === null) return;
     logger.error('socket handler failed — event dropped, connection kept', {
       event,
       socketId: target.id,
-      error: err.message,
-      stack: err.stack ?? null,
+      error: errorPlace(reason),
+      stack: errorFrames(reason),
       suppressedSinceLastLine: suppressed,
     });
   };

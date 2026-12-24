@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { POLISH_PROMPT_FAMILIES, polishPromptVariantFor, polishTaskPromptFor } from '../src/stt/stt-polish-prompt-variants';
 import { polishSystemPromptWithScenario } from '../src/stt/stt-polish-prompts';
 import { LlmCircuitBreaker } from '../src/compose/llm-fallback';
-import { __resetPolishCacheForTest, polishFinalText } from '../src/stt/stt-polish';
+import { polishFinalText } from '../src/stt/stt-polish';
 import { log } from '../src/log';
 
 const fixture = (n: string): string => readFileSync(join(__dirname, 'fixtures', n), 'utf8').replace(/\r\n/g, '\n').trimEnd();
@@ -51,9 +51,8 @@ describe('registry', () => {
   });
 });
 
-describe('the cache key separates the prompt variants', () => {
-  it('an output cached for one model is not served to the other', async () => {
-    __resetPolishCacheForTest();
+describe('each model gets its own prompt variant on the wire', () => {
+  it('the same sentence is asked again of whichever model answers, with that model\'s prompt', async () => {
     const main = { protocol: 'openai-compatible' as const, endpoint: 'http://main.invalid/v1', api_key: 'EMPTY', model: 'deepseek-v4-flash' };
     const fb = { ...main, endpoint: 'http://fb.invalid/v1', model: 'gemini-3.5-flash-lite' };
     const systems: string[] = [];
@@ -62,22 +61,16 @@ describe('the cache key separates the prompt variants', () => {
       yield { kind: 'done' as const, full: "Let's meet at 2, no wait, 3 pm tomorrow.", finish_reason: 'stop' as const };
     };
     const raw = 'lets meet at 2 no wait 3 pm tomorrow';
-    let now = 0;
-    const breaker = new LlmCircuitBreaker({ now: () => now });
+    const breaker = new LlmCircuitBreaker({ now: () => 0 });
     const route = { fallback: { cfg: fb, streamEnv: {} }, breaker, minMs: 600 };
     await polishFinalText(raw, main, { llmRoute: route, streamerFor: streamerFor as never });
     for (let i = 0; i < 3; i++) breaker.record('main', 'fail');
     const viaFb = await polishFinalText(raw, main, { llmRoute: route, streamerFor: streamerFor as never });
-    expect(viaFb.timing?.cacheHit).toBe(false); // same text, other model + prompt: a miss
+    expect(viaFb.route).toMatchObject({ fallback: true });
     expect(systems).toHaveLength(2);
     expect(systems[0]).not.toBe(systems[1]);
-    const again = await polishFinalText(raw, main, { llmRoute: route, streamerFor: streamerFor as never });
-    expect(again.timing?.cacheHit).toBe(true);
-    expect(again.route).toMatchObject({ fallback: true });
-    now += 60_000;
-    // A cache hit while a probe is granted frees the probe slot.
-    const hitMain = await polishFinalText(raw, main, { llmRoute: route, streamerFor: streamerFor as never });
-    expect(hitMain.timing?.cacheHit).toBe(true);
-    expect(breaker.snapshot().probeInFlight).toBe(false);
+    await polishFinalText(raw, main, { llmRoute: route, streamerFor: streamerFor as never });
+    expect(systems).toHaveLength(3);
+    expect(systems[2]).toBe(systems[1]);
   });
 });

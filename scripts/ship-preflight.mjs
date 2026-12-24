@@ -22,7 +22,9 @@
 // because the LAN-IP-gate lesson (blind ⇒ say nothing) applies here too.
 //
 // WHY EACH CHECK IS FAIL vs WARN. A FAIL means: running the chain now is either
-// certain to die (missing tool, missing env var) or would corrupt the reading
+// certain to die (missing tool, missing env var), or cannot be shown to start
+// from committed files (a checked-out repo whose `git status` could not be
+// asked — NR-395; "I could not ask" is not "clean"), or would corrupt the reading
 // (a dirty repo the gate would silently test, an orphan process already eating
 // the CPU a timing-sensitive suite needs — CLAUDE.md's own rule: "a gate on a
 // contended machine is not a reading"). A WARN means: the chain can still run
@@ -227,42 +229,67 @@ export function siblingRepos(root = REPO_ROOT) {
   ];
 }
 
+/** How long `spawnCapture` waits for a COMPLETE answer before it gives up. */
+export const CAPTURE_TIMEOUT_MS = 30_000;
+
 /** `git status` via async `spawn` (not `spawnSync`) so the four sibling repos'
  *  checks run concurrently with each other and with the toolchain/orphan/ssh
- *  checks (follow-up #2) instead of blocking Node's one thread in sequence. */
-function spawnCapture(cmd, args, opts = {}) {
+ *  checks (follow-up #2) instead of blocking Node's one thread in sequence.
+ *
+ *  🔴 NR-395: resolves on `close`, never on `exit`. `exit` can fire while stdout
+ *  is still unread, and here that read a dirty tree as empty output with code 0
+ *  — "clean". `close` waits for the pipes, and a grandchild can hold them open
+ *  for ever, so there is a time limit; running into it is an `error` (with
+ *  `timedOut`, and whatever had been read), never a complete answer. */
+function spawnCapture(cmd, args, { spawnFn = spawn, timeoutMs = CAPTURE_TIMEOUT_MS, ...opts } = {}) {
   return new Promise((resolvePromise) => {
     let child;
     try {
-      child = spawn(cmd, args, { windowsHide: true, ...opts });
+      child = spawnFn(cmd, args, { windowsHide: true, ...opts });
     } catch (err) {
       resolvePromise({ status: null, error: err, stdout: '', stderr: '' });
       return;
     }
     let stdout = '';
     let stderr = '';
+    let killer = null;
+    const finish = (status, error, timedOut = false) => {
+      clearTimeout(killer);
+      resolvePromise({ status, error, stdout, stderr, timedOut });
+    };
+    killer = setTimeout(() => {
+      finish(null, new Error(`no complete answer within ${timeoutMs}ms`), true);
+      try { child.kill(); } catch { /* already gone */ }
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+    }, timeoutMs);
     child.stdout?.on('data', (d) => { stdout += d; });
     child.stderr?.on('data', (d) => { stderr += d; });
-    child.on('error', (err) => resolvePromise({ status: null, error: err, stdout, stderr }));
-    child.on('exit', (code) => resolvePromise({ status: code, error: null, stdout, stderr }));
+    child.on('error', (err) => finish(null, err));
+    child.on('close', (code) => finish(code, null));
   });
 }
 
-export async function checkRepoClean(repo) {
+export async function checkRepoClean(repo, spawnOpts = {}) {
   if (!existsSync(join(repo.dir, '.git'))) {
     return { name: `repo-clean:${repo.name}`, level: 'WARN', detail: `not checked out at ${repo.dir} — skipped (not every machine carries every sibling repo)` };
   }
-  const r = await spawnCapture('git', ['status', '--porcelain'], { cwd: repo.dir });
-  if (r.error || typeof r.status !== 'number' || r.status !== 0) {
-    return { name: `repo-clean:${repo.name}`, level: 'WARN', detail: `\`git status\` could not run in ${repo.dir} (${r.error?.message ?? r.stderr?.trim() ?? `exit ${r.status}`})` };
-  }
+  const r = await spawnCapture('git', ['status', '--porcelain'], { ...spawnOpts, cwd: repo.dir });
   const lines = r.stdout.split('\n').map((l) => l.trim()).filter(Boolean);
+  const answered = !r.error && r.status === 0;
+  // NR-395: a repo that IS checked out and cannot be asked stops the release —
+  // only "not checked out here" is a WARN. A path git had already printed when
+  // the limit hit is dirty whatever else it would have said.
+  if (!answered && !(r.timedOut && lines.length > 0)) {
+    const why = r.error?.message ?? (r.stderr.trim() || `exit ${r.status}`);
+    return { name: `repo-clean:${repo.name}`, level: 'FAIL', detail: `\`git status\` could not be asked in ${repo.dir} (${why}) — not known to be clean. Run \`git status --porcelain\` there, fix what it reports (or end what is holding it), then re-run.` };
+  }
   if (lines.length === 0) return { name: `repo-clean:${repo.name}`, level: 'PASS', detail: 'clean' };
   const shown = lines.slice(0, 5).join(', ');
   return {
     name: `repo-clean:${repo.name}`,
     level: 'FAIL',
-    detail: `${lines.length} dirty path(s): ${shown}${lines.length > 5 ? ', …' : ''}`,
+    detail: `${lines.length} dirty path(s): ${shown}${lines.length > 5 ? ', …' : ''}${answered ? '' : ` (${r.error.message}; there may be more)`}`,
   };
 }
 
@@ -496,7 +523,7 @@ function writePinnedKnownHosts(target) {
 /** One ssh probe, promise-based so all three run concurrently — the design
  *  row's explicit requirement ("ssh checks run in parallel"). `-o BatchMode=yes`
  *  refuses to hang on a password prompt; `-o ConnectTimeout=5` bounds it. */
-export function probeSsh(target, { timeoutMs = 6000 } = {}) {
+export function probeSsh(target, { timeoutMs = 6000, spawnFn = spawn } = {}) {
   return new Promise((resolvePromise) => {
     if (!target.host) {
       resolvePromise({ name: `ssh:${target.label}`, level: 'WARN', detail: 'no host configured for this target (env var missing) — not checked' });
@@ -517,7 +544,7 @@ export function probeSsh(target, { timeoutMs = 6000 } = {}) {
     }
     const pin = writePinnedKnownHosts(target);
     const dest = target.user ? `${target.user}@${target.host}` : target.host;
-    const child = spawn('ssh', sshArgsFor(target, pin ? pin.file : null), { windowsHide: true });
+    const child = spawnFn('ssh', sshArgsFor(target, pin ? pin.file : null), { windowsHide: true });
     let settled = false;
     let stderr = '';
     if (child.stderr) child.stderr.on('data', (b) => { stderr += b.toString(); });
@@ -528,15 +555,29 @@ export function probeSsh(target, { timeoutMs = 6000 } = {}) {
       cleanup();
       resolvePromise({ name: `ssh:${target.label}`, level, detail });
     };
-    const killer = setTimeout(() => { try { child.kill(); } catch { /* already gone */ } finish('WARN', `${dest}: no answer within ${timeoutMs}ms`); }, timeoutMs);
-    child.on('error', (err) => { clearTimeout(killer); finish('WARN', `${dest}: could not spawn ssh (${err.message})`); });
-    child.on('exit', (code) => {
+    // NR-395: the verdict is ssh's exit code, but the reason is its stderr, which
+    // is only complete at `close`. If a grandchild keeps the pipe open past the
+    // limit, the exit code still judges.
+    let exitCode;
+    const judge = (code) => {
       clearTimeout(killer);
       const how = target.key ? `key ${target.keyRaw}` : 'ssh config';
       const pinned = pin ? ', host key pinned' : '';
       if (code === 0) finish('PASS', `${dest}: reachable (${how}${pinned})`);
       else finish('WARN', `${dest}: ssh exited ${code} (unreachable or auth refused) — ${stderr.trim().split('\n').pop() || 'no stderr'}`);
-    });
+    };
+    const killer = setTimeout(() => {
+      if (exitCode !== undefined) judge(exitCode);
+      else {
+        try { child.kill(); } catch { /* already gone */ }
+        finish('WARN', `${dest}: no answer within ${timeoutMs}ms`);
+      }
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+    }, timeoutMs);
+    child.on('error', (err) => { clearTimeout(killer); finish('WARN', `${dest}: could not spawn ssh (${err.message})`); });
+    child.on('exit', (code) => { exitCode = code; });
+    child.on('close', judge);
   });
 }
 

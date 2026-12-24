@@ -183,9 +183,20 @@ fn reachable_answers_for_a_listener_and_fails_within_its_limit_for_a_closed_port
     let url = format!("http://{}", listener.local_addr().unwrap());
     assert!(reachable(&url, Duration::from_secs(5)).is_ok());
     drop(listener);
-    let t0 = Instant::now();
-    assert!(reachable(&url, Duration::from_secs(5)).is_err());
-    assert!(t0.elapsed() < Duration::from_secs(8), "took {:?}", t0.elapsed());
+    // Other tests in this process start children. A child holds a copy of the listener
+    // from fork until exec, so on a loaded machine the port can go on answering for a
+    // moment after the drop. Ask again until it is refused; the time bound stays on the
+    // one call that was refused.
+    let give_up = Instant::now() + Duration::from_secs(10);
+    let took = loop {
+        let t0 = Instant::now();
+        if reachable(&url, Duration::from_secs(5)).is_err() {
+            break t0.elapsed();
+        }
+        assert!(Instant::now() < give_up, "the closed port still answers after 10 s");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(took < Duration::from_secs(8), "took {took:?}");
 }
 
 #[test]

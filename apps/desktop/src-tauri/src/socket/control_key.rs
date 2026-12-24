@@ -39,7 +39,8 @@ use crate::socket::bridge::BridgeSink;
 use crate::socket::channel::Channel;
 use crate::socket::control_row::{self, ControlOutcome, KeyReceipt};
 use crate::socket::fanout::PrimaryGate;
-use crate::socket::inject_ops::run_control_key;
+use crate::socket::inject_ops::{run_control_key_at, Aim, TargetIntent};
+use crate::socket::inject_queue;
 use crate::socket::wire;
 
 /// Register the `control:key` handler on `builder`.
@@ -117,13 +118,19 @@ pub(in crate::socket) fn on_control_key(
             );
             return;
         }
-        let run = run_control_key(&kind, &allow, &fsm_c);
-        if let Some(outcome) = run.row {
-            control_row::mint_control_row(&br_c, my_channel, &kind, outcome, label.as_deref());
-        }
-        // MP-14. Unconditional, and that is the card: `run.row` is `None` for a
-        // `punct_*` press and for a kind this machine does not have, and the
-        // second of those is precisely the case that used to end in silence.
-        control_row::emit_key_receipt(&socket, &kind, request_id.as_deref(), run.receipt);
+        // In its turn (0.5.11): an Enter that overtakes the text before it sends a message
+        // without that text.
+        let aim = Aim::take(&fsm_c, TargetIntent::LiveForeground);
+        let (allow, br_c) = (allow.clone(), br_c.clone());
+        inject_queue::submit(move || {
+            let run = run_control_key_at(&kind, &allow, &aim);
+            if let Some(outcome) = run.row {
+                control_row::mint_control_row(&br_c, my_channel, &kind, outcome, label.as_deref());
+            }
+            // MP-14. Unconditional, and that is the card: `run.row` is `None` for a
+            // `punct_*` press and for a kind this machine does not have, and the
+            // second of those is precisely the case that used to end in silence.
+            control_row::emit_key_receipt(&socket, &kind, request_id.as_deref(), run.receipt);
+        });
     })
 }

@@ -151,8 +151,8 @@ mixin ImageStrings on AppStringsLeaves {
       //   the picture was not sent")
       // On this branch `outcome.detail` was just `e.toString()` — a sentence
       // the user can neither understand nor act on, and it crowded out the
-      // only useful content (what to do next). The technical detail now goes
-      // only into diag (`image.http_upload.detail` /
+      // only useful content (what to do next). What the diagnostics keep of it
+      // is the kind of the failure (`image.http_upload.fault` /
       // `image.http_unreachable_queued`).
       //
       // ⚠️ This branch now **only appears when there is no draft available to

@@ -620,6 +620,7 @@
     "pairError__16": "'Pairing timed out — check the address'",
     "pairError__17": "'Pairing failed — check the network and try again$diag'",
     "pairError__18": "'This server does not handle pairing — reconnect and try again'",
+    "pairError__19": "'The free trial is used up for now. Try again later, or pair with your own computer.'",
     "pairError__2": "'Code expired — refresh it on your computer'",
     "pairError__3": "'Pairing over the cloud relay needs the computer\\'s PCID. Scan the QR code on your computer, or type the 9-digit PCID shown there.'",
     "pairError__4": "'No computer matches that PCID — check the PCID shown on your computer.'",

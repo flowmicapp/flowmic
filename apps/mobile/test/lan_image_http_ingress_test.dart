@@ -493,7 +493,7 @@ void main() {
         final String text = AppStrings(locale).imageSendError(outcome);
         expect(text, isNotEmpty);
         // owner saw this inside the banner. It is diagnostic detail: it belongs
-        // in the log (`image.http_upload.detail`), never in a sentence someone
+        // in the log (`image.http_upload.fault`), never in a sentence someone
         // is supposed to act on.
         expect(text.contains('Unsupported scheme'), isFalse);
         expect(text.contains('Invalid argument'), isFalse);

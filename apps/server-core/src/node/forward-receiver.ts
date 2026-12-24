@@ -24,6 +24,7 @@
 import type { ForwardTargets } from './forwarded-write';
 import { applyForwardedWrite, parseForwardedWrite } from './forwarded-write';
 import type { ForwardLedger } from './forward-ledger';
+import { errorPlace } from '../obs/no-text';
 
 export type ReceiveOutcome = 'accepted' | 'duplicate' | 'rejected';
 
@@ -41,7 +42,9 @@ export interface ForwardReceiverDeps {
    * only so a test can leave it out; production always passes it.
    */
   pinClock?: (atMs: number) => void;
-  /** Called for each rejected record. 🔴 Not optional in spirit: a rejection is
+  /** Called for each rejected record. `reason` ends up in a log line, so for an
+   *  exception it is its kind and place, never its sentence (obs/no-text.ts).
+   *  🔴 Not optional in spirit: a rejection is
    *  a record we are refusing to perform, and refusing in silence is the failure
    *  this whole subsystem exists to prevent. */
   onRejected?: (id: string, reason: string, fromNode: string | null) => void;
@@ -78,7 +81,7 @@ export function makeForwardReceiver(deps: ForwardReceiverDeps) {
         write = parseForwardedWrite(rec.body);
       } catch (err) {
         outcomes[id] = 'rejected';
-        deps.onRejected?.(id, err instanceof Error ? err.message : String(err), fromNode);
+        deps.onRejected?.(id, errorPlace(err), fromNode);
         continue;
       }
       // REPL-TIER 1a (docs/strategy/2026-10-11-replication-tiering-design.md
@@ -101,7 +104,7 @@ export function makeForwardReceiver(deps: ForwardReceiverDeps) {
           outcomes[id] = 'accepted';
         } catch (err) {
           // Same contract as below: left out of `outcomes` so the replica retries.
-          deps.onFailed?.(id, err instanceof Error ? err.message : String(err), fromNode);
+          deps.onFailed?.(id, errorPlace(err), fromNode);
         }
         continue;
       }
@@ -133,7 +136,7 @@ export function makeForwardReceiver(deps: ForwardReceiverDeps) {
         // replica to retry — see node-routes.ts: 「silence is not consent」. A
         // `rejected` here would make a transient database error look permanent
         // and discard a billing fact.
-        deps.onFailed?.(id, err instanceof Error ? err.message : String(err), fromNode);
+        deps.onFailed?.(id, errorPlace(err), fromNode);
       }
     }
     return outcomes;

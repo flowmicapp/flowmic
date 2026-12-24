@@ -9,9 +9,12 @@
 //   CLAUDE.md red line: no silent failure; an LLM failure must not silently fall
 //     back to injecting the raw STT text
 //   Ported from legacy apps/server/src/stt/stt-polish.ts (F-3073 track B).
-//     Carry-over takes priority over rewriting: POLISH_SYSTEM_PROMPT, the ≤800ms AbortController, the
-//     content-hash LRU(200) that caches ONLY guard-accepted outputs, stripWrapping,
-//     and the checkMeaningPreserved gate are carried verbatim in mechanism.
+//     Carry-over takes priority over rewriting: POLISH_SYSTEM_PROMPT, the ≤800ms AbortController,
+//     stripWrapping, and the checkMeaningPreserved gate are carried verbatim in mechanism.
+//     NOT carried any more (2026-12-22): the content-hash LRU of accepted outputs. It held what
+//     people dictated, for every account together and without a time limit, against the privacy
+//     policy's "we retain neither the input nor the output". 🔴 Nothing in this module may keep
+//     text past the call it belongs to; test/polish-retains-nothing.test.ts reads the heap.
 //
 //   TWO DELIBERATE CONTRACT REVERSALS vs legacy (new-line red lines — see the
 //   inline `DIVERGENCE` notes):
@@ -26,7 +29,7 @@
 
 import type { AppCategory } from '../compose/app-category';
 import { logPolishGuard, guardFamily } from '../obs/polish-telemetry';
-import { randomUUID, createHash } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { DEFAULT_POLISH_STRENGTH, type LlmConfig, type LlmProtocol, type PolishStrength } from '@flowmic/protocol';
 import {
   streamerFor as defaultStreamerFor,
@@ -37,8 +40,8 @@ import { toLlmFinishReason, type LlmFinishReason } from '../compose/llm/types';
 import { LLM_ROUTE_FATAL_CODES } from '../compose/llm-health';
 import type { LlmConfigSource } from '../compose/llm-config';
 import { log } from '../log';
+import { errorPlace } from '../obs/no-text';
 import { checkMeaningPreserved } from './stt-polish-guard';
-import { cleanDeclaredForms } from './stt-polish-guard-termunits';
 import type { DeclaredTermForms } from './declared-forms';
 import { trace, traceEnabled, tracedList, tracedText } from '../trace/pipeline-trace';
 
@@ -112,9 +115,6 @@ export function polishBudgetMs(chars: number): number {
   return Math.min(scaled, POLISH_BUDGET_MAX_MS);
 }
 
-/** content-hash LRU cache bound. */
-const POLISH_CACHE_MAX = 200;
-
 // ─── §wire mapping (the lead's clarification, 2026-07-24) ─────────────────────
 /** The canonical `polish_reason` wire values a skip normalizes to (internal
  *  fine-grained detail stays in the forensic log, never on the wire).
@@ -167,82 +167,8 @@ export function stripWrapping(s: string): string {
   return out;
 }
 
-// In-process content-hash LRU. Only GUARD-ACCEPTED outputs are cached (a
-// rejected/failed attempt must not poison the cache with the raw fallback).
-// Map iteration order is insertion order; re-inserting on hit gives cheap LRU.
-const polishCache = new Map<string, string>();
-
-/**
- * 🔴 THE PROMPT IS PART OF THE CACHE KEY, AND THIS IS A CROSS-USER CORRECTNESS
- * GATE, NOT A HIT-RATE TUNING KNOB.
- *
- * This Map is module-level, so it is PROCESS-WIDE: on the relay every account
- * shares it. The key used to be `sha256(model + ' ' + text)`, and that was
- * sound for exactly one reason — the system prompt was a global constant, so
- * "same model, same text" really did imply "same request". It was never sound
- * because the prompt was irrelevant; it was sound because the prompt could not
- * vary.
- *
- * Card C8 makes the prompt vary PER SESSION (correction strength). The moment
- * that is true, a key that omits the prompt says two different requests are the
- * same request: user A dictates a sentence on `smooth`, the smoothed output is
- * cached, and user B dictating the same sentence on `strict` is served A's
- * REWRITTEN text — a setting that silently does the opposite of what it says,
- * on someone else's content. So the discriminator lands here BEFORE the first
- * per-session prompt byte exists, not alongside it.
- *
- * ⚠️ WHY THE PROMPT DIGEST AND NOT THE STRENGTH LABEL. A label only covers the
- * variation someone remembered to enumerate. Digesting the actual system string
- * covers every future one for free — a scenario block, a per-language rule, a
- * dictionary hint — and it cannot fall out of sync with the prompt, because it
- * IS the prompt. The rejected A4 card (scenario in the polish prompt) is
- * precisely the case this pre-empts.
- *
- * ⚠️ WHAT IT STILL DOES NOT COVER, stated rather than implied: `protectedTerms`
- * are per-session and are NOT in the key. That is deliberate and already
- * handled — a cache hit is re-checked against this session's protected terms on
- * the way out (see the `cachedDrift` branch below), so the entry stays valid for
- * sessions without that term instead of being partitioned per dictionary.
- */
-const promptDigests = new Map<string, string>();
-
-function promptDigest(system: string): string {
-  const memo = promptDigests.get(system);
-  if (memo !== undefined) return memo;
-  // 16 hex chars = 64 bits. The whole key is hashed again below, so this only
-  // has to make DISTINCT PROMPTS distinct, and there are a handful of them per
-  // process, not a birthday-problem population.
-  const d = createHash('sha256').update(system).digest('hex').slice(0, 16);
-  if (promptDigests.size >= POLISH_CACHE_MAX) promptDigests.clear();
-  promptDigests.set(system, d);
-  return d;
-}
-
-function declaredFormsTag(declaredForms?: readonly DeclaredTermForms[]): string {
-  const cleaned = cleanDeclaredForms(declaredForms)?.filter((f) => f.aliases.length > 0 || f.heardAs.length > 0);
-  if (cleaned === undefined || cleaned.length === 0) return '';
-  // Partition cache only for sessions that actually declare wrong forms.
-  const digest = createHash('sha256')
-    .update(JSON.stringify(cleaned.map((f) => [f.term, f.aliases, f.heardAs])))
-    .digest('hex')
-    .slice(0, 16);
-  return `\0${digest}`;
-}
-
-function cacheKey(
-  model: string,
-  endpoint: string,
-  system: string,
-  text: string,
-  declaredForms?: readonly DeclaredTermForms[],
-): string {
-  return createHash('sha256')
-    .update(`${model}\0${endpoint}\0${promptDigest(system)}${declaredFormsTag(declaredForms)}\0${text}`)
-    .digest('hex');
-}
-
 export interface PolishResult {
-  timing?: { elapsedMs: number; ttfbMs: number | null; budgetMs: number; cacheHit: boolean; charsOut: number; finishReason: LlmFinishReason };
+  timing?: { elapsedMs: number; ttfbMs: number | null; budgetMs: number; charsOut: number; finishReason: LlmFinishReason };
   /** Either the guard-accepted polished text, or the untouched INPUT (the pure
    *  two-stage text) when skipped/failed/rejected — delivery is never blocked. */
   text: string;
@@ -313,8 +239,7 @@ export interface PolishDeps {
    *  from `stt.polish.strength` at the audio:start snapshot.
    *
    *  ⚠️ Absent ⇒ [[DEFAULT_POLISH_STRENGTH]] ⇒ `strict` ⇒ byte-identical to the
-   *  behaviour before C8, INCLUDING the cache key (strict resolves to the same
-   *  prompt object, so it digests to the same value). That is what makes the
+   *  behaviour before C8 (strict resolves to the same prompt object). That is what makes the
    *  rollout safe in the direction that matters: a caller that has not been
    *  taught about strength yet cannot accidentally produce smoothed text. */
   strength?: PolishStrength;
@@ -322,7 +247,7 @@ export interface PolishDeps {
    *  block — professions / domains / preferred terminology — for this session,
    *  built by the SAME `buildScenarioBlock` the compose path uses so the two
    *  cannot describe the speaker differently. Absent/empty ⇒ the system prompt
-   *  is byte-identical to the pre-A4 constant, cache key included.
+   *  is byte-identical to the pre-A4 constant.
    *
    *  🔴 This is what makes the scenario card mean something in REALTIME. Before
    *  it, professions and domains reached the LLM only on translate/organize, so
@@ -333,14 +258,14 @@ export interface PolishDeps {
   /** Correlation id for the pipeline trace, threaded from the audio session so
    *  the `polish.request` / `polish.response` records join the `session.start`
    *  header. Absent ⇒ the records still emit, unjoined. Purely diagnostic: it
-   *  never reaches the vendor and never enters the cache key. */
+   *  never reaches the vendor. */
   traceId?: string;
   /** The session's spoken language (`audio:start.source_lang`, or the engine's
    *  own observation when it reported one).
    *
    *  🔴 DIAGNOSTIC ONLY, AND THAT IS THE WHOLE OF IT TODAY. It is written to the
    *  trace and to the skip warnings and reaches nothing else: not the prompt, not
-   *  the guard, not the cache key. Rule 2 of both templates already says "preserve
+   *  the guard. Rule 2 of both templates already says "preserve
    *  the original meaning, language, and spoken style exactly", so the language
    *  contract is stated; what was missing was any way to ANSWER「which language
    *  did this session think it was in」when that contract is broken.
@@ -361,9 +286,7 @@ export interface PolishDeps {
    *  the line above used to rule out for want of a per-language corpus; ML-0
    *  built that corpus (test/fixtures/polish-guard-multilingual.jsonl). It turns
    *  on the per-language rules and the language-drift refusal, both silent when
-   *  this is absent. Still not in the prompt and not in the cache key: the
-   *  verdict on a cached output is re-taken with the same value (the cached-guard
-   *  call passes it too). */
+   *  this is absent. Still not in the prompt. */
   language?: string;
   /** ML-2 (MAIN 2026-10-14): true only when audio:start said delivery 'none'
    *  (set in engine/stt-factory.ts): Notes, recovery legs, continuous
@@ -428,7 +351,7 @@ export function protectedTermDrift(input: string, output: string, terms: readonl
 
 /**
  * Bounded (≤800ms), non-streaming (the SSE transport is consumed to completion
- * internally), content-hash-cached, guard-gated LLM correction of a TERMINAL
+ * internally), guard-gated LLM correction of a TERMINAL
  * final's already-normalized (pure two-stage) text. Reuses the shared compose/llm
  * transport + the caller-resolved llm.config — no new protocol, no new model
  * identity (WP-R4-6 ⑤). On timeout / transport error / empty output / guard
@@ -447,9 +370,9 @@ export async function polishFinalText(
 ): Promise<PolishResult> {
   const attemptAt = Date.now();
   let budgetMs = POLISH_BUDGET_MS;
-  const t: AttemptTelemetry = { ttfbMs: null, cacheHit: false, charsOut: 0, finishReason: 'none' };
+  const t: AttemptTelemetry = { ttfbMs: null, charsOut: 0, finishReason: 'none' };
   const finish = (r: PolishResult): PolishResult => {
-    try { return { ...r, timing: { elapsedMs: Date.now() - attemptAt, ttfbMs: t.ttfbMs, budgetMs, cacheHit: t.cacheHit, charsOut: t.charsOut, finishReason: t.finishReason } }; }
+    try { return { ...r, timing: { elapsedMs: Date.now() - attemptAt, ttfbMs: t.ttfbMs, budgetMs, charsOut: t.charsOut, finishReason: t.finishReason } }; }
     catch { return r; } // Missing telemetry must not become a polish exception.
   };
   let first: PolishResult | undefined;
@@ -495,7 +418,7 @@ export async function polishFinalText(
     // Strict refused too: exactly today's guard_reject / empty_output, first reason kept.
     return finish({ ...first, ...withUsage, firstReject: first.reason, firstCall });
   } catch (err) {
-    try { log.error('stt.polish failed unexpectedly — pure two-stage text kept', { error: err instanceof Error ? err.message : String(err) }); } catch { /* Observation only. */ }
+    try { log.error('stt.polish failed unexpectedly — pure two-stage text kept', { error: errorPlace(err) }); } catch { /* Observation only. */ }
     if (first !== undefined) return finish({ ...first, ...(firstCall ? { firstReject: first.reason, firstCall } : {}) });
     return finish({ text, applied: false, reason: 'exception', skipReason: 'llm_error' });
   }
@@ -506,7 +429,7 @@ export async function polishFinalText(
  *  1.2 s left the second call mostly cannot land. */
 export const POLISH_FALLBACK_MIN_MS = 1_200;
 
-interface AttemptTelemetry { ttfbMs: number | null; cacheHit: boolean; charsOut: number; finishReason: LlmFinishReason }
+interface AttemptTelemetry { ttfbMs: number | null; charsOut: number; finishReason: LlmFinishReason }
 
 function addUsage(
   a: PolishResult['usage'],
@@ -529,10 +452,10 @@ async function polishAttempt(
   deadlineAt: number,
   pinned?: { leg: LlmLeg; cause?: FallbackCause },
 ): Promise<PolishResult> {
-  let ttfbMs: number | null = null, cacheHit = false, charsOut = 0, finishReason: LlmFinishReason = 'none';
+  let ttfbMs: number | null = null, charsOut = 0, finishReason: LlmFinishReason = 'none';
   let route: LlmRoute | undefined, choice: ReturnType<typeof chooseLeg> | undefined, answering = cfg, leg: LlmLeg = pinned?.leg ?? 'main', cause: FallbackCause | undefined = pinned?.cause;
   const finish = (r: PolishResult): PolishResult => {
-    t.ttfbMs = ttfbMs; t.cacheHit = cacheHit; t.charsOut = charsOut; t.finishReason = finishReason;
+    t.ttfbMs = ttfbMs; t.charsOut = charsOut; t.finishReason = finishReason;
     try { return route ? { ...r, route: { model: answering.model, fallback: leg === 'fallback', ...(cause ? { cause } : {}) } } : r; } catch { return r; }
   };
   let ctrl: AbortController | undefined, timer: ReturnType<typeof setTimeout> | undefined, cancel: (() => void) | undefined;
@@ -555,50 +478,6 @@ async function polishAttempt(
       return piece.withContext ? contextSystemPrompt(taskSystem, deps.contextRule, deps.language) : taskSystem; // POL-3: unit rules
     };
 
-    const key = cacheKey(answering.model, answering.endpoint, systemFor(answering), piece.user, deps.declaredForms);
-    const cached = polishCache.get(key);
-    if (cached !== undefined) {
-      // Run cached guards before mutating cache state or releasing the fallback choice; a throw falls through as a cache miss.
-      let cachedOk = true;
-      let cachedDrift: string | null = null;
-      let cachedGuard: ReturnType<typeof checkMeaningPreserved> | undefined;
-      try {
-        // Cache hit ⇒ a previously guard-accepted output ⇒ SUCCESS (no reason) —
-        // UNLESS this session's protected terms (dictionary differs per user/session;
-        // the cache key does not include them) would drift: then the cached output is
-        // not admissible HERE and the honest signal is a guard_reject skip. The entry
-        // stays cached (it remains valid for sessions without that term).
-        cachedDrift = protectedTermDrift(trimmed, cached, protectedTerms);
-        // NR-245: the guard's verdict also depends on THIS session (declared terms,
-        // focused-app category), which the key does not carry either — an output
-        // a coding session accepted is not admissible in an email session. Same
-        // signal as above; the entry stays cached for sessions it fits.
-        if (cachedDrift === null) {
-          cachedGuard = checkMeaningPreserved(trimmed, cached, { strength, declaredTerms: protectedTerms, ...(deps.declaredForms !== undefined ? { declaredForms: deps.declaredForms } : {}), ...(deps.appCategory !== undefined ? { appCategory: deps.appCategory } : {}), ...(deps.language !== undefined ? { language: deps.language } : {}), ...(deps.lineBreaks !== undefined ? { lineBreaks: deps.lineBreaks } : {}) });
-        }
-      } catch (err) {
-        cachedOk = false;
-        safeWarn('stt.polish cached guard threw — falling through as cache miss', () => ({ error: err instanceof Error ? err.message : String(err) }));
-      }
-      if (cachedOk) {
-        releaseUnusedChoice(route, choice);
-        choice = undefined;
-        cacheHit = true; charsOut = cached.length;
-        polishCache.delete(key);
-        polishCache.set(key, cached);
-        if (cachedDrift !== null) {
-          safeWarn('stt.polish cached output drifts a protected dictionary term — pure two-stage text kept', () => ({ family: 'dict', wire: 'guard_reject' }));
-          return finish({ text, applied: false, reason: `dict-term-drift:${cachedDrift}`, skipReason: 'guard_reject' });
-        }
-        if (cachedGuard !== undefined && !cachedGuard.ok) {
-          safeWarn('stt.polish cached output refused for this session — pure two-stage text kept', () => ({ family: guardFamily(cachedGuard.reason), wire: 'guard_reject' }));
-          return finish({ text, applied: false, reason: cachedGuard.reason, skipReason: 'guard_reject' });
-        }
-        // Even if it equals the input (LLM echoed), the wire signal is 'applied'.
-        return finish({ text: cached, applied: cached !== text });
-      }
-    }
-
     const startedAt = Date.now();
     ctrl = new AbortController();
     timer = setTimeout(() => ctrl!.abort(), budgetMs);
@@ -609,8 +488,8 @@ async function polishAttempt(
       // What we are ABOUT to hand the vendor, recorded before the call rather than
       // after it: a request line written only on success would be missing for
       // exactly the runs someone is trying to diagnose (timeout, abort, throw).
-      // `protected_terms` is on this record because it is the one input that is
-      // NOT in the cache key — two sessions can send byte-identical prompts and
+      // `protected_terms` is on this record because it reaches the verdict and
+      // not the request — two sessions can send byte-identical prompts and
       // legitimately reach different verdicts, and without this field that looks
       // like nondeterminism. (LLM-FALLBACK: one record per model called.)
       if (traceEnabled()) {
@@ -726,17 +605,6 @@ async function polishAttempt(
       safeWarn('stt.polish piece repeated its context — pure text kept', () => ({ family: 'context-echo', wire: 'guard_reject' }));
       return finish({ text, applied: false, reason: echo, skipReason: 'guard_reject', ...(usage ? { usage } : {}) });
     }
-    // LLM-FALLBACK: cached under the model that answered, with its own prompt.
-    polishCache.set(
-      leg === choice!.leg
-        ? key
-        : cacheKey(answering.model, answering.endpoint, systemFor(answering), piece.user, deps.declaredForms),
-      cleaned,
-    );
-    if (polishCache.size > POLISH_CACHE_MAX) {
-      const oldest = polishCache.keys().next().value;
-      if (oldest !== undefined) polishCache.delete(oldest);
-    }
     return finish({ text: cleaned, applied: cleaned !== text, ...(usage ? { usage } : {}) });
   } catch (err) {
     if (!streamStarted && choice !== undefined) { try { releaseUnusedChoice(route, choice); } catch { /* Observation only. */ } }
@@ -756,7 +624,7 @@ async function polishAttempt(
 /**
  * Map a PolishResult to the honest stt:final wire signal (the lead's clarification
  * 2026-07-24). A REASON in the result means the attempt did not succeed →
- * 'skipped' + the normalized 4-value reason. NO reason — including a cache hit or
+ * 'skipped' + the normalized 4-value reason. NO reason — including
  * an LLM echo identical to the input — means polish ran and SUCCEEDED → 'applied',
  * regardless of the legacy `applied` text-diff bit (the phone's "polish skipped"
  * badge must only appear on a real failure).
@@ -782,15 +650,4 @@ export function polishWireSignalFor(r: PolishResult, source: LlmConfigSource): P
     return { polish: 'skipped', polish_reason: 'llm_error' };
   }
   return signal;
-}
-
-/** Test-only cache reset so guard/latency tests don't leak state across cases. */
-export function __resetPolishCacheForTest(): void {
-  polishCache.clear();
-  promptDigests.clear();
-}
-
-/** Test-only accessor for verifying promptDigests stays bounded. */
-export function __promptDigestCountForTest(): number {
-  return promptDigests.size;
 }

@@ -33,7 +33,8 @@
 // 🔴 Diff discipline for (2): nothing in [disposeRouted]'s body differs from
 // the original `dispose()` beyond the four lines cancelling the banner timers
 // (marked below) and the removed `super.dispose()` call. Any other diff is a
-// bug.
+// bug. (Later, deliberate: NR-385 moved the stream cancellations to the top;
+// controller_dispose_late_event_test.dart holds that order.)
 //
 // (3) VERBATIM MOVE — [pttCancelRouted] / [onInterimRouted] are
 //     `ChatController.pttCancel()` / `._onInterim()`'s old bodies,
@@ -219,6 +220,9 @@ const List<String> _autoHideBannerKeys = <String>[
 ///     reach null only through the dismiss this same timer fires — so the
 ///     NEXT occurrence always gets its own full window, never a stolen one.
 void reconcileBannerAutoHideRouted(ChatController c) {
+  // NR-385 — a repaint asked for by work still in flight at dispose must not
+  // arm a timer nobody is left to cancel.
+  if (c._disposed) return;
   for (final String key in _autoHideBannerKeys) {
     final ({Object? value, void Function() dismiss}) face = _autoHideFace(
       c,
@@ -244,6 +248,20 @@ void reconcileBannerAutoHideRouted(ChatController c) {
 /// below, and the removed trailing `super.dispose()`, which
 /// chat_controller.dart's thin wrapper now calls itself).
 Future<void> disposeRouted(ChatController c) async {
+  // 🔴 NR-385 — THE INBOUND STREAMS GO SILENT FIRST. `cancel()` stops delivery
+  // at the call; only its future is asynchronous. These used to be cancelled at
+  // the END of this method, one await after another, with every timer below
+  // already cleared: an event still queued when dispose began was handled in
+  // that window and armed a new timer (the auto-stop banner's 4 s, the
+  // session-lost 10 s), which then fired into a disposed notifier.
+  final List<Future<void>> streamsClosed = <Future<void>>[
+    for (final StreamSubscription<Object?>? sub in <StreamSubscription<Object?>?>[
+      c._aiComposeSub, c._refinedSub, c._amplitudeSub, c._finalSub,
+      c._interimSub, c._injectSub, c._controlKeyResultSub, c._focusSub,
+      c._autoStoppedSub, c._sttStalledSub, c._fsmSub,
+    ])
+      if (sub != null) sub.cancel(),
+  ];
   c.session.timings.dispose();
   // CR-5 — the recovery channel holds a ValueNotifier the UI listens to. A
   // controller being torn down must not leave a notifier alive behind it.
@@ -319,17 +337,7 @@ Future<void> disposeRouted(ChatController c) async {
   // production caller, so a torn-down controller left live timers firing into
   // a dead store. One line, same shape as every collaborator above it.
   c.outbox.dispose();
-  await c._aiComposeSub?.cancel();
-  await c._refinedSub?.cancel();
-  await c._amplitudeSub?.cancel();
-  await c._finalSub?.cancel();
-  await c._interimSub?.cancel();
-  await c._injectSub?.cancel();
-  await c._controlKeyResultSub?.cancel();
-  await c._focusSub?.cancel();
-  await c._autoStoppedSub?.cancel();
-  await c._sttStalledSub?.cancel();
-  await c._fsmSub?.cancel();
+  await Future.wait(streamsClosed);
   // AW-1b — the health wiring's subscriptions + ticker + the listener it
   // registered on the tracker, then the tracker's own ValueNotifier. Same
   // shape as every other leak this method already guards against: a

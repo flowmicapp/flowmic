@@ -752,7 +752,7 @@ class PendingRecoveryStore implements PendingRecoverySource {
         } on Object catch (e) {
           diag('audio.recovery.user_delete_failed', <String, Object?>{
             'recording_id': recordingId,
-            'error': '$e',
+            'error': diagFault(e),
           });
           return PendingDeleteOutcome.failed;
         }

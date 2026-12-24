@@ -11,22 +11,24 @@
 // chain — "the computer didn't respond" is exactly the case where the missing half is the half
 // that matters (did the frame ever leave?).
 //
-// MOUNTED IN BOTH MODES since D6 (2026-08-04; it was standalone-only before).
-// The cloud leg is the ONLY path a public user has, and it used to 404 this
-// route — so exactly the users who cannot hand over a USB cable had no way to
-// hand over the phone's half of the chain. The old standalone-only argument
-// ("on a public saas instance it would be an unauthenticated write endpoint")
-// is answered by `requireVerified` below, not by unmounting: saas REFUSES an
-// upload that does not carry a live pairing Bearer, while standalone keeps the
-// accept-but-mark posture. The mobile posts to the same endpoint it is already
-// talking to on either leg.
+// 🔴 THE CLOUD RELAY TAKES NONE (NR-375, 2026-12-22). `refuseAll` below, set by
+// router.ts for saas: every upload is answered 503 DIAG_NO_SINK, whoever sends
+// it, and nothing of it is kept, parsed or logged. A trail belongs on the
+// computer its owner sits at; on the relay it was a file about other people on a
+// server nobody had told them about. 503 is not a choice of taste: it is the one
+// status for which the published phones (0.3.122 to 0.5.6, `diag_upload.dart`)
+// say in words that the cloud relay does not accept these.
+// History, so nobody re-opens it by reading only half: standalone-only until D6
+// (2026-08-04), which mounted it on the cloud leg behind a pairing token because
+// that leg is the only path most users have. That need is real and is not met by
+// this route any more (docs/decisions/2026-07-29-mobile-diag-upload.md).
 //
 // WHAT MAY BE IN THE BODY is decided on the phone (diag_log.dart): timestamped
-// diagnostic EVENTS — connection edges, emit outcomes, sizes, error codes — and
-// never transcript text, never image bytes. The server does not police that (it
-// cannot tell), so the phone's own writer is the boundary and says so in its
-// header. The server's job is only to bound the size and put it where a human
-// can find it.
+// diagnostic EVENTS — connection edges, emit outcomes, sizes, error codes. The
+// server does not police that (it cannot tell). ⚠️ "Never transcript text" stood
+// here and was not strictly true: a published phone writes a whole database
+// exception into its trail (`delivery_outbox_degraded.dart`,
+// 'outbox.persist_degraded'), and such an exception can quote stored values.
 //
 // ── RV-13 / RV-32 (2026-07-30): WHO IS ALLOWED TO WRITE HERE ────────────────
 //
@@ -51,19 +53,11 @@
 //   per-uploader rate window (below), which bounds the volume of that pollution
 //   and the disk it can consume.
 //
-//   NEXT (was: "needs one companion change on the phone") — REFUSAL. ⚠️ The
-//   sentence this stage was waiting on EXPIRED: `uploadDiagnostics`
-//   (mobile/lib/src/diag/diag_upload.dart, symbol `_post`) DOES send
-//   `Authorization: Bearer <token>` now whenever it holds one (and deliberately omits the
-//   header when it does not, so "no token" never reads as "bad token"). D6
-//   therefore turns refusal ON — but only where marking is worthless:
-//   `requireVerified` (set by router.ts for saas) makes `identity === null` a
-//   401 DIAG_UNVERIFIED. standalone deliberately KEEPS stage one: the owner's
-//   phone with a broken pairing is the single most valuable uploader on the LAN
-//   leg, and the UNVERIFIED marker already keeps its lines from impersonating
-//   the phone. On the cloud leg the same tolerance would buy nothing — behind
-//   nginx every anonymous caller shares one peer address, so an unverified
-//   block could be neither attributed nor rate-bucketed per uploader.
+//   REFUSAL of an unverified upload was the next stage, on the cloud leg only
+//   (D6: 401 DIAG_UNVERIFIED). It is gone with that leg (NR-375, top of this
+//   file). standalone deliberately KEEPS stage one: the owner's phone with a
+//   broken pairing is the single most valuable uploader on the LAN leg, and the
+//   UNVERIFIED marker already keeps its lines from impersonating the phone.
 //
 // REJECTED alternative: "accept it if this peer currently has an authenticated
 // socket in a room". A peer address does not answer "who are you", and wiring it
@@ -73,9 +67,11 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { appendFileSync, renameSync, rmSync, statSync } from 'node:fs';
 import { log } from '../log';
-import { readBounded, sendJson } from './body';
+import { errorPlace } from '../obs/no-text';
+import { discardBody, readBounded, sendJson } from './body';
 import { peerAddress } from './local-only';
 import { verifyPairedMobile, type PairingRegistry } from './pairing-auth';
+import { answering } from './answer';
 
 /** Hard ceiling on one upload. A diagnostic trail is a few hundred lines; this
  *  is generous for that and small enough that the endpoint cannot be used to
@@ -102,8 +98,8 @@ export const MAX_DIAG_BYTES = 256 * 1024;
  *  ⚠️ IT-15 (2026-08-05) — EXPIRED CLAIM kept visible (anti-façade ④):
  *  "The ~3 min residue is why saas requires a verified uploader — on the LAN
  *  leg the sources are one household's devices, not 512 strangers."
- *  That sentence answered the WRONG question. `requireVerified` stops anonymous
- *  attribution collapse behind nginx; it does NOT stop ONE authenticated phone
+ *  That sentence answered the WRONG question. Requiring a pairing token (the
+ *  cloud leg did, until NR-375 closed it) does NOT stop ONE authenticated phone
  *  from rolling a SHARED ops log (measured: 10 × 256 KB/min = 2.5 MiB/min →
  *  live 4 MB file in 1.6 min, both generations in 3.2 min). The "one household"
  *  framing never covered the saas/multi-tenant case. Fix = decouple the files
@@ -226,7 +222,7 @@ export class DiagUploadThrottle {
    *  would log once per rejected request, forever. That IS the amplifier commit
    *  2da57f0 removed once already (a sync `log.warn` → `log.ts` `toFile` append
    *  per refusal); this is the same bound applied to the 429 arm instead of the
-   *  401 arm. Caller: `tryHandleDiagRoutes`'s `DIAG_RATE_LIMITED` branch. */
+   *  401 arm (which NR-375 removed). Caller: `tryHandleDiagRoutes`'s `DIAG_RATE_LIMITED` branch. */
   shouldWarnOnceForWindow(key: string): boolean {
     const current = this.windows.get(key);
     if (!current || current.warned) return false;
@@ -252,13 +248,10 @@ export interface DiagRoutesDeps {
    *  (router.ts), and the test that the WIRING is real — not just the class — is
    *  in test/http-access-control.test.ts. */
   throttle?: DiagUploadThrottle;
-  /** D6 — refuse (401 DIAG_UNVERIFIED) instead of marking when the Bearer does
-   *  not resolve to a live pairing. Router.ts sets it to `mode === 'saas'`:
-   *  the cloud leg is public and behind nginx an unverified upload can be
-   *  neither attributed nor rate-bucketed per uploader (every anonymous caller
-   *  shares one peer address). Absent/false ⇒ the standalone two-stage posture:
-   *  accept and mark UNVERIFIED. */
-  requireVerified?: boolean;
+  /** NR-375 — take nothing from anybody: 503 DIAG_NO_SINK for every upload.
+   *  Router.ts sets it to `mode === 'saas'`. Absent/false ⇒ the standalone
+   *  posture: accept, and mark what could not be verified. */
+  refuseAll?: boolean;
 }
 
 // sendJson / readBounded moved to http/body.ts (2026-07-30) when the image
@@ -276,6 +269,20 @@ export function tryHandleDiagRoutes(
     return true;
   }
 
+  // ── NR-375: the cloud relay ────────────────────────────────────────────────
+  // Decided before the token, the size and the content, so there is one answer
+  // and no path on which a word of the upload could be read. The body is only let
+  // through: the published phones send all of it before they read the answer. The
+  // log says once per window that phones are still asking, and nothing about who.
+  if (deps.refuseAll === true) {
+    deps.throttle?.take('refused'); // opens the window; one bucket for everybody
+    if (deps.throttle?.shouldWarnOnceForWindow('refused') !== false) {
+      log.info('diag: the cloud relay does not take phone diagnostics; nothing was kept');
+    }
+    answering(res, () => discardBody(req, MAX_DIAG_BYTES).then(() => sendJson(res, 503, { ok: false, error: 'DIAG_NO_SINK' })));
+    return true;
+  }
+
   const now = deps.now ?? ((): string => new Date().toISOString());
   // D12 — the default writer rotates; a bare appendFileSync here was how diag
   // uploads bypassed the 4 MB rollover entirely (see appendWithRotation).
@@ -283,35 +290,12 @@ export function tryHandleDiagRoutes(
 
   // ── who is uploading (RV-13) ────────────────────────────────────────────────
   // Resolved BEFORE the body is read: the answer decides the rate-limit bucket,
-  // and an over-rate caller must not cost a 256 KB read. `null` is a refusal
-  // only where `requireVerified` says so — see the two-stage note in this
-  // file's header.
+  // and an over-rate caller must not cost a 256 KB read. `null` is not a refusal:
+  // it is marked — see the two-stage note in this file's header.
   const identity = deps.registry ? verifyPairedMobile(req, deps.registry) : null;
   const peer = peerAddress(req) || 'unknown';
   const origin = identity ? `pairing:${identity.mobile.id}` : `UNVERIFIED peer=${peer}`;
   const linePrefix = identity ? '[phone]' : '[phone-unverified]';
-
-  // ── D6: the public (saas) leg refuses what standalone merely marks ──────────
-  // Still BEFORE any body read (file header principle: do not spend a 256 KB
-  // read on an unwanted request).
-  //
-  // ⚠️ IT-14 (2026-08-05) — EXPIRED CLAIM kept visible: "BEFORE the throttle on
-  // purpose… a refusal must not cost a body read". The body-read half is still
-  // true. The "skip the throttle entirely" half was false economics: every
-  // refusal called `log.warn`, and `log.warn` sync-appends to FLOWMIC_LOG_PATH
-  // (log.ts `toFile`). Refusing was MORE expensive than the route claimed it
-  // was willing to spend. Fix: run the SAME per-peer throttle; still answer
-  // 401 every time (auth failure is not a rate-limit), but only spend the
-  // warn/disk line while `take` grants budget. Over-budget refusals stay 401
-  // and stay silent — being told "no" cannot amplify disk work.
-  if (deps.requireVerified === true && identity === null) {
-    const refuseWait = deps.throttle?.take(`peer:${peer}`) ?? 0;
-    if (refuseWait === 0) {
-      log.warn('diag: mobile upload refused — no verified pairing on a public leg', { peer });
-    }
-    sendJson(res, 401, { ok: false, error: 'DIAG_UNVERIFIED' });
-    return true;
-  }
 
   const rateKey = identity ? `pair:${identity.mobile.id}` : `peer:${peer}`;
   const waitMs = deps.throttle?.take(rateKey) ?? 0;
@@ -324,7 +308,7 @@ export function tryHandleDiagRoutes(
     // never a warn for being "about to be limited". So `DIAG_RATE_LIMITED` was,
     // in fact, completely silent server-side: "why did phone diagnostics stop
     // arriving?" had no answer anywhere in this file. Fixed with the same
-    // bounded shape IT-14 uses on the 401 arm, applied here: at most one warn
+    // bounded shape IT-14 gave the 401 arm (gone, NR-375), applied here: at most one warn
     // per rate-limit WINDOW per subject (`shouldWarnOnceForWindow`), never one
     // per request — see that method's doc for why a naive "warn on every
     // waitMs > 0" would recreate the disk-amplification commit 2da57f0 removed.
@@ -335,7 +319,7 @@ export function tryHandleDiagRoutes(
     return true;
   }
 
-  void (async () => {
+  answering(res, async () => {
     const body = await readBounded(req, MAX_DIAG_BYTES).catch(() => null);
     if (body === null) {
       sendJson(res, 400, { ok: false, error: 'DIAG_BODY_UNREADABLE' });
@@ -379,7 +363,7 @@ export function tryHandleDiagRoutes(
     try {
       append(deps.logPath, text);
     } catch (e) {
-      log.warn('diag: mobile upload could not be written', { error: String(e) });
+      log.warn('diag: mobile upload could not be written', { error: errorPlace(e) });
       sendJson(res, 500, { ok: false, error: 'DIAG_WRITE_FAILED' });
       return;
     }
@@ -394,7 +378,7 @@ export function tryHandleDiagRoutes(
       written_to: deps.logPath,
       authenticated: identity !== null,
     });
-  })();
+  });
 
   return true;
 }

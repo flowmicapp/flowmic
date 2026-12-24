@@ -20,6 +20,7 @@ import { isRealWord } from './stt-polish-guard-realwords';
 import { BARE_NEGATION_WORDS } from './stt-polish-guard-repair';
 import { CLOSED_CLASS_TERMS, WORD_BOUNDARY_TERMS } from './stt-polish-guard-terms';
 import { closedClassSurface } from './stt-polish-guard-words';
+import { TurnMemo } from './turn-memo';
 
 /** A number as said or written: UTF-16 offsets into the text it was read from. */
 export interface NumberRun { at: number; end: number }
@@ -131,12 +132,12 @@ export function termHoldsNumber(term: string, lang: string | undefined): boolean
     || [...term.matchAll(LATIN_WORD)].some((m) => romanNumeral(m[0], term, m.index, lang)));
 }
 
-// Per-term answers, asked once per stretch and sub-stretch; bounded (terms are user input).
-const TERM_MEMO = new Map<string, boolean | string>();
+// Per-term answers, asked once per stretch and sub-stretch. isMeaningOnlyForm asks about
+// stretches the speaker said, so they last one synchronous run (turn-memo.ts).
+const TERM_MEMO = new TurnMemo<boolean | string>(2_000);
 function memo<T extends boolean | string>(key: string, f: () => T): T {
   const hit = TERM_MEMO.get(key);
   if (hit !== undefined) return hit as T;
-  if (TERM_MEMO.size >= 2_000) TERM_MEMO.clear();
   const v = f();
   TERM_MEMO.set(key, v);
   return v;

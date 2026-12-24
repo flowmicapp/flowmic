@@ -103,13 +103,13 @@ function assertGuardReceivesFields(guard) {
       throw new Error(`harness bug: ${label} — expected rejection '${wantRule}', got ok=true. The field did not reach the guard.`);
     }
     if (v.rule !== wantRule) {
-      throw new Error(`harness bug: ${label} — expected rule '${wantRule}', got '${v.rule}' (${v.detail}). The probe is measuring something else now.`);
+      throw new Error(`harness bug: ${label} — expected rule '${wantRule}', got '${v.rule}' (${v.detail.forWire()}). The probe is measuring something else now.`);
     }
   };
   const mustAccept = (label, input) => {
     const v = guard(input);
     if (!v.ok) {
-      throw new Error(`harness bug: ${label} — expected acceptance, got '${v.rule}': ${v.detail}`);
+      throw new Error(`harness bug: ${label} — expected acceptance, got '${v.rule}': ${v.detail.forWire()}`);
     }
   };
 
@@ -618,7 +618,7 @@ function guardMode(loaded) {
     if (falseRejects.length) {
       console.log(`\n🔴 ${falseRejects.length} FALSE REJECT(S) — the guard refused output the corpus calls correct:`);
       for (const { k, v } of falseRejects.slice(0, 40)) {
-        console.log(`  ✗ ${k.id} [${k.suite}/${k.family}] ${v.rule}: ${v.detail}`);
+        console.log(`  ✗ ${k.id} [${k.suite}/${k.family}] ${v.rule}: ${v.detail.forWire()}`);
         console.log(`      input : ${JSON.stringify(k.input)}`);
         console.log(`      output: ${JSON.stringify(k.golden_good)}`);
       }

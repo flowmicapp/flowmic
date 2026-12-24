@@ -38,7 +38,9 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { handlePaddleWebhook, type PaddleWebhookDeps } from '../billing/paddle/webhook-handler';
 import { log } from '../log';
+import { errorPlace } from '../obs/no-text';
 import { readBounded, sendJson } from './body';
+import { answering } from './answer';
 
 /** Exported for its ONE test consumer (`test/paddle-webhook-route.test.ts`), the
  *  same reason `PC_PRESENCE_PATH` is exported: a hand-copied literal in a test
@@ -103,7 +105,7 @@ export function tryHandlePaddleRoutes(req: IncomingMessage, res: ServerResponse,
     return true;
   }
 
-  void (async () => {
+  answering(res, () => (async () => {
     // ── step 1 · the raw bytes, bounded ───────────────────────────────────
     //
     // 🔴 RAW. `readBounded` hands back the received bytes decoded as UTF-8 and
@@ -146,17 +148,17 @@ export function tryHandlePaddleRoutes(req: IncomingMessage, res: ServerResponse,
   })().catch((e) => {
     // A route that dies mid-flight must still answer. 500 is the CORRECT answer
     // here (unlike the 200s the handler gives its own refusals): an exception
-    // means we do not know what happened, and Paddle's retry is the recovery —
-    // the event's ledger row is either absent or still 'pending', so the retry
-    // either claims it fresh or is told 「already seen」, and neither path
-    // applies a state write twice.
-    log.warn(`${webhook.adapter.id} webhook: route failed`, { error: String(e) });
+    // means the notice took no effect (its writes share one transaction), and the
+    // provider's resend is the recovery: the ledger row is either absent or still
+    // 'pending', and both are handled when the notice comes again. If the throw
+    // came after the commit, the row has its verdict and the resend is a duplicate.
+    log.warn(`${webhook.adapter.id} webhook: route failed`, { error: errorPlace(e) });
     try {
       sendJson(res, 500, { ok: false, error: 'PADDLE_INTAKE_FAILED' });
     } catch {
       /* headers already sent — nothing more truthful is possible */
     }
-  });
+  }));
 
   return true;
 }

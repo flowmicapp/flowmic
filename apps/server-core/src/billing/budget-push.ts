@@ -91,6 +91,7 @@
 import type { Socket } from 'socket.io';
 import type { BillingBudgetMode, BillingBudgetReason, BudgetView } from '@flowmic/protocol';
 import { log } from '../log';
+import { errorPlace } from '../obs/no-text';
 import { planLimits } from './plans';
 import { cappedRemainingSttMs } from './capped-remaining';
 import type { PayerReason } from '../auth/metering-principal';
@@ -570,7 +571,7 @@ export function makeBudgetPusher(read: BudgetReader): BudgetPusher {
         log.warn('billing:budget withheld — could not read the account budget', {
           user_id: userId,
           reason,
-          error: err instanceof Error ? err.message : String(err),
+          error: errorPlace(err),
         });
         return;
       }

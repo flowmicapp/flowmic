@@ -66,6 +66,9 @@ pub mod ui_i18n;
 /// pure path + file work with its own tests, and the `app` feature is exactly
 /// the configuration `cargo test` does not build.
 pub mod webview_profile;
+/// NR-402: opens every window on Windows, so that WebView2's crash dumps stay on this PC.
+#[cfg(all(feature = "app", any(windows, test)))]
+mod webview_env;
 pub mod window_enum;
 
 // The Tauri window shell (dual window + tray + capsule commands) — only under the
@@ -426,6 +429,12 @@ pub fn run() {
         forensic::record("linux-session", &format!("X11 initialization failed: {error}"));
     }
 
+    // `mut` only for Windows, where `webview_env` opens the windows (NR-402).
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut context = tauri::generate_context!();
+    #[cfg(windows)]
+    webview_env::hold_back(context.config_mut());
+
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         // V2-10 boot autostart: the launch arg marks an OS-launched instance so setup
@@ -561,6 +570,9 @@ pub fn run() {
 
             #[cfg(target_os = "linux")]
             focus::linux_session::capture_gtk_backend();
+
+            #[cfg(windows)]
+            webview_env::open_all(app)?;
 
             // ── The taskbar button had no icon (owner, 2026-08-22) ───────────
             // Windows declared in `tauri.conf.json` get no icon: WindowConfig has
@@ -715,13 +727,18 @@ pub fn run() {
             shell::forensic_window_snapshot(app.handle(), "startup");
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building FlowMic desktop")
         .run(|handle, event| {
             // On real quit (tray Quit → app.exit): terminate the spawned sidecar
             // child so no orphaned `node server.js` is left behind (07 §5). Adopted
             // / dev endpoints own no child, so this is a no-op there.
             if let tauri::RunEvent::Exit = event {
+                // A text of ours may still be on the clipboard, and it goes with the process.
+                #[cfg(target_os = "windows")]
+                if !inject::clipboard_deliver::give_back_now(std::time::Duration::from_secs(1)) {
+                    forensic::record("inject", "the user's clipboard could NOT be given back before the end");
+                }
                 // 🔴 THE ATTRIBUTION POINT. `RunEvent::Exit` fires for every way
                 // the event loop can end and carries NO originator, so the only
                 // way this line can say HOW is for the deciding path to have

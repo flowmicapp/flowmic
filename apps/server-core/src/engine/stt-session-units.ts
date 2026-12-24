@@ -10,7 +10,7 @@
 // judges only the unit's own words; the wire `polish` mark speaks only for that row.
 //
 // 🔴 NOT A NEW POLISH PATH. Both stages call the SHIPPED `runPolishedFinal`
-// (stt-session-polish.ts) with the session's own context: the same budget, cache,
+// (stt-session-polish.ts) with the session's own context: the same budget,
 // guard, Smooth -> Strict fallback, the ONE metering seam (`ctx.meter` =
 // `SttSessionBridge.meterPolish`) and the ONE `stt:final` exit. This file only
 // chooses the context, frames the request (`PolishDeps.context` / `contextRule` /
@@ -26,6 +26,7 @@
 // which is what the bridge spreads onto the frame (test pol3-unit-polish T14).
 
 import { log } from '../log';
+import { errorPlace } from '../obs/no-text';
 import { sentenceEnds } from '../stt/polish-spec-plan';
 import { pieceRequest, type ContextRule } from '../stt/stt-polish-piece';
 import type { SttSessionDeps } from './stt-session-deps';
@@ -108,7 +109,7 @@ export function contextForUnit(earlier: readonly LedgerRow[], max: number = UNIT
 function cpLen(s: string): number { return [...s].length; }
 
 function safeLogError(msg: string, err: unknown): void {
-  try { log.error(msg, { error: err instanceof Error ? err.message : String(err) }); } catch { /* Logging cannot drop final delivery. */ }
+  try { log.error(msg, { error: errorPlace(err) }); } catch { /* Logging cannot drop final delivery. */ }
 }
 
 function isDisposed(ctx: Pick<PolishedFinalContext, 'disposed'>): boolean {

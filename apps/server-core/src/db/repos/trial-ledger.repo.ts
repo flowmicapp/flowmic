@@ -71,8 +71,8 @@ export interface TrialLedgerRepo {
    */
   refreshToken(anonUserId: string, token: string, expiresAtMs: number): void;
   /**
-   * Milliseconds this ONE identity has actually spent, read through the same
-   * meter `msUsedOn` reads (`usage_records`) rather than a column beside
+   * Milliseconds this ONE identity has actually spent, read off the meter
+   * (`usage_records`) rather than a column beside
    * `ms_granted` — see schema-trial.ts for why there is no second author here.
    */
   msUsedByUser(anonUserId: string): number;
@@ -81,20 +81,35 @@ export interface TrialLedgerRepo {
   /** Milliseconds GRANTED site-wide on `day`. */
   msGrantedOn(day: string): number;
   /**
-   * Milliseconds actually SPENT site-wide on `day`, read through the one meter
-   * this server has: `usage_records`, joined to the day's anonymous identities.
-   *
-   * 🔴 A JOIN AND NOT A COLUMN. See schema-trial.ts: a `ms_used` column beside
-   * `ms_granted` would be a second author for a number the billing meter
-   * already owns, and the two would disagree the first time a session settled
-   * while a mint was in flight.
+   * Milliseconds actually SPENT site-wide on `day`, whenever the identities that
+   * spent them were made (`trial_speech_days`, whose one writer is the meter
+   * itself: `increment` in ./usage.repo.ts).
    */
   msUsedOn(day: string): number;
+  /** `trial_unchecked`: 1 a page without a ticket, 2 a phone it brought in, null neither. */
+  uncheckedKind(anonUserId: string): 1 | 2 | null;
+  markUnchecked(anonUserId: string, kind: 1 | 2): void;
+  clearUnchecked(anonUserId: string): void;
+  /** Pages without a ticket this IP bucket has opened on `day`. */
+  countUncheckedForBucket(ipBucket: string, day: string): number;
+  /** Their live rooms, leaving out the one of `exceptUserId`. */
+  countUncheckedLiveRooms(nowIso: string, exceptUserId: string | null): number;
+  /** The part of `msUsedOn` spoken by unchecked identities. */
+  msUncheckedOn(day: string): number;
+  /** The same over [fromDay] and every day after it. */
+  msUncheckedSince(fromDay: string): number;
+  /** Recordings this identity has started (`trial_presses`). */
+  pressesOf(anonUserId: string): number;
+  addPress(anonUserId: string): void;
+  /** Phones counted against this page's identity (`trial_room_phones`). */
+  phonesOf(pageUserId: string): string[];
+  addPhone(pageUserId: string, deviceUid: string): void;
+  clearPhones(pageUserId: string): void;
   /**
    * How many DEMO rooms are live right now: web rooms owned by an anonymous
    * identity whose expiry has not passed.
    *
-   * A JOIN rather than a counter for the reason `msUsedOn` is one: the rooms are
+   * A JOIN rather than a counter: the rooms are
    * `pc_devices` rows and that table is their only author. `nowIso` is the same
    * ISO-8601 shape `pc_devices.room_expires_at` is written in, so the comparison
    * is the string comparison sqlite already does everywhere else on that column.
@@ -143,13 +158,27 @@ export function makeTrialLedgerRepo(db: DatabaseSync): TrialLedgerRepo {
   );
   const countBucket = db.prepare('SELECT COUNT(*) AS n FROM trial_ledger WHERE day=? AND ip_bucket=?');
   const grantedDay = db.prepare('SELECT COALESCE(SUM(ms_granted),0) AS ms FROM trial_ledger WHERE day=?');
-  // `stt_minutes` is REAL minutes (db/schema.ts `-- 6. usage_records`), so the
-  // conversion to ms happens here, once, rather than at each caller.
-  const usedDay = db.prepare(
-    `SELECT COALESCE(SUM(u.stt_minutes),0) AS minutes
-       FROM trial_ledger t JOIN usage_records u ON u.user_id = t.anon_user_id
-      WHERE t.day=?`,
+  const usedDay = db.prepare('SELECT ms FROM trial_speech_days WHERE day=?');
+  const uncheckedDay = db.prepare('SELECT unchecked_ms AS ms FROM trial_speech_days WHERE day=?');
+  const uncheckedSince = db.prepare('SELECT COALESCE(SUM(unchecked_ms),0) AS ms FROM trial_speech_days WHERE day >= ?');
+  const uncheckedGet = db.prepare('SELECT kind FROM trial_unchecked WHERE anon_user_id=?');
+  const uncheckedIns = db.prepare('INSERT OR IGNORE INTO trial_unchecked (anon_user_id, kind) VALUES (?,?)');
+  const uncheckedDel = db.prepare('DELETE FROM trial_unchecked WHERE anon_user_id=?');
+  const uncheckedBucket = db.prepare(
+    `SELECT COUNT(*) AS n FROM trial_ledger t JOIN trial_unchecked u ON u.anon_user_id = t.anon_user_id
+      WHERE t.day=? AND t.ip_bucket=? AND u.kind=1`,
   );
+  const uncheckedRooms = db.prepare(
+    `SELECT COUNT(*) AS n FROM pc_devices p JOIN trial_unchecked u ON u.anon_user_id = p.user_id
+      WHERE p.room_kind = 'web' AND (p.room_expires_at IS NULL OR p.room_expires_at > ?) AND p.user_id IS NOT ?`,
+  );
+  const presses = db.prepare('SELECT presses AS n FROM trial_presses WHERE anon_user_id=?');
+  const pressIns = db.prepare(
+    'INSERT INTO trial_presses (anon_user_id, presses) VALUES (?,1) ON CONFLICT(anon_user_id) DO UPDATE SET presses = presses + 1',
+  );
+  const phones = db.prepare('SELECT device_uid FROM trial_room_phones WHERE page_user_id=?');
+  const phoneIns = db.prepare('INSERT OR IGNORE INTO trial_room_phones (page_user_id, device_uid) VALUES (?,?)');
+  const phonesDel = db.prepare('DELETE FROM trial_room_phones WHERE page_user_id=?');
   const liveRooms = db.prepare(
     `SELECT COUNT(*) AS n FROM pc_devices p JOIN trial_ledger t ON t.anon_user_id = p.user_id
       WHERE p.room_kind = 'web' AND (p.room_expires_at IS NULL OR p.room_expires_at > ?)`,
@@ -198,8 +227,33 @@ export function makeTrialLedgerRepo(db: DatabaseSync): TrialLedgerRepo {
       return Number((grantedDay.get(day) as { ms?: unknown })?.ms ?? 0);
     },
     msUsedOn(day): number {
-      return Math.round(Number((usedDay.get(day) as { minutes?: unknown })?.minutes ?? 0) * 60_000);
+      return Number((usedDay.get(day) as { ms?: unknown } | undefined)?.ms ?? 0);
     },
+    uncheckedKind(anonUserId): 1 | 2 | null {
+      const kind = (uncheckedGet.get(anonUserId) as { kind?: unknown } | undefined)?.kind;
+      return kind === undefined ? null : kind === 1 ? 1 : 2;
+    },
+    markUnchecked(anonUserId, kind): void { uncheckedIns.run(anonUserId, kind); },
+    clearUnchecked(anonUserId): void { uncheckedDel.run(anonUserId); },
+    countUncheckedForBucket(ipBucket, day): number {
+      return Number((uncheckedBucket.get(day, ipBucket) as { n?: unknown })?.n ?? 0);
+    },
+    countUncheckedLiveRooms(nowIso, exceptUserId): number {
+      return Number((uncheckedRooms.get(nowIso, exceptUserId) as { n?: unknown })?.n ?? 0);
+    },
+    msUncheckedOn(day): number {
+      return Number((uncheckedDay.get(day) as { ms?: unknown } | undefined)?.ms ?? 0);
+    },
+    msUncheckedSince(fromDay): number {
+      return Number((uncheckedSince.get(fromDay) as { ms?: unknown })?.ms ?? 0);
+    },
+    pressesOf: (anonUserId) => Number((presses.get(anonUserId) as { n?: unknown } | undefined)?.n ?? 0),
+    addPress(anonUserId): void { pressIns.run(anonUserId); },
+    phonesOf(pageUserId): string[] {
+      return (phones.all(pageUserId) as { device_uid: string }[]).map((p) => p.device_uid);
+    },
+    addPhone(pageUserId, deviceUid): void { phoneIns.run(pageUserId, deviceUid); },
+    clearPhones(pageUserId): void { phonesDel.run(pageUserId); },
     countLiveRooms(nowIso): number {
       return Number((liveRooms.get(nowIso) as { n?: unknown })?.n ?? 0);
     },

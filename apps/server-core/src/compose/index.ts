@@ -25,11 +25,12 @@ import { buildScenarioBlock } from './scenario';
 import { renderSystemPrompt } from './prompt';
 import { createComposeRun } from './orchestrator';
 import { buildDictionaryReplacer } from './dictionary-replace';
+import { assertComposeInput, type ComposeInputCap } from './input-cap';
 import { COMPOSE_BUDGET_MS } from './mode';
 import { ScenarioInferenceStore, SCENARIO_INFERENCE_CONSENT_KEY, type ScenarioInferenceSeams } from './scenario-infer-store';
 import { overlaySettings, type SessionPrefs } from '../settings/session-overlay';
 import { appCategoryDescriptorFor, type FocusCategoryDeclaration } from './app-category';
-import { resolveDescriptor } from './scenario-inference';
+import { resolveDescriptor, type ResolvedDescriptor } from './scenario-inference';
 import { newTraceId, trace, traceEnabled, tracedText } from '../trace/pipeline-trace';
 
 /** Args the compose handler passes per compose:start. `processName` is the
@@ -92,6 +93,9 @@ export interface ComposeFactoryDeps {
   streamerFor?: (protocol: 'openai-compatible' | 'anthropic') => LlmStreamer;
   /** Per-turn LLM budget (ms). Defaults to COMPOSE_BUDGET_MS. */
   budgetMs?: number;
+  /** How much one call may send to a model FlowMic pays for (`composeInputCapFor`,
+   *  passed by bootstrap). null = a person's own relay, no limit. */
+  inputCap?: ComposeInputCap | null;
   /**
    * V2-08 seams only — clock, scheduler, log sink, bounds. The store itself is
    * ALWAYS constructed below, so production and tests run the same construction
@@ -99,6 +103,54 @@ export interface ComposeFactoryDeps {
    * quietly is not there.
    */
   inference?: ScenarioInferenceSeams;
+}
+
+/**
+ * Everything of a turn that is made out of the request: the words after the
+ * dictionary replaced them, and the instructions around them. One builder for the
+ * factory below and for `composeInputSize`, so that what is measured is what is sent.
+ */
+function composeInput(settings: Pick<SettingsRepo, 'read'>, args: ComposeStartArgs, appScenario: ResolvedDescriptor | undefined) {
+  const ctx = resolveScenarioContext(settings as SettingsRepo, args.userId, appScenario);
+  const scenarioBlock = buildScenarioBlock(ctx);
+  // §4.1 source ③ deterministic-replacement leg: build the alias→canonical
+  // replacer from the SAME terminology sources the scenario block references,
+  // and apply it to the correction INPUT (the user message) in run() BEFORE the
+  // LLM sees it — the pipeline's `dictionary replacement` step, sitting ahead of the scenario
+  // correction. The raw source_text ROW (as spoken) is never rewritten by this
+  // (the server compose reads source_text, it does not persist it).
+  // (Built before the prompt since 04 §3.4-a: the request is spoken too, so the
+  // same vocabulary fixes its terms; the guard is handed this same string.)
+  const replacer = buildDictionaryReplacer(resolveReplacementRules(settings as SettingsRepo, args.userId));
+  const request = args.task === 'organize' && args.request !== undefined ? replacer.apply(args.request) : undefined;
+  const system = renderSystemPrompt(
+    {
+      task: args.task,
+      ...(args.sourceLang !== undefined ? { source_lang: args.sourceLang } : {}),
+      ...(args.targetLang !== undefined ? { target_lang: args.targetLang } : {}),
+      ...(request !== undefined ? { request } : {}),
+    },
+    scenarioBlock,
+  );
+  return { ctx, scenarioBlock, replacer, request, system };
+}
+
+/** Characters the model would be sent for this turn. Asks nobody and starts nothing
+ *  (the factory may start an inference call). Read by billing/trial-compose-gate.ts and
+ *  input-cap.ts. */
+export function composeInputSize(settingsRepo: SettingsRepo, args: ComposeStartArgs): { text: number; around: number } {
+  const settings = overlaySettings(settingsRepo, args.sessionPrefs ?? null);
+  const { replacer, system } = composeInput(settings, args, declaredAppScenario(args));
+  return { text: [...replacer.apply(args.sourceText)].length, around: [...system].length };
+}
+
+/** 04 §3.3-c: a declared focus category answers source ② by itself — no
+ *  process name, no override lookup, no inference call. Same built-in
+ *  descriptor table and the same validation as the room-focus path. */
+function declaredAppScenario(args: ComposeStartArgs): ResolvedDescriptor | undefined {
+  if (args.focusCategory?.declared !== true) return undefined;
+  const builtin = appCategoryDescriptorFor(args.focusCategory.category);
+  return resolveDescriptor(builtin !== undefined ? { builtin } : {});
 }
 
 /**
@@ -147,6 +199,9 @@ export function createComposeFactory(
     const selected = resolveLlmConfigWithSource(deps.settings, args.userId);
     const cfg = selected.cfg;
     const byok = resolveByokLlm(selected);
+    // Before the inference below, which may ask a model too. A person's own key
+    // is his own bill.
+    if (deps.inputCap && !byok) assertComposeInput(deps.inputCap, args.sourceText, () => composeInputSize(deps.settings, args));
     // §4.1 source ②. The store answers from override > builtin > cached
     // inference synchronously; on a miss it schedules ONE off-band LLM call
     // (behind the consent gate) and returns undefined, so this turn contributes
@@ -156,12 +211,8 @@ export function createComposeFactory(
     // gates it; only WHERE the row comes from changed. Variable key on purpose
     // (no settings-key-drift anchor until a UI SET literal exists — see the
     // CONSENT_KEY doc in scenario-infer-store.ts).
-    // 04 §3.3-c: a declared focus category answers source ② by itself — no
-    // process name, no override lookup, no inference call. Same built-in
-    // descriptor table and the same validation as the room-focus path.
-    const declaredDescriptor = args.focusCategory?.declared === true ? appCategoryDescriptorFor(args.focusCategory.category) : undefined;
     const appScenario = args.focusCategory?.declared === true
-      ? resolveDescriptor(declaredDescriptor !== undefined ? { builtin: declaredDescriptor } : {})
+      ? declaredAppScenario(args)
       : inference.resolve({
         userId: args.userId,
         cfg,
@@ -171,27 +222,7 @@ export function createComposeFactory(
         ...(args.principal !== undefined ? { principal: args.principal } : {}),
         ...(args.processName !== undefined ? { processName: args.processName } : {}),
       });
-    const ctx = resolveScenarioContext(settings, args.userId, appScenario);
-    const scenarioBlock = buildScenarioBlock(ctx);
-    // §4.1 source ③ deterministic-replacement leg: build the alias→canonical
-    // replacer from the SAME terminology sources the scenario block references,
-    // and apply it to the correction INPUT (the user message) in run() BEFORE the
-    // LLM sees it — the pipeline's `dictionary replacement` step, sitting ahead of the scenario
-    // correction. The raw source_text ROW (as spoken) is never rewritten by this
-    // (the server compose reads source_text, it does not persist it).
-    // (Built before the prompt since 04 §3.4-a: the request is spoken too, so the
-    // same vocabulary fixes its terms; the guard is handed this same string.)
-    const replacer = buildDictionaryReplacer(resolveReplacementRules(settings, args.userId));
-    const request = args.task === 'organize' && args.request !== undefined ? replacer.apply(args.request) : undefined;
-    const system = renderSystemPrompt(
-      {
-        task: args.task,
-        ...(args.sourceLang !== undefined ? { source_lang: args.sourceLang } : {}),
-        ...(args.targetLang !== undefined ? { target_lang: args.targetLang } : {}),
-        ...(request !== undefined ? { request } : {}),
-      },
-      scenarioBlock,
-    );
+    const { ctx, scenarioBlock, replacer, request, system } = composeInput(settings, args, appScenario);
     // ── pipeline trace (off unless FLOWMIC_TRACE_PIPELINE) ──────────────────
     // The compose turn's own correlation id. It is NOT the audio session's:
     // compose:start is a separate client verb that may arrive for text the user
@@ -248,7 +279,6 @@ export { type ComposeRun, type ComposeUsage, readComposeUsage, readComposeOutput
 // the error class is exported because the compose handler catches it by type.
 export {
   guardComposeOutput,
-  describeGuardRejection,
   ComposeOutputRejectedError,
   COMPOSE_OUTPUT_REJECTED_CODE,
   type ComposeGuardInput,
@@ -257,6 +287,7 @@ export {
   type ComposeGuardRepair,
   type ComposeGuardTask,
 } from './output-guard';
+export { composeInputCapFor } from './input-cap';
 export { resolveScenarioContext, resolveReplacementRules } from './scenario-context';
 export { buildDictionaryReplacer, type DictionaryReplacer, type TermRule } from './dictionary-replace';
 export { buildScenarioBlock, SCENARIO_DELIMITERS, type ScenarioContext } from './scenario';

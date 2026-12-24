@@ -41,6 +41,7 @@ import { configFromRouting, selectRouting, type Routing } from '../stt/engine-ro
 import { DEFAULT_POLISH_STRENGTH, type SttRefine } from '@flowmic/protocol';
 import { declaresSegmentNotTranscribed } from '../stt/owed-voice-verdict';
 import { log } from '../log';
+import { engineMessageForLog, errorPlace } from '../obs/no-text';
 import { readOrchestratorTuningFromEnv, assertSttTuningEnv } from '../stt/tuning-env';
 import { makeFinalTextPipeline } from '../stt/final-text-pipeline';
 import { readSttPolish } from '../stt/stt-polish-settings';
@@ -138,7 +139,7 @@ export function makeSttEmitter(args: {
         const p = payload as { code?: unknown; message?: unknown; retryable?: unknown };
         log.warn('stt.error emitted', {
           code: p.code,
-          message: p.message,
+          message: engineMessageForLog(p.message),
           retryable: p.retryable,
           room: args.roomUuid,
         });
@@ -423,7 +424,8 @@ export function makeSttSessionFactory(
     }
     const allowance = deps.mode !== 'saas' ? undefined : reserveSessionAllowance(allowances, {
       userId: args.userId, keyId: args.integratorKeyId, roomId: getAuth(socket)?.deviceId ?? '',
-      payerMs: () => cappedRemainingSttMs(deps.quota, args.userId, args.capUserId),
+      payerMs: () => deps.quota.remainingSttMs(args.userId),
+      ...(args.capUserId ? { trial: { id: args.capUserId, ms: () => deps.quota.remainingSttMs(args.capUserId!) } } : {}),
       keyMs: keyRemainingMs, planCapMs: deps.quota.continuousCapMs(args.userId), visitors: deps.integratorSessions,
     });
     try { return new SttSessionBridge({
@@ -460,6 +462,7 @@ export function makeSttSessionFactory(
       // ⇒ the hold goes back whole and nothing is committed. One function, in stt-session-allowance.ts. *** billing ***
       onComplete: (ms, byok, chars, failure, received) =>
         settleSessionUsage(allowance, ms, byok, chars, failure, (m, b, c, f, r) => (r !== undefined ? args.onComplete(m, b, c, f, r) : f === undefined ? args.onComplete(m, b, c) : args.onComplete(m, b, c, f)), received), // NR-224: received
+      onStopped: (receivedMs) => allowance?.noteStopped(receivedMs),
       ...(args.onPolishUsage !== undefined ? { onPolishUsage: args.onPolishUsage } : {}),
       ...(roomUuid !== null ? { onPolishTiming: (t: TerminalPolishTiming): void => markPolishTiming(roomUuid, { ...t }) } : {}), // card INC-1c
       finalText,
@@ -649,13 +652,13 @@ export function resolvePolishDep(
     llm = resolveLlmConfigWithSource(deps.settings, userId);
   } catch (err) {
     // Forensics must be enough to ACT on: the code says WHICH failure (a missing
-    // row vs a malformed one vs a bad managed env all arrive here), the message
-    // says which field, and the user id says whose. "No silent failure" is not satisfied
+    // row vs a malformed one vs a bad managed env all arrive here), the place
+    // says which check, and the user id says whose. "No silent failure" is not satisfied
     // by recording THAT something failed, only by recording enough to fix it.
     log.warn('stt.polish disabled for this session — llm.config is unusable (bare final delivered)', {
       userId,
       code: err instanceof ServerError ? err.code : 'non-ServerError',
-      detail: err instanceof Error ? err.message : String(err),
+      detail: errorPlace(err),
     });
     return { armed: false, unavailable: err instanceof LlmNotConfiguredError ? 'not_configured' : 'llm_error' };
   }
@@ -665,7 +668,7 @@ export function resolvePolishDep(
     if (err instanceof ServerError && err.code === 'QUOTA_EXCEEDED') {
       log.warn('stt.polish disabled for this session — llm_tokens valve exhausted', {
         userId,
-        detail: err.message,
+        detail: engineMessageForLog(err.message),
       });
       return { armed: false, unavailable: 'llm_error' };
     }
@@ -740,11 +743,11 @@ export function resolveRefine(
     llm = resolveLlmConfigWithSource(deps.settings, userId);
   } catch (err) {
     // Enough to ACT on: WHICH failure (a missing row vs a malformed one vs a bad
-    // managed env all arrive here), which field, and whose account.
+    // managed env all arrive here), which check, and whose account.
     log.warn('stt.refine disabled for this session — llm.config is unusable (no second pass)', {
       userId,
       code: err instanceof ServerError ? err.code : 'non-ServerError',
-      detail: err instanceof Error ? err.message : String(err),
+      detail: errorPlace(err),
     });
     return undefined;
   }
@@ -752,7 +755,7 @@ export function resolveRefine(
     deps.quota.ensureQuota(userId, 'llm');
   } catch (err) {
     if (err instanceof ServerError && err.code === 'QUOTA_EXCEEDED') {
-      log.warn('stt.refine disabled for this session — llm_tokens valve exhausted', { userId, detail: err.message });
+      log.warn('stt.refine disabled for this session — llm_tokens valve exhausted', { userId, detail: engineMessageForLog(err.message) });
       return undefined;
     }
     throw err;

@@ -261,20 +261,36 @@ export function makeUsageRepo(db: DatabaseSync, now: () => number = Date.now): U
        llm_tokens_out = llm_tokens_out + excluded.llm_tokens_out,
        updated_at     = excluded.updated_at`,
   );
+  // Speech of a trial identity, and of nobody else, also counts towards the day of
+  // the whole site (`trial_speech_days`, db/schema-trial.ts).
+  // Plain `?` and repeated values, not `?1`: the node:sqlite of Node 22.11.0, which the
+  // production relays run, throws "column index out of range" for plain values bound to
+  // numbered parameters (relay 0.5.11). test/sql-parameters.test.ts holds every statement to it.
+  const trialDayStmt = db.prepare(
+    `INSERT INTO trial_speech_days (day, ms, unchecked_ms)
+       SELECT ?, ?, CASE WHEN EXISTS (SELECT 1 FROM trial_unchecked WHERE anon_user_id = ?) THEN ? ELSE 0 END
+        WHERE EXISTS (SELECT 1 FROM trial_ledger WHERE anon_user_id = ?)
+     ON CONFLICT(day) DO UPDATE SET ms = ms + excluded.ms, unchecked_ms = unchecked_ms + excluded.unchecked_ms`,
+  );
   return {
     get(user_id, month): UsageRecord | null {
       const r = getStmt.get(user_id, month) as Record<string, unknown> | undefined;
       return r ? toRecord(r) : null;
     },
     increment(user_id, month, delta): UsageRecord {
+      const at = new Date(now()).toISOString();
       upsertStmt.run(
         user_id,
         month,
         delta.stt_minutes ?? 0,
         delta.llm_tokens_in ?? 0,
         delta.llm_tokens_out ?? 0,
-        new Date(now()).toISOString(),
+        at,
       );
+      if (delta.stt_minutes) {
+        const ms = Math.round(delta.stt_minutes * 60_000);
+        trialDayStmt.run(at.slice(0, 10), ms, user_id, ms, user_id);
+      }
       return toRecord(getStmt.get(user_id, month) as Record<string, unknown>);
     },
     listByUser(user_id): UsageRecord[] {

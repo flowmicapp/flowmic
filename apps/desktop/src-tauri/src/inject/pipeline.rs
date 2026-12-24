@@ -118,7 +118,7 @@ use crate::inject::clipboard_outcome::map_clipboard_outcome;
 use crate::inject::clipboard_outcome::receipt_phrase;
 #[cfg(test)]
 use crate::inject::clipboard_paste::PasteOutcome;
-#[cfg(all(test, not(target_os = "linux")))]
+#[cfg(all(test, target_os = "macos"))]
 use crate::inject::clipboard_paste::PASTE_HOLD;
 #[cfg(test)]
 use crate::inject::sendinput::InjectError;
@@ -372,6 +372,11 @@ fn inject_text_with_checks(
     // Refusing here means nothing has been typed, written or activated yet.
     if let Some(refused) = preflight() {
         return (refused, RefusalOrigin::Other);
+    }
+    // ── The text before (0.5.11): it may still be on its way into a busy window.
+    #[cfg(target_os = "windows")]
+    if let Some(wait) = crate::inject::clipboard_deliver::not_yet(locked_hwnd) {
+        return (wait, RefusalOrigin::Other);
     }
 
     // ── Stage 0: is the window in front of the user OURS? (owner 2026-08-02) ──
@@ -700,6 +705,11 @@ pub fn inject_image_with_probe(
     if let Some(refused) = synthetic_input_preflight() {
         return refused;
     }
+    // ── The text before (0.5.11): it may still be on its way into a busy window.
+    #[cfg(target_os = "windows")]
+    if let Some(wait) = crate::inject::clipboard_deliver::not_yet(locked_hwnd) {
+        return wait;
+    }
     // ── Stage 0b (UIPI): same hook as the text path — Ctrl+V is a SendInput too.
     if let Some(hwnd) = locked_hwnd.filter(|h| *h != 0) {
         if let Some(refused) = uipi_preflight(hwnd) {
@@ -708,9 +718,10 @@ pub fn inject_image_with_probe(
     }
 
     // ── Stage 1: focus ────────────────────────────────────────────────
-    if let Err(cached) = stage1_focus(locked_hwnd, focus_switcher) {
-        return cached;
-    }
+    let target = match stage1_focus(locked_hwnd, focus_switcher) {
+        Ok(hwnd) => hwnd,
+        Err(cached) => return cached,
+    };
 
     // ── Stage 1b: what does the focus look like? ─────────────────────
     //
@@ -745,7 +756,7 @@ pub fn inject_image_with_probe(
     //
     // IJ-01: the picture path probes and never refuses (owner 2026-07-29), so this
     // reading has ALWAYS been computed and discarded. It now rides the outcome.
-    map_image_outcome(ClipboardFallbackClient::new().paste_image(&formats))
+    map_image_outcome(ClipboardFallbackClient::for_target(target).paste_image(&formats))
         .with_evidence(Some(state))
 }
 

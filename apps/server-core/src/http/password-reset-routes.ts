@@ -60,6 +60,8 @@ import { MailNotConfiguredError, type PasswordResetMailer } from '../mail';
 import { readJsonBody, sendJson, str } from './console-http';
 import { clientIpFromRequest } from './trusted-proxy';
 import { log } from '../log';
+import { errorPlace } from '../obs/no-text';
+import { answering } from './answer';
 
 /** The user_settings KV key holding the pending reset (05 §5). account.* is on
  *  the mobile-broadcast deny-list, so writing it here never leaks to a phone. */
@@ -196,7 +198,7 @@ async function dispatchResetMail(
         user_id: userId,
         code,
         transport: mail.id,
-        reason: err instanceof Error ? err.message : String(err),
+        reason: errorPlace(err),
         expires_at: expiresAt,
       },
     );
@@ -215,7 +217,7 @@ export function tryHandlePasswordResetRoutes(
 
   // ── ② POST /api/password/forgot ───────────────────────────────────────────
   if (url === '/api/password/forgot' && method === 'POST') {
-    void (async (): Promise<void> => {
+    answering(res, async (): Promise<void> => {
       const ip = clientIp(req);
       if (!deps.passwordLimiter.check(ip).allowed) return sendJson(res, 429, { error: 'REGISTER_RATE_LIMITED' });
       deps.passwordLimiter.record(ip);
@@ -270,13 +272,13 @@ export function tryHandlePasswordResetRoutes(
       // BYTE-IDENTICAL to the unknown-email response above — same status, same
       // single-key body — so this route is not an existence oracle.
       sendJson(res, 200, { ok: true });
-    })();
+    });
     return true;
   }
 
   // ── ② POST /api/password/reset ────────────────────────────────────────────
   if (url === '/api/password/reset' && method === 'POST') {
-    void (async (): Promise<void> => {
+    answering(res, async (): Promise<void> => {
       const ip = clientIp(req);
       if (!deps.passwordLimiter.check(ip).allowed) return sendJson(res, 429, { error: 'REGISTER_RATE_LIMITED' });
       deps.passwordLimiter.record(ip);
@@ -327,7 +329,7 @@ export function tryHandlePasswordResetRoutes(
       await deps.auth.setPassword(user.id, newPassword);
       deps.settings.remove(user.id, PASSWORD_RESET_KEY);
       sendJson(res, 200, { ok: true });
-    })();
+    });
     return true;
   }
 

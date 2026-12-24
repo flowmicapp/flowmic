@@ -16,6 +16,7 @@ import { loadConfig, type LoadConfigOverrides } from './config';
 import { startServer, SERVER_VERSION } from './bootstrap';
 import { installProcessGuards } from './error-handling';
 import { initLogFile, log } from './log';
+import { errorPlace } from './obs/no-text';
 import { SERVER_CORE_BUILD_STAMP } from './build-stamp';
 import { installParentWatchdog } from './parent-watchdog';
 
@@ -103,7 +104,7 @@ async function main(): Promise<void> {
     void closeOnce().then(
       () => process.exit(0),
       (err) => {
-        log.error('shutdown error', { error: err instanceof Error ? err.message : String(err) });
+        log.error('shutdown error', { error: errorPlace(err) });
         process.exit(1);
       },
     );

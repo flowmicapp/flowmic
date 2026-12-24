@@ -6,12 +6,16 @@
 //
 // Clipboard fallback: save the user's clipboard, HOLD ours on it long enough for
 // the target to read it, restore. This wrapper owns the save/restore; the hold
-// itself is `clipboard_confirm::paste_with_confirmation`.
+// itself is `clipboard_confirm::paste_with_confirmation`; on Windows it is
+// `clipboard_deliver::deliver`.
 //
 //   1. save()          — snapshot the user's current clipboard
 //   2. paste_confirm() — own the clipboard (delayed), Ctrl+V, then HOLD until
 //                        read-back sees the text land or `PASTE_HOLD` expires
 //   3. restore()       — put the user's original clipboard back (ALWAYS)
+//
+// Steps 1 and 3 are the steps of macOS and Linux. On Windows the user's clipboard goes back
+// long after the answer (0.5.11): see `for_window`.
 //
 // ── 2026-08-22, THE P0 THAT REWROTE STEP 2 ───────────────────────────────────
 // Step 2 used to end at the first `WM_RENDERFORMAT`, on the reading that it
@@ -33,16 +37,22 @@
 // paste operation itself also failed (P1-1, 2026-09-02 — NOT gated on `landing`;
 // see `paste_text`). The save / paste / restore seams here
 // are `Box<dyn Fn>`, so the ordering and the restore-on-failure guarantees are
-// provable headless (the Win32 inside `clipboard_confirm::win` is NOT behind
+// provable headless (the Win32 inside `clipboard_owner.rs` is NOT behind
 // those seams).
 
 use std::sync::{Mutex, MutexGuard};
+#[cfg(any(not(target_os = "windows"), test))]
 use std::time::Duration;
 
 use crate::inject::{
-    clipboard_confirm::{paste_formats_with_confirmation, paste_with_confirmation, ConfirmOutcome},
-    clipboard_snapshot::{restore_clipboard, save_clipboard, ClipboardSnapshot},
+    clipboard_confirm::ConfirmOutcome,
+    clipboard_snapshot::ClipboardSnapshot,
     sendinput::InjectError,
+};
+#[cfg(not(target_os = "windows"))]
+use crate::inject::{
+    clipboard_confirm::{paste_formats_with_confirmation, paste_with_confirmation},
+    clipboard_snapshot::{restore_clipboard, save_clipboard},
 };
 
 /// Serialises the whole save → paste → restore sequence, process-wide.
@@ -58,7 +68,7 @@ use crate::inject::{
 /// are red-line failures, not glitches.
 ///
 /// It was unreachable until 2026-07-29 only because the announcement failed in
-/// ~5 ms every time (see clipboard_confirm::set_delayed). Fixing that stretched
+/// ~5 ms every time. Fixing that stretched
 /// the window to 80 ms + up to 500 ms of receipt wait, which is exactly the
 /// 「process-level singleton + one instance per channel」 shape the 0.2.x window already got bitten by
 /// (focus/tracker.rs, §4-B of the round report) — so the lock lands with the fix
@@ -91,10 +101,14 @@ fn paste_guard() -> MutexGuard<'static, ()> {
 /// common case exits as soon as read-back sees the text, which on an idle target
 /// is ~150ms — SHORTER than the old behaviour held it.
 ///
+/// macOS only since 0.5.11. On Windows one number cannot do both jobs, saying `injected` and
+/// giving the user's clipboard back: a target busy for 2 s pasted the old clipboard after we
+/// had said `injected` (measured 2026-12-22, Edge). Those are two rules there, `paste_rules.rs`.
+///
 /// `pub(crate)` for one reason (RV-44): the forensic line has to name the window
 /// it measured over, and retyping the number there would be the same question
 /// answered in two places.
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 pub(crate) const PASTE_HOLD: Duration = Duration::from_millis(1500);
 // L-4 real GTK target: its event loop blocked 1600ms still read the new text
 // within this 2500ms offer. This bounded compatibility delay is not a receipt
@@ -136,6 +150,42 @@ pub struct ClipboardFallbackClient {
 }
 
 impl ClipboardFallbackClient {
+    #[cfg(target_os = "windows")]
+    pub fn new() -> Self {
+        Self::for_window(None)
+    }
+
+    /// Into the window `target` (Stage 1's; the one in front, where the caller has none).
+    ///
+    /// Saving and giving back are NOT the steps around the paste here: the user's clipboard
+    /// goes back long after the answer, from the thread that owns ours (`clipboard_owner.rs`).
+    /// So those two seams have nothing to do and nothing that could fail.
+    #[cfg(target_os = "windows")]
+    pub(crate) fn for_window(target: Option<u64>) -> Self {
+        use crate::inject::clipboard_deliver::{deliver, text_formats};
+        Self {
+            save: Box::new(|| Ok(ClipboardSnapshot::default())),
+            restore: Box::new(|_| Ok(())),
+            paste_confirm: Box::new(move |text| deliver(text_formats(text), Some(text), target)),
+            // `None`: a picture cannot be read back from the box.
+            paste_formats: Box::new(move |f| deliver(f.to_vec(), None, target)),
+        }
+    }
+
+    /// The paste for Stage 1's window. macOS pastes into whatever is in front and does not ask.
+    pub(crate) fn for_target(target: u64) -> Self {
+        #[cfg(target_os = "windows")]
+        return Self::for_window(Some(target));
+        #[cfg(target_os = "linux")]
+        return Self::for_linux_target(target);
+        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+        {
+            let _ = target;
+            Self::new()
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
     pub fn new() -> Self {
         Self {
             save: Box::new(save_clipboard),

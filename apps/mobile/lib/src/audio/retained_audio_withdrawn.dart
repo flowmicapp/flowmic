@@ -65,7 +65,7 @@ Future<List<String>?> _readWithdrawnRows(
   } on Object catch (e) {
     diag('audio.retained.withdrawn_rows_unreadable', <String, Object?>{
       'session': session,
-      'error': '$e',
+      'error': diagFault(e),
     });
     return null;
   }
@@ -116,7 +116,7 @@ Future<bool> _recordWithdrawnNow(
   } on Object catch (e) {
     diag('audio.retained.withdrawn_rows_write_failed', <String, Object?>{
       'session': session,
-      'error': '$e',
+      'error': diagFault(e),
     });
     return false;
   }
@@ -138,7 +138,7 @@ Future<void> _clearWithdrawnNow(RetainedAudioStore store, String session) async 
     } on Object catch (e) {
       diag('audio.retained.withdrawn_rows_clear_failed', <String, Object?>{
         'session': session,
-        'error': '$e',
+        'error': diagFault(e),
       });
     }
   }

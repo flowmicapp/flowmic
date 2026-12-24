@@ -45,11 +45,17 @@ import type { CaptchaVerifier } from '../auth/captcha';
 import type { RegisterRateLimiter } from '../auth/register-rate-limit';
 import type { TrialLedger } from '../billing/trial-ledger';
 import { ipBucketOf } from '../billing/trial-ip-bucket';
+import {
+  TRIAL_COMPOSE_MAX_AROUND, TRIAL_COMPOSE_MAX_CHARS, TRIAL_COMPOSE_PER_DAY, TRIAL_COMPOSE_PER_IDENTITY, TRIAL_COMPOSE_PER_PAGE, type TrialComposeDials,
+} from '../billing/trial-compose-gate';
+import { TRIAL_PRESSES } from '../billing/trial-speech-pool';
 import { newToken } from '../auth/token';
 import { originAllowed } from '../site/sanitize';
 import { readJsonBody, sendJson, str } from './console-http';
 import { clientIpFromRequest } from './trusted-proxy';
 import { log } from '../log';
+import { errorPlace } from '../obs/no-text';
+import { answering } from './answer';
 
 /** How long a demo identity's token is good for — design §2.3. One hour, and
  *  there is no refresh endpoint: a visitor who is still there an hour later
@@ -75,12 +81,18 @@ export const ANON_MAX_PER_IP_PER_DAY = 10;
 export const ANON_DAILY_MINUTES = 600;
 export const ANON_MAX_ACTIVE_ROOMS = 200;
 
+/** The same three for visitors whose request carries no ticket of the human check,
+ *  and their calls to the model (book 22 §4.3). They apply on top of the ones
+ *  above, and only when FLOWMIC_WEB_ANON_UNCHECKED_ENABLED is '1'. */
+export const ANON_UNCHECKED = { maxPerIpPerDay: 3, maxActiveRooms: 20, dailyMinutes: 6, composePerDay: 60, cyclePercent: 50 } as const;
+
 /** Why one request was turned away. These strings are the operator's, never the
  *  visitor's: they go in a log line and never on the wire (a caller who learns
  *  WHICH gate stopped them is being handed a tuning signal — the rule
  *  google-auth-routes.ts states). */
 export type TrialRefusalReason =
-  | 'disabled' | 'origin' | 'ip_burst' | 'turnstile' | 'ip_daily' | 'global_daily' | 'active_rooms';
+  | 'disabled' | 'origin' | 'ip_burst' | 'turnstile' | 'ip_daily' | 'global_daily' | 'active_rooms'
+  | 'unchecked_ip_daily' | 'unchecked_daily' | 'unchecked_cycle' | 'unchecked_rooms';
 
 export interface WebAnonRoutesDeps {
   /** The master switch. `false` ⇒ every request is a 503 that says so in the
@@ -108,6 +120,17 @@ export interface WebAnonRoutesDeps {
   maxPerIpPerDay?: number;
   dailyMinutes?: number;
   maxActiveRooms?: number;
+  /** Serve a request that carries no ticket at all. Absent (the default) ⇒ it is
+   *  refused like one that failed the check. */
+  unchecked?: {
+    maxPerIpPerDay: number; maxActiveRooms: number; dailyMinutes: number;
+    /** What these visitors together have used of the paying account's cycle, and
+     *  how much of it they may use (bootstrap-web-room-deps.ts `webRoomWiring`). */
+    cycle(nowMs: number): { usedMs: number; limitMs: number };
+  };
+  /** Can the account that pays for trials still pay? Asked before a room is made,
+   *  so that nobody scans a code only to be refused at his first word. */
+  pool(): 'ok' | 'spent';
   now?: () => number;
 }
 
@@ -116,11 +139,16 @@ export interface WebAnonRoutesDeps {
  *  `resolveBudgetHeartbeatMs` states: NaN would silently disable a cap. */
 export function anonDialsFromEnv(env: NodeJS.ProcessEnv = process.env): {
   enabled: boolean; maxPerIpPerDay: number; dailyMinutes: number; maxActiveRooms: number;
-} {
+  /** All 0 while the switch is off, so an identity made before it was thrown can do nothing more. */
+  unchecked: { enabled: boolean; maxPerIpPerDay: number; maxActiveRooms: number; dailyMinutes: number; cyclePercent: number };
+  pressesPerIdentity: number;
+} & TrialComposeDials {
   const num = (raw: string | undefined, fallback: number): number => {
     const n = Number(raw);
     return Number.isFinite(n) && n >= 0 ? n : fallback;
   };
+  const unchecked = env.FLOWMIC_WEB_ANON_UNCHECKED_ENABLED === '1';
+  const uncheckedNum = (raw: string | undefined, fallback: number): number => (unchecked ? num(raw, fallback) : 0);
   return {
     // UNSET IS OFF. owner ruling 4: the switch is thrown on launch day, by a
     // person. A default of on would mean a deployment starts serving demos the
@@ -129,6 +157,21 @@ export function anonDialsFromEnv(env: NodeJS.ProcessEnv = process.env): {
     maxPerIpPerDay: num(env.FLOWMIC_WEB_ANON_MAX_PER_DAY, ANON_MAX_PER_IP_PER_DAY),
     dailyMinutes: num(env.FLOWMIC_WEB_ANON_DAILY_MINUTES, ANON_DAILY_MINUTES),
     maxActiveRooms: num(env.FLOWMIC_WEB_ANON_MAX_ACTIVE_ROOMS, ANON_MAX_ACTIVE_ROOMS),
+    // Read by `trialLimits` (bootstrap-web-room-deps.ts), not by this route.
+    composeMaxChars: num(env.FLOWMIC_WEB_ANON_COMPOSE_MAX_CHARS, TRIAL_COMPOSE_MAX_CHARS),
+    composePerIdentity: num(env.FLOWMIC_WEB_ANON_COMPOSE_PER_IDENTITY, TRIAL_COMPOSE_PER_IDENTITY),
+    composeMaxAround: num(env.FLOWMIC_WEB_ANON_COMPOSE_MAX_AROUND, TRIAL_COMPOSE_MAX_AROUND),
+    composePerPage: num(env.FLOWMIC_WEB_ANON_COMPOSE_PER_PAGE, TRIAL_COMPOSE_PER_PAGE),
+    composePerDay: num(env.FLOWMIC_WEB_ANON_COMPOSE_PER_DAY, TRIAL_COMPOSE_PER_DAY),
+    pressesPerIdentity: num(env.FLOWMIC_WEB_ANON_PRESSES_PER_IDENTITY, TRIAL_PRESSES),
+    composeUncheckedPerDay: uncheckedNum(env.FLOWMIC_WEB_ANON_UNCHECKED_COMPOSE_PER_DAY, ANON_UNCHECKED.composePerDay),
+    unchecked: {
+      enabled: unchecked,
+      maxPerIpPerDay: uncheckedNum(env.FLOWMIC_WEB_ANON_UNCHECKED_MAX_PER_DAY, ANON_UNCHECKED.maxPerIpPerDay),
+      maxActiveRooms: uncheckedNum(env.FLOWMIC_WEB_ANON_UNCHECKED_MAX_ACTIVE_ROOMS, ANON_UNCHECKED.maxActiveRooms),
+      dailyMinutes: uncheckedNum(env.FLOWMIC_WEB_ANON_UNCHECKED_DAILY_MINUTES, ANON_UNCHECKED.dailyMinutes),
+      cyclePercent: uncheckedNum(env.FLOWMIC_WEB_ANON_UNCHECKED_CYCLE_PERCENT, ANON_UNCHECKED.cyclePercent),
+    },
   };
 }
 
@@ -160,14 +203,14 @@ export function tryHandleWebAnonRoutes(
   const path = (req.url ?? '/').split('?')[0];
   if (path !== '/api/web/anon' || req.method !== 'POST') return false;
 
-  void handle(req, res, deps).catch((err: unknown) => {
+  answering(res, () => handle(req, res, deps).catch((err: unknown) => {
     // Same reason web-room-routes.ts catches here: the body of this route is a
     // detached promise, so an uncaught throw would be an UNANSWERED REQUEST —
     // the silent-failure red line in its worst form, because the card would sit
     // in its minting state with no status to render.
-    log.error('web anon mint failed', { error: err instanceof Error ? err.message : String(err) });
+    log.error('web anon mint failed', { error: errorPlace(err) });
     sendJson(res, 500, { error: 'SETTINGS_SYNC_FAIL', message: 'internal error' });
-  });
+  }));
   return true;
 }
 
@@ -212,7 +255,11 @@ async function handle(
 
   // ── ④ IS THERE A PERSON ─────────────────────────────────────────────────
   const body = await readJsonBody(req);
-  const solved = await deps.captcha.verify(str(body.turnstile), ip, {
+  const ticket = str(body.turnstile);
+  /** The tighter limits, when this visitor sent no ticket and that is allowed. A
+   *  ticket that is there and does not hold is still refused below. */
+  const unchecked = ticket === '' ? deps.unchecked : undefined;
+  const solved = unchecked !== undefined || await deps.captcha.verify(ticket, ip, {
     // `origin` already passed demoOriginOf's exact host allow-list. Bind the
     // provider's hostname to that same page, including explicit local dev mode.
     hostnames: [new URL(origin).hostname],
@@ -244,8 +291,8 @@ async function handle(
   // ── ⑥ HOW MUCH IS THE WHOLE SITE SPENDING TODAY ─────────────────────────
   // 🔴 MEASURED ON MINUTES SPENT, not minutes handed out. The two differ a lot
   // (most visitors say two sentences and leave), and the number owner set is a
-  // COST ceiling — cost follows what was said. `msUsedOn` reads `usage_records`,
-  // the one meter (db/schema-trial.ts says why there is no second one).
+  // COST ceiling — cost follows what was said. The same number is asked again at
+  // pairing and at every audio:start (billing/trial-speech-pool.ts).
   // ⚠️ A demo already in flight is never cut off by this gate; §3.1 gate 5 is
   // explicit that an identity that was granted its time gets to finish.
   const dailyMs = (deps.dailyMinutes ?? ANON_DAILY_MINUTES) * 60_000;
@@ -262,6 +309,36 @@ async function handle(
     return;
   }
 
+  const deviceUid = str(body.device_uid) || null;
+  if (unchecked !== undefined) {
+    // An identity that passed the check once is not held to these.
+    const known = deps.trials.knownIdentity(deviceUid);
+    if (known === null) {
+      const pages = deps.trials.uncheckedBucketCountToday(ipBucket, now);
+      if (pages >= unchecked.maxPerIpPerDay) {
+        refuse(res, 429, 'WEB_ROOM_RATE_LIMITED', 'unchecked_ip_daily', { ip_bucket: ipBucket, minted_today: pages });
+        return;
+      }
+    }
+    if (known === null || deps.trials.isUnchecked(known)) {
+      const [ms, capMs] = [deps.trials.msUncheckedToday(now), unchecked.dailyMinutes * 60_000];
+      if (ms >= capMs) {
+        refuse(res, 503, 'WEB_DEMO_UNAVAILABLE', 'unchecked_daily', { used_ms: ms, cap_ms: capMs });
+        return;
+      }
+      const cycle = unchecked.cycle(now);
+      if (cycle.usedMs >= cycle.limitMs) {
+        refuse(res, 503, 'WEB_DEMO_UNAVAILABLE', 'unchecked_cycle', { used_ms: cycle.usedMs, cap_ms: cycle.limitMs });
+        return;
+      }
+      const rooms = deps.trials.uncheckedLiveRooms(now, known);
+      if (rooms >= unchecked.maxActiveRooms) {
+        refuse(res, 503, 'WEB_DEMO_UNAVAILABLE', 'unchecked_rooms', { live_rooms: rooms, cap: unchecked.maxActiveRooms });
+        return;
+      }
+    }
+  }
+
   // ── ⑦ CLAIM ─────────────────────────────────────────────────────────────
   // owner §10 — 「claim」 and not 「mint」: a browser that has been here before
   // lands on the identity it already has, with whatever is left of its one two
@@ -274,11 +351,14 @@ async function handle(
   // identity's remainder), never more — the one direction of the trade this
   // ruling cares about. Guessing one is also not a way in: the trial identity is
   // reached through the token minted here, and the uid opens nothing by itself.
+  const pool = deps.pool();
   deps.limiter.record(ipBucket);
   const claimed = deps.trials.claim({
-    deviceUid: str(body.device_uid) || null,
+    deviceUid,
     ipBucket, nowMs: now, tokenTtlMs: ANON_TOKEN_TTL_MS, newId: randomUUID, newToken,
+    ...(unchecked !== undefined ? { unchecked: 'page' as const } : {}),
   });
+  if (unchecked === undefined) deps.trials.forgetPhones(claimed.userId);
   // §3.2 line 1. `reused` is the field that makes 「why does this visitor only
   // have 20 seconds」 answerable from the log alone — it says the allowance was
   // not handed out again, which under owner §10 is the whole rule. No IP, no
@@ -290,6 +370,8 @@ async function handle(
     grants_used_today: claimed.grantsUsedToday,
     granted_ms: claimed.grantedMs,
     remaining_ms: claimed.remainingMs,
+    checked: unchecked === undefined,
+    pool,
     origin,
   });
   sendJson(res, 200, {
@@ -309,5 +391,7 @@ async function handle(
     // it is right (R11). An older page ignores this field and is no worse off
     // than it is today; it just cannot show the true remainder.
     remaining_ms: claimed.remainingMs,
+    // Two words and no figures: this answer goes to anybody who asks.
+    pool,
   });
 }

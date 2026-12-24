@@ -1,5 +1,5 @@
 // Tests for inject/sendinput.rs, split out under `#[path]` for the 800-line src
-// cap (the same shape inject/clipboard_confirm_tests.rs and inject/pipeline_tests.rs
+// cap (the same shape inject/clipboard_owner_tests.rs and inject/pipeline_tests.rs
 // use). Moved VERBATIM on 2026-10-14 (NR-253 review fixes), only dedented one level.
 
 use super::*;
@@ -202,9 +202,12 @@ fn an_enter_the_app_refuses_is_a_rejection_not_a_silent_skip() {
     // and report a success whose line break never happened.
     let client = SendInputClient::with_fakes(|u| Ok(u.len()), |_| Ok(0));
     assert!(matches!(
-        client.type_text("a\nb", K),
+        client.type_text("\nb", K),
         Err(InjectError::AppRejected)
     ));
+    // NR-396: with the "a" in the target already it is no longer 「nothing was typed」, or the
+    // clipboard would bring the whole text after it.
+    assert!(matches!(client.type_text("a\nb", K), Err(InjectError::SubmissionUncertain(_))));
 }
 
 // ── NR-253: the line-break keystroke is the caller's, and never a send ────
@@ -292,7 +295,7 @@ fn a_cut_shift_enter_batch_names_every_key_it_left_down() {
 
 #[test]
 fn a_cut_ctrl_v_batch_names_every_key_it_left_down() {
-    // The `send_ctrl_v` plan in clipboard_confirm.rs: Ctrl, V, V-up, Ctrl-up.
+    // The `send_ctrl_v` plan in clipboard_deliver.rs: Ctrl, V, V-up, Ctrl-up.
     let plan = [(0x11, false), (0x56, false), (0x56, true), (0x11, true)];
     assert_eq!(keys_left_down(&plan, 1), vec![0x11]);
     assert_eq!(keys_left_down(&plan, 2), vec![0x11, 0x56]);

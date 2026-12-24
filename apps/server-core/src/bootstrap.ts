@@ -45,7 +45,8 @@ import { makeWebTrialIdentities } from './auth/web-trial-identity';
 import { ANON_TOKEN_TTL_MS } from './http/web-anon-routes';
 import { randomUUID } from 'node:crypto';
 import { newToken } from './auth/token';
-import { webRoomWiring } from './bootstrap-web-room-deps';
+import { trialLimits, webRoomWiring } from './bootstrap-web-room-deps';
+import { dispatchHttp } from './http/answer';
 import { makeHttpHandler } from './http/router';
 import { composeHttpDeps } from './bootstrap-http-deps';
 import type { ActingIdentity } from './socket/wire';
@@ -57,7 +58,7 @@ import { InjectPendingRegistry } from './socket/inject-pending';
 import { makeCloudImagePolicy } from './socket/cloud-image-policy';
 import { makeSttSessionFactory } from './engine/stt-factory';
 import { AudioSessionRegistry } from './engine/audio-registry';
-import { createComposeFactory } from './compose';
+import { composeInputCapFor, createComposeFactory } from './compose';
 import { registerConnectionHandlers } from './bootstrap-connection-handlers';
 import { makeWriterSessionCloser } from './socket/session-close';
 import { makeShutdownSequence } from './shutdown';
@@ -79,10 +80,11 @@ import {
 import type { PaddleClient } from './billing/paddle/client';
 import { resolvePaddleClient } from './billing/paddle/resolve-client';
 import { log } from './log';
+import { errorPlace } from './obs/no-text';
 import { dialRoleForMode, setProcessDialRole } from './net/endpoint-dial';
 import { startLatencyReader } from './obs/latency';
 
-export const SERVER_VERSION = '0.5.6';
+export const SERVER_VERSION = '0.5.13';
 
 /** Standalone single-user identity (03 §5.5): ONE local owner, no account layer
  *  mounted, every row in the DB hers. This is the true answer in that mode, not a
@@ -421,7 +423,7 @@ export async function startServer(config: ServerConfig, overrides: BootstrapOver
   // captcha verifier: two warnings train the one reader of that log to ignore
   // it.
   const webRoom = webRoomWiring({
-    limiter: webRoomLimiter, budget: budgetPusher, trials,
+    limiter: webRoomLimiter, budget: budgetPusher, trials, quotaGuard, billing, payer: config.demoPayerUserId,
     // Card MP-1 — the guard built above (one per process) plus the registry's
     // mint. `mint` is a lambda rather than a bound method for the reason the
     // registry's other seams are: this file hands over one CAPABILITY, so a
@@ -447,6 +449,7 @@ export async function startServer(config: ServerConfig, overrides: BootstrapOver
     newToken,
     ...(overrides.now ? { now: overrides.now } : {}),
   });
+  const trial = trialLimits({ db, trials, quotaGuard, registry, uncheckedCycle: webRoom.uncheckedCycle, isReplica: nodeRuntime.nodeConfig.role === 'replica', ...(overrides.now ? { now: overrides.now } : {}) });
   const budgetHeartbeatMs = resolveBudgetHeartbeatMs();
 
   // NR-2a — the 3-day unverified grace, on the SAME two session-start sites the
@@ -581,12 +584,7 @@ export async function startServer(config: ServerConfig, overrides: BootstrapOver
     ...(overrides.now ? { now: overrides.now } : {}),
   }));
 
-  const httpServer = createServer((req, res) => {
-    if (!httpHandler(req, res)) {
-      res.writeHead(404, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ error: 'not_found' }));
-    }
-  });
+  const httpServer = createServer(dispatchHttp(httpHandler)); // every request gets an answer
 
   // saas: verify the optional handshake JWT (auth:{jwt}) with the same secret the
   // REST routes sign with. Absent in standalone → the account path is inert.
@@ -679,7 +677,7 @@ export async function startServer(config: ServerConfig, overrides: BootstrapOver
   // WP-R1-4: the compose/scenario pipeline (controller-wired seam).
   // M6: `usage` is the SAME tracker the handlers meter through — the scenario-
   // inference LLM call records into the single llm bucket (owner ruling ⑨).
-  const composeFactory = createComposeFactory({ settings: db.settings, usage: usageTracker });
+  const composeFactory = createComposeFactory({ settings: db.settings, usage: usageTracker, inputCap: composeInputCapFor(config.mode) });
 
   // 2026-09-09 — moved VERBATIM to bootstrap-connection-handlers.ts
   // (800-line cap). Same behaviour, same comments, one call site.
@@ -693,6 +691,7 @@ export async function startServer(config: ServerConfig, overrides: BootstrapOver
     io, config, expiryClock, authService, registerLimiter, qrGrants, db, nodeRuntime, nodeHostMap,
     budgetPusher, registry, store, resolveActingUser, releaseSuppression, pairLimiter, quotaGuard,
     webTrial, // card R-1
+    trial,
     usageTracker, audioRegistry, budgetHeartbeatMs, sttSessionFactory, verificationGraceGuard,
     composeFactory, injectPending, cloudImages, grantPending, grantLimiter, sessions,
     ...(overrides.now ? { now: overrides.now } : {}),
@@ -727,7 +726,7 @@ export async function startServer(config: ServerConfig, overrides: BootstrapOver
     } catch (err) {
       log.error('lan tls: could not mint or load an identity — the LAN leg stays PLAIN', {
         dir: config.lanTls.dir,
-        error: err instanceof Error ? err.message : String(err),
+        error: errorPlace(err),
       });
     }
   }

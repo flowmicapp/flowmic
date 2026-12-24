@@ -117,6 +117,9 @@ export interface SttSessionDeps {
    *  engine/stt-session-receipt.ts: identifiers present and `attempt_kind` not
    *  `'live'`). Read ONLY by [[segmentKeepsPreSeg1Contract]]. */
   recoveryLeg?: boolean;
+  /** The person let go: [receivedMs] of sound arrived, and settle charges at most that.
+   *  Called when `finish()` begins, before anything is waited for. */
+  onStopped?: (receivedMs: number) => void;
   /** The ONE recordSttUsage seam — called exactly once at settle.
    *
    *  🔴 A2-5 widened it with a THIRD argument, `chars`, and the widening is the

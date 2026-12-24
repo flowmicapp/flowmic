@@ -232,7 +232,7 @@ Future<ImageSendFailure?> _pickAndSendBatch(
       detail: '${e.pickedCount}',
     );
   } on Object catch (e) {
-    diag('image.picker_failed', <String, Object?>{'detail': e.toString()});
+    diag('image.picker_failed', <String, Object?>{'error': diagFault(e)});
     return c._raise(ImageSendFailure.pickerFailed, detail: e.toString());
   } finally {
     if (c._sendEpoch == myEpoch) {
@@ -537,7 +537,7 @@ Future<_BatchEmitResult> _emitOneBatchPicture(
   } on Object catch (e) {
     diag('image.batch_read_failed', <String, Object?>{
       'index': index,
-      'detail': e.toString(),
+      'error': diagFault(e),
     });
     return _BatchEmitResult.failed();
   }

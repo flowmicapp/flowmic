@@ -65,6 +65,7 @@ import type { SiteCountsRepo } from '../db/repos/site-counts.repo';
 import { SITE_TOTAL_DIM, SITE_TOTAL_VALUE } from '../db/repos/site-counts.repo';
 import { utcDay } from '../site/sanitize';
 import { log } from '../log';
+import { errorPlace } from '../obs/no-text';
 import { accountFromBearer, accountUserFromBearer } from './account-auth';
 import { clientIpFromRequest } from './trusted-proxy';
 import { MailNotConfiguredError, type EmailVerificationMailer } from '../mail';
@@ -72,6 +73,7 @@ import type { EmailVerificationRepo } from '../db/repos/email-verification.repo'
 import type { SettingsRepo } from '../db/repos/settings.repo';
 import { mintVerification, sendVerificationMail, storeVerification } from '../auth/verification-issue';
 import { guardRegistrationSurge, type RegistrationSurgeGate } from '../auth/registration-surge';
+import { answering, jsonObject } from './answer';
 
 export interface AuthRoutesDeps {
   service: AuthService;
@@ -201,7 +203,7 @@ async function dispatchRegistrationVerification(
         user_id: userId,
         code: err instanceof MailNotConfiguredError ? err.code : 'MAIL_SEND_FAILED',
         transport: wire.mailer.id,
-        reason: err instanceof Error ? err.message : String(err),
+        reason: errorPlace(err),
       },
     );
     return;
@@ -231,11 +233,7 @@ function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
     });
     req.on('end', () => {
       if (raw.trim() === '') return resolve({});
-      try {
-        resolve(JSON.parse(raw) as Record<string, unknown>);
-      } catch {
-        resolve({});
-      }
+      resolve(jsonObject(raw));
     });
     req.on('error', () => resolve({}));
   });
@@ -272,7 +270,7 @@ export function tryHandleAuthRoutes(req: IncomingMessage, res: ServerResponse, d
   const method = req.method ?? 'GET';
 
   if (url === '/api/register' && method === 'POST') {
-    void (async (): Promise<void> => {
+    answering(res, async (): Promise<void> => {
       const ip = clientIp(req);
       if (!deps.limiter.check(ip).allowed) return sendJson(res, 429, { error: 'REGISTER_RATE_LIMITED' });
       deps.limiter.record(ip);
@@ -402,15 +400,15 @@ export function tryHandleAuthRoutes(req: IncomingMessage, res: ServerResponse, d
         // the CALLER's own input (a validation complaint) and stays wire-visible
         // on purpose. Code unchanged (SETTINGS_SYNC_FAIL) — a rename here would
         // collide with the separately-ledgered owner ruling on that code.
-        log.error('auth: POST /api/register failed unexpectedly', { error: err instanceof Error ? err.message : String(err) });
+        log.error('auth: POST /api/register failed unexpectedly', { error: errorPlace(err) });
         sendJson(res, 500, { error: 'SETTINGS_SYNC_FAIL', message: 'internal error' });
       }
-    })();
+    });
     return true;
   }
 
   if (url === '/api/login' && method === 'POST') {
-    void (async (): Promise<void> => {
+    answering(res, async (): Promise<void> => {
       const ip = clientIp(req);
       if (!deps.limiter.check(ip).allowed) return sendJson(res, 429, { error: 'REGISTER_RATE_LIMITED' });
       deps.limiter.record(ip);
@@ -426,7 +424,7 @@ export function tryHandleAuthRoutes(req: IncomingMessage, res: ServerResponse, d
       deps.service.recordSignIn(user);
       bumpAuthConversion(deps, 'login_ok');
       sendJson(res, 200, { token: issued.token, user: deps.service.publicUser(user) });
-    })();
+    });
     return true;
   }
 
@@ -489,7 +487,7 @@ export function tryHandleAuthRoutes(req: IncomingMessage, res: ServerResponse, d
   if (url === '/api/auth/qr-exchange' && method === 'POST') {
     if (!deps.qrGrants) return false;
     const grants = deps.qrGrants;
-    void (async (): Promise<void> => {
+    answering(res, async (): Promise<void> => {
       // Same shared per-IP budget as /api/login and the socket arm — a nonce
       // endpoint is not an unthrottled guessing surface just because guessing it
       // is infeasible.
@@ -515,7 +513,7 @@ export function tryHandleAuthRoutes(req: IncomingMessage, res: ServerResponse, d
       // Byte-identical to /api/login's success body, so the desktop stores the
       // token through exactly the path a pasted Cloud Key already takes.
       sendJson(res, 200, { token: issued.token, user: deps.service.publicUser(user) });
-    })();
+    });
     return true;
   }
 

@@ -78,7 +78,7 @@ Future<void> _writeTombstone(RetainedAudioStore store, String? session) async {
   } on Object catch (e) {
     diag('audio.retained.tombstone_failed', <String, Object?>{
       'session': key,
-      'error': '$e',
+      'error': diagFault(e),
     });
     return;
   }

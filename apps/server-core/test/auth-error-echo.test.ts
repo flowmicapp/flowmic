@@ -110,7 +110,7 @@ describe('fix-011: POST /api/register — the 500 path stops echoing internal er
     vi.restoreAllMocks();
   });
 
-  it('🔴 unexpected throw ⇒ 500 with a generic body, AND (positive control) the real detail still reaches log.error', async () => {
+  it('🔴 unexpected throw ⇒ 500 with a generic body, AND (positive control) the failure still reaches log.error', async () => {
     const errors = vi.spyOn(log, 'error').mockImplementation(() => undefined);
     const captured = await postRegister(
       depsWithRegister(async () => { throw new Error(INTERNAL_DETAIL); }),
@@ -127,18 +127,17 @@ describe('fix-011: POST /api/register — the 500 path stops echoing internal er
     // ② The positive control the card requires, in the SAME test: a negative
     // assertion alone cannot tell "we stopped leaking it" apart from "we
     // stopped recording it". This proves the detail was RELOCATED, not
-    // deleted — it still reaches the operator-only log sink, verbatim.
+    // deleted. Since NR-370 the log names the kind and the place, not the
+    // sentence: no log repeats an exception's words.
     expect(errors).toHaveBeenCalledTimes(1);
     const [msg, fields] = errors.mock.calls[0] as [string, Record<string, unknown>];
     expect(msg).toContain('POST /api/register');
-    expect(fields).toMatchObject({ error: INTERNAL_DETAIL });
+    expect(fields.error).toMatch(/^Error at .*auth-error-echo\.test\.ts:\d+/);
+    expect(JSON.stringify(fields)).not.toContain(INTERNAL_DETAIL);
   });
 
   it('a non-Error throw (e.g. a rejected plain string) is handled the same way', async () => {
-    // Exercises the `String(err)` half of the `err instanceof Error ? … :
-    // String(err)` ternary that both the response and the log line went
-    // through before this fix, and still go through now (just to different
-    // destinations).
+    // A thrown string has no kind and no place, so the log says only that.
     const errors = vi.spyOn(log, 'error').mockImplementation(() => undefined);
     const captured = await postRegister(
       depsWithRegister(async () => { throw INTERNAL_DETAIL; }),
@@ -149,7 +148,7 @@ describe('fix-011: POST /api/register — the 500 path stops echoing internal er
     expect(JSON.stringify(captured.body)).not.toContain(INTERNAL_DETAIL);
     expect(errors).toHaveBeenCalledTimes(1);
     const [, fields] = errors.mock.calls[0] as [string, Record<string, unknown>];
-    expect(fields).toMatchObject({ error: INTERNAL_DETAIL });
+    expect(fields.error).toBe('thrown string');
   });
 
   it('control: the neighbouring 400 validation path is UNTOUCHED — same code, message still wire-visible, nothing logged', async () => {

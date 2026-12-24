@@ -58,6 +58,8 @@ import { readJsonBody, sendJson, str } from './console-http';
 import { clientIpFromRequest } from './trusted-proxy';
 import { guardRegistrationSurge, type RegistrationSurgeGate } from '../auth/registration-surge';
 import { log } from '../log';
+import { errorPlace } from '../obs/no-text';
+import { answering } from './answer';
 
 /** Exported for the tests — a hand-copied literal in a test could drift into
  *  passing against a route nobody serves (the EMAIL_VERIFICATION_*_PATH
@@ -120,10 +122,10 @@ class GoogleEmailUnverifiedError extends Error {
  *
  * 🔴 WHY IT IS AN EXCEPTION FROM INSIDE `resolveAccount` RATHER THAN A CHECK AT
  * THE DOOR, which is where it used to live and where it caused a production
- * lockout on 2026-09-07 (NY origin, ip 183.158.73.135: two
- * `auth: account minted` lines at 04:06:35Z and 04:07:08Z spent the address's
- * two daily slots, then `google login: account creation refused` at 04:59:14Z
- * and 05:40:19Z refused an account that had existed since 2026-08-14). The door
+ * lockout on 2026-09-07 (say the address was 203.0.113.7: two
+ * `auth: account minted` lines spent the address's two daily slots, then
+ * `google login: account creation refused` turned away, twice, an account that
+ * had existed for weeks and was creating nothing). The door
  * does not know -- and cannot know without verifying the token -- whether the
  * request in front of it will CREATE an account or merely sign an existing one
  * in. Refusing there refuses both, so a per-IP ACCOUNT-CREATION budget spent by
@@ -397,7 +399,7 @@ export function tryHandleGoogleAuthRoutes(
   const url = req.url ?? '/';
   if (url !== GOOGLE_LOGIN_PATH || (req.method ?? 'GET') !== 'POST') return false;
 
-  void (async (): Promise<void> => {
+  answering(res, async (): Promise<void> => {
     const now = deps.now ?? Date.now;
     // The shared per-IP window, keyed by the SAME derivation its two siblings
     // use (http/trusted-proxy.ts — behind nginx every peer is 127.0.0.1, so the
@@ -453,7 +455,7 @@ export function tryHandleGoogleAuthRoutes(
         // The reason string goes to the operator log and NOT onto the wire: an
         // anonymous caller learning exactly which check failed is being handed a
         // tuning signal for the next attempt.
-        log.warn('google login: credential refused', { code: err.code, reason: err.message });
+        log.warn('google login: credential refused', { code: err.code, reason: errorPlace(err) });
         return sendJson(res, 401, { error: err.code });
       }
       // Neither: the key endpoint was unreachable, or its answer was nonsense.
@@ -462,7 +464,7 @@ export function tryHandleGoogleAuthRoutes(
       // bad here is the "no silent failure" red line in its second direction —
       // not swallowing a failure, but describing it as somebody else's.
       log.error('google login: could not verify (our side failed)', {
-        error: err instanceof Error ? err.message : String(err),
+        error: errorPlace(err),
       });
       return sendJson(res, 502, { error: GOOGLE_LOGIN_FAILED });
     }
@@ -487,7 +489,7 @@ export function tryHandleGoogleAuthRoutes(
       if (err instanceof GoogleEmailUnverifiedError) {
         // Genuine token, unusable identity. 403 rather than 401: the credential
         // was accepted, the account it points at is the thing we will not open.
-        log.warn('google login: refused, no verified email claim', { reason: err.message });
+        log.warn('google login: refused, no verified email claim', { reason: errorPlace(err) });
         return sendJson(res, 403, { error: GOOGLE_EMAIL_UNVERIFIED });
       }
       // The only other typed failure reachable here is the partial UNIQUE index
@@ -497,7 +499,7 @@ export function tryHandleGoogleAuthRoutes(
       // anonymous-reachable and sqlite text is fingerprinting material
       // (auth-routes.ts fix-011).
       log.error('google login: account resolution failed', {
-        error: err instanceof Error ? err.message : String(err),
+        error: errorPlace(err),
         ...(err instanceof UserConstraintError ? { field: err.field } : {}),
       });
       return sendJson(res, 500, { error: GOOGLE_LOGIN_FAILED });
@@ -559,6 +561,6 @@ export function tryHandleGoogleAuthRoutes(
       token: issued.token,
       user: deps.service.publicUser(resolution.user),
     });
-  })();
+  });
   return true;
 }

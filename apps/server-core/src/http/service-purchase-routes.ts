@@ -46,6 +46,8 @@ import { sendJson } from './console-http';
 import { readBounded } from './body';
 import type { RefundOrigin, ServiceRefundOutcome } from '../billing/service-refund';
 import { log } from '../log';
+import { errorPlace } from '../obs/no-text';
+import { answering } from './answer';
 
 /** HTTP-LOCAL error strings, not protocol `ErrorCode`s — the same choice every
  *  other route in this directory made, for the reason stated in
@@ -255,7 +257,7 @@ export function tryHandleServicePurchaseRoutes(
     // billing-routes.ts takes for cancel/resume and for the same reason: this is
     // the exit, not a product feature, and a person whose mailbox died or whose
     // account was restricted is still owed their money.
-    void (async (): Promise<void> => {
+    answering(res, async (): Promise<void> => {
       const refunder = deps.refund;
       if (refunder === undefined) {
         sendJson(res, 503, { error: SERVICE_NOT_AVAILABLE });
@@ -329,7 +331,7 @@ export function tryHandleServicePurchaseRoutes(
           log.error('service withdrawal: the acknowledgement could not be delivered', {
             order_id: orderId,
             user_id: user.id,
-            reason: err instanceof Error ? err.message : String(err),
+            reason: errorPlace(err),
             duty: 'CRD art. 11(3) acknowledgement is now OUTSTANDING and must be sent by hand',
           });
         }
@@ -349,11 +351,11 @@ export function tryHandleServicePurchaseRoutes(
         provider_status: out.providerStatus,
         settles_via_webhook: true,
       });
-    })();
+    });
     return true;
   }
 
-  void (async (): Promise<void> => {
+  answering(res, () => (async (): Promise<void> => {
     const creem = deps.creem;
     const productId = deps.productId;
     if (creem === undefined || productId === undefined || productId === '') {
@@ -412,13 +414,13 @@ export function tryHandleServicePurchaseRoutes(
     log.info('service checkout created', { user_id: user.id, request_id: requestId, checkout_id: out.data.id });
     sendJson(res, 200, { checkout_url: out.data.checkout_url, terms_version: GUIDED_SETUP_CONSENT_VERSION });
   })().catch((e) => {
-    log.warn('service checkout route failed', { error: String(e) });
+    log.warn('service checkout route failed', { error: errorPlace(e) });
     try {
       sendJson(res, 500, { error: SERVICE_CHECKOUT_FAILED });
     } catch {
       /* headers already sent */
     }
-  });
+  }));
 
   return true;
 }

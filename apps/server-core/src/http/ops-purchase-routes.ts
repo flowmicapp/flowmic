@@ -86,9 +86,9 @@ import { PROMISED_DEADLINES } from '../billing/guided-setup';
 import type { ServiceMailer } from '../mail/service-mailer';
 import type { UserRepo } from '../db/repos/user.repo';
 import { log } from '../log';
+import { errorPlace } from '../obs/no-text';
 import { toOperatorRow } from './ops-purchase-view';
-
-
+import { answering } from './answer';
 
 /** The two route literals this module serves. Written out here AND inline in
  *  the `if` conditions below: the coverage guard derives what a file serves by
@@ -352,7 +352,7 @@ async function noticeAfterDelivery(
     log.error('ops: the setup completion notice could not be delivered', {
       order_id: row.order_id,
       transport: mailer.id,
-      reason: err instanceof Error ? err.message : String(err),
+      reason: errorPlace(err),
       consequence: 'completion_notice_at stays null; the buyer has not been told and must be emailed by hand',
     });
     return { sent: false, why: 'send_failed' };
@@ -418,7 +418,7 @@ function auditAdvanceRaceLost(
         actor: input.actor,
         target: input.orderId,
         intent: notAppliedActionFor(input.target),
-        reason: err instanceof Error ? err.message : String(err),
+        reason: errorPlace(err),
       },
     );
   }
@@ -486,7 +486,7 @@ export function tryHandleOpsPurchaseRoutes(
       return true;
     }
     const actor = who.userId;
-    void (async (): Promise<void> => {
+    answering(res, async (): Promise<void> => {
       const body = await readJsonBody(req);
       const orderId = str(body.order_id).trim();
       if (orderId === '') return refuseBadRequest(res, 'order_id required');
@@ -612,7 +612,7 @@ export function tryHandleOpsPurchaseRoutes(
           actor,
           target: row.order_id,
           intent: actionFor(target),
-          reason: err instanceof Error ? err.message : String(err),
+          reason: errorPlace(err),
         });
         sendJson(res, 503, {
           error: PURCHASE_NOT_RECORDED,
@@ -702,7 +702,7 @@ export function tryHandleOpsPurchaseRoutes(
           ? { notice_sent: notice.sent, ...(notice.why === null ? {} : { notice_failed: notice.why }) }
           : {}),
       });
-    })();
+    });
     return true;
   }
 
@@ -724,7 +724,7 @@ export function tryHandleOpsPurchaseRoutes(
       return true;
     }
     const actor = who.userId;
-    void (async (): Promise<void> => {
+    answering(res, async (): Promise<void> => {
       const refunder = deps.refund;
       if (refunder === undefined) {
         // No outbound client on this deployment. Named, not a 500: the request
@@ -761,7 +761,7 @@ export function tryHandleOpsPurchaseRoutes(
           route: PURCHASES_REFUND_ROUTE,
           actor,
           target: orderId,
-          reason: err instanceof Error ? err.message : String(err),
+          reason: errorPlace(err),
         });
         sendJson(res, 503, {
           error: PURCHASE_NOT_RECORDED,
@@ -789,7 +789,7 @@ export function tryHandleOpsPurchaseRoutes(
         provider_status: out.providerStatus,
         settles_via_webhook: true,
       });
-    })();
+    });
     return true;
   }
 

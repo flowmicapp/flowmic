@@ -72,12 +72,12 @@ const String _srv = '../server-core/src';
 /// the ack), or that the phone raises itself into the same failure frame.
 const List<_ComposeCode> _composePathCodes = <_ComposeCode>[
   _ComposeCode('AUTH_TOKEN_INVALID', _Face.arm,
-      'socket/handlers/compose.handler.ts:123', '$_srv/socket/handlers/compose.handler.ts'),
+      'socket/handlers/compose.handler.ts:128', '$_srv/socket/handlers/compose.handler.ts'),
   _ComposeCode('LLM_INVALID_MODEL', _Face.arm,
-      'socket/handlers/compose.handler.ts:132 · compose/llm-config.ts:56,77,80,83,217,220',
+      'socket/handlers/compose.handler.ts:137 · compose/llm-config.ts:56,77,80,83,217,220',
       '$_srv/socket/handlers/compose.handler.ts'),
   _ComposeCode('WEB_EVENT_NOT_ALLOWED', _Face.arm,
-      'socket/handlers/compose.handler.ts:169', '$_srv/socket/handlers/compose.handler.ts'),
+      'socket/handlers/compose.handler.ts:174', '$_srv/socket/handlers/compose.handler.ts'),
   _ComposeCode('EMAIL_VERIFY_GRACE_EXPIRED', _Face.arm,
       'auth/verification-grace.ts:293', '$_srv/auth/verification-grace.ts'),
   _ComposeCode('QUOTA_EXCEEDED', _Face.arm,

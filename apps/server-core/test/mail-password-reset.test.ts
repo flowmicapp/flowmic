@@ -63,11 +63,11 @@ function recordingProvider(): { provider: MailProvider; sent: MailMessage[] } {
 }
 
 /** A transport that refuses, the way a vendor refuses: it throws. */
-function throwingProvider(reason: string): MailProvider {
+function throwingProvider(reason: string, status?: number): MailProvider {
   return {
     id: 'fake-throwing',
     send(): Promise<void> {
-      return Promise.reject(new Error(reason));
+      return Promise.reject(Object.assign(new Error(reason), status === undefined ? {} : { status })); // resend.ts sets it
     },
   };
 }
@@ -229,7 +229,7 @@ describe('MAIL-1 ②: the failure direction is NAMED, and never claims success',
   it('a provider that throws → one ERROR line naming MAIL_SEND_FAILED, and NO 「dispatched」 line', async () => {
     const errors = vi.spyOn(log, 'error').mockImplementation(() => undefined);
     const infos = vi.spyOn(log, 'info').mockImplementation(() => undefined);
-    const url = await saasServer(throwingProvider('resend: refused the message with HTTP 422 Unprocessable'));
+    const url = await saasServer(throwingProvider('resend: refused the message with HTTP 422 Unprocessable', 422));
     await register(url, 'fails@mail.test');
 
     const res = await postRaw(`${url}/api/password/forgot`, { email: 'fails@mail.test' });
@@ -250,7 +250,9 @@ describe('MAIL-1 ②: the failure direction is NAMED, and never claims success',
     expect(msg).toContain('nobody carried it');
     expect(fields.code).toBe('MAIL_SEND_FAILED');
     expect(fields.transport).toBe('fake-throwing');
-    expect(fields.reason).toContain('422');
+    // The number, not the provider's sentence: that one can quote the address (NR-370).
+    expect(fields.reason).toContain('status=422');
+    expect(String(fields.reason)).not.toContain('Unprocessable');
     // 🔴 …and it must not ALSO have said it worked. Without this, a route that
     // logged both lines would pass every assertion above.
     expect(infos.mock.calls.some(([m]) => String(m).includes('dispatched'))).toBe(false);
@@ -281,7 +283,7 @@ describe('MAIL-1 ②: the failure direction is NAMED, and never claims success',
     expect(line).not.toMatch(/\bsent\b|\bdelivered\b/);
   });
 
-  it('an UNCONFIGURED deployment fails by name (MAIL_NOT_CONFIGURED) and names the env keys', async () => {
+  it('an UNCONFIGURED deployment fails by name (MAIL_NOT_CONFIGURED), in the code and in the reason', async () => {
     // This is the case a no-op mailer would have made invisible: the deployment
     // cannot send anything, and the ONLY place that says so is this line.
     const errors = vi.spyOn(log, 'error').mockImplementation(() => undefined);
@@ -299,8 +301,9 @@ describe('MAIL-1 ②: the failure direction is NAMED, and never claims success',
     // an operator goes to find out which it was.
     expect(fields.code).toBe('MAIL_NOT_CONFIGURED');
     expect(fields.transport).toBe('unconfigured');
-    expect(String(fields.reason)).toContain('FLOWMIC_MAIL_ENABLED');
-    expect(String(fields.reason)).toContain('FLOWMIC_MAIL_RESET_BASE_URL');
+    // Which env keys: the boot line says so (mail/index.ts, `missing:`); this line
+    // names the kind of failure and the place, never a sentence (NR-370).
+    expect(String(fields.reason)).toMatch(/^MailNotConfiguredError MAIL_NOT_CONFIGURED at .*unconfigured\.ts/);
   });
 });
 

@@ -384,6 +384,18 @@ mixin PairingStrings on AppStringsLeaves {
       // the rest of this code's copy.
       case 'NODE_IS_REPLICA':
         return _lfPairError__18;
+      // NR-408 (doc 15 §3.2) — pairing answers this code in one place only: the
+      // trial room of our own site, for a connection without an account, when the
+      // free time all visitors share is used up. This app presents no account
+      // when it pairs from a code or a link, signed in or not (`jwt` in
+      // ptt_pair.dart), so a 「sign in」 here would send people nowhere (server-core
+      // `mobile.handler.ts` 「trial pairing refused」, `trial-speech-pool.ts`
+      // `spent()`). A visitor's own two minutes are asked on `audio:start` and
+      // never here. The first sentence is the website's own for the same fact
+      // (try-panel-copy.ts `spent`), the second says what to do. No day is
+      // promised, because one of the three shared limits runs for a whole cycle.
+      case 'QUOTA_EXCEEDED':
+        return _lfPairError__19;
       // F1 (2026-08-12) — 「限制使用」("usage restricted") reaches the phone as
       // of this round: the
       // socket admission gates (`mobile:pair` in all three shapes, and

@@ -47,6 +47,7 @@
 //     secret would invite somebody to serve one from the other.
 
 import { log } from '../log';
+import { errorPlace } from '../obs/no-text';
 
 /** Cloudflare's server-side verification endpoint. */
 export const TURNSTILE_VERIFY_URL = 'https://challenges.cloudflare.com/turnstile/v0/siteverify';
@@ -168,7 +169,7 @@ export function makeTurnstileVerifier(deps: {
       } catch (err) {
         log.error('captcha: siteverify unreachable — treating as NOT verified', {
           provider: 'turnstile',
-          reason: err instanceof Error ? err.message : String(err),
+          reason: errorPlace(err),
         });
         return false;
       }

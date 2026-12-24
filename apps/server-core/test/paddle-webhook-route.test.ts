@@ -141,6 +141,7 @@ function world(over: { mode?: 'saas' | 'standalone'; enabled?: boolean } = {}) {
             webhook: {
               adapter: paddleAdapter,
               repo: db.billing,
+              transact: db.transact,
               users: db.users,
               secret: cfg.paddle.webhookSecret ?? '',
               toleranceSec: cfg.paddle.toleranceSec,
@@ -268,7 +269,7 @@ describe('① 🔴 mounting', () => {
       paddle: {
         webhook: {
           adapter: paddleAdapter,
-          repo: db.billing, users: db.users, secret: SECRET, toleranceSec: 5,
+          repo: db.billing, transact: db.transact, users: db.users, secret: SECRET, toleranceSec: 5,
           priceTiers: { [PRICE_PRO]: 'pro' }, now: () => NOW_MS,
         },
       },

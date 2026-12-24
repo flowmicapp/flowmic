@@ -25,6 +25,7 @@ import { log } from '../src/log';
 import { vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { makeUsageRepo } from '../src/db/repos/usage.repo';
 import { createDbConnection, type DbConnection } from '../src/db/connection';
 import { deriveKey } from '../src/auth/crypto';
 import { makeAuthService, type AuthService } from '../src/auth/auth-service';
@@ -74,6 +75,7 @@ function makeAnonDeps(over: Partial<WebAnonRoutesDeps> = {}): WebAnonRoutesDeps 
     trials,
     limiter: new RegisterRateLimiter({ now: () => now, maxAttempts: 5, windowMs: 60_000 }),
     ipSalt: 'test-salt',
+    pool: () => 'ok',
     activeDemoRooms: () => trials.liveRooms(now),
     allowLocalhost: true,
     now: () => now,
@@ -317,10 +319,7 @@ describe('the caps', () => {
     expect(third.status).toBe(200);
     // Now put a real minute on the ONE meter this server has.
     const anonId = db.users.listAll()[0]!.id;
-    db.raw.prepare(
-      `INSERT INTO usage_records (user_id, month, stt_minutes, llm_tokens_in, llm_tokens_out, updated_at)
-       VALUES (?,?,?,0,0,?)`,
-    ).run(anonId, '2026-09-09', 1, new Date(now).toISOString());
+    makeUsageRepo(db.raw, () => now).increment(anonId, '2026-09-09', { stt_minutes: 1 });
     const fourth = await mint();
     expect(fourth.status).toBe(503);
     expect(fourth.json.error).toBe('WEB_DEMO_UNAVAILABLE');

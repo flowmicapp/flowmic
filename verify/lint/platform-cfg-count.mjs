@@ -148,13 +148,19 @@ const EXPECTED = {
   // rc-desktop-fixes (2026-11-07): server.js search order moved into the
   // platform-neutral sidecar/server_dirs.rs, so three Linux attributes are gone
   // (58 -> 55). Proof is the Ubuntu run with .deb and portable side by side.
-  'cfg(target_os = "linux")': 55,
-  'cfg(not(target_os = "linux"))': 18,
+  // 2026-12-23 (NR-388, the Windows paste answers before it gives the clipboard back): linux
+  // 55 -> 56 (`clipboard_paste.rs::for_target` hands the target on where there is one) and
+  // not-linux 18 -> 16 (the paste hold constant and the save/restore imports are macOS's and
+  // Linux's only now). Ran on Ubuntu 24.04: clippy `--lib --features app -- -D warnings` clean,
+  // `cargo test --lib --features app` 1261 passed, 0 failed.
+  'cfg(target_os = "linux")': 56,
+  'cfg(not(target_os = "linux"))': 16,
   // DN-2 (2026-12-16): compound 35 -> 36, `inject/text_dispatch.rs`
   // `ConsoleFlattening` carries the same `any(not(target_os = "linux"), test)`
   // gate as `type_or_paste_routed`, the one function that reads it (clippy's
   // too_many_arguments on Windows). Grouping only; no Linux branch was added.
-  'cfg linux compound': 36,
+  // 36 -> 37 (2026-12-23, NR-396): `text_dispatch.rs::is_not_typed_after`. Linux and macOS tests ran (1288 passed on the Mac).
+  'cfg linux compound': 37,
   // Non-Windows: not compiled on the lead box. These are the ones that matter.
   //
   // 23 → 24 (2026-09-02, B2-X): `portable::commands::main_window_hwnd` gained
@@ -255,7 +261,13 @@ const EXPECTED = {
   // non-Windows arm itself. Owed: `./scripts/mac-verify.sh` on flowmic-mac
   // before this fix is anything stronger than "written" — flagged in the
   // card's report.
-  'cfg(not(target_os = "windows"))': 12,
+  // 2026-12-23 (NR-388): not-windows 12 -> 14 and macos 38 -> 40, the same split of the paste
+  // hold in `inject/clipboard_paste.rs`, `clipboard_confirm.rs`, `clipboard_outcome.rs`; what
+  // macOS does is unchanged. Ran on the Mac mini (macOS 26.6.2, the working tree copied over,
+  // NOT scripts/mac-verify.sh): both clippy forms with `-D warnings` clean, `cargo test --lib`
+  // 1147 passed, with `--features app` 1262 passed, 0 failed.
+  // 14 -> 15 (2026-12-23, NR-396): `typed_text.rs::Kind::of_window`. Linux and macOS tests ran (1288 passed on the Mac).
+  'cfg(not(target_os = "windows"))': 15,
   // 9 → 11 (2026-09-02, AUD-D3 P3, machine dev-pc-a, Windows): ONE genuinely
   // new non-Windows site — `socket/credentials.rs` gained a
   // `#[cfg(unix)]`-gated test (`second_save_replaces_the_file_via_a_new_inode
@@ -310,7 +322,8 @@ const EXPECTED = {
   // asked, and the Mac had something to say.
   // ⚠️ What ran is the two clippy invocations and `cargo test --lib` above. It
   // was NOT `scripts/mac-verify.sh` and NOT `verify:delivery` — say what ran.
-  'cfg(target_os = "macos")': 38,
+  // 38 -> 40 (2026-12-23, NR-388): see `cfg(not(target_os = "windows"))` above.
+  'cfg(target_os = "macos")': 40,
   // Windows side, kept as a CONTROL. If every count collapses at once the
   // scanner broke; if only the non-Windows ones move, the code did. Those two
   // states must not produce the same verdict (the UP-7 marker lesson).
@@ -365,7 +378,11 @@ const EXPECTED = {
   // (`field_check_win_tests.rs`, `msaa_focus_tests.rs`). Type-checked on Linux via
   // `clippy-driver --target x86_64-pc-windows-msvc -D warnings` against cached
   // `windows-0.58.0` metadata; Windows runtime tests remain to be run on Windows.
-  'cfg(windows)': 96,
+  // 96 -> 97 (2026-12-23, NR-388): `shell/delivery_queue_tests.rs`. Windows-SIDE row.
+  // 97 -> 101 (2026-12-24, NR-402): `webview_env.rs` (the Windows half and one
+  // re-export) and the two call sites in `lib.rs`. Windows-SIDE row; other systems
+  // have no WebView2.
+  'cfg(windows)': 101,
   // 26 → 31 (2026-08-22): five new Windows-only sites in `inject/readback.rs` —
   // the UIA `watch`, its bounded read, the read itself, `POLL_INTERVAL` and the
   // `Duration` import. Windows-SIDE row, so it owes no Mac run; it is here as the
@@ -397,7 +414,17 @@ const EXPECTED = {
   // 33 → 34 (2026-10-14, NR-253 review): `sendinput.rs`'s Windows-only
   // `release_keys_left_down` (key-ups after a cut Shift+Enter / Ctrl+V batch).
   // Windows-SIDE row, owes no Mac run.
-  'cfg(target_os = "windows")': 34,
+  // 2026-12-23 (NR-391): 34 -> 40, inject/key_input.rs and its tests.
+  // 2026-12-23 (NR-390): 40 -> 45, the clipboard window in inject/clipboard_snapshot.rs
+  // and its tests on the real clipboard.
+  // 2026-12-23 (NR-388): 45 -> 55, the Windows paste is modules of its own
+  // (`clipboard_owner.rs`, `clipboard_deliver.rs`, `target_window.rs`) and gives the clipboard
+  // back when the app ends (`lib.rs`).
+  // 55 -> 56 (2026-12-23, NR-396): `readback.rs::box_reader`. Windows-SIDE row.
+  // 56 -> 57 (2026-12-23, NR-396): `typed_text.rs::Kind::in_front`. Windows-SIDE row.
+  // 57 -> 62 (2026-12-23, NR-396): `person_keys.rs` 4, `sendinput.rs::real_pause` 1.
+  // 62 -> 63 (2026-12-24, NR-391): `mod.rs` `clipboard_far`.
+  'cfg(target_os = "windows")': 63,
   // 5 → 6 (2026-11-05, integration of D-MKT-8 + D-MKT-5 on
   // lane/mkt-win-fixes-integration): each card bumped 4 → 5 on its own branch;
   // together they add two sites, recounted by `pnpm verify:lint` on the merged
@@ -423,7 +450,9 @@ const EXPECTED = {
   // 7 → 6 (2026-12-16, DW-2): `type_or_paste` no longer reads the console
   // window class itself; Stage 1c hands it a `ConsoleSight`, so the second
   // `cfg!(windows)` short-circuit in that call is gone. Windows-SIDE row.
-  'cfg!(windows)': 6,
+  // 6 -> 7 (2026-12-23, NR-388): `socket/inject_queue.rs` has its thread on Windows only;
+  // elsewhere the job runs on the caller's thread, as before. Windows-SIDE row.
+  'cfg!(windows)': 7,
 };
 
 // ⚠️ Still invisible after the 2026-08-12 widening — DECLARED, not silent

@@ -19,6 +19,7 @@
 // produce the opposite answer, so a future edit that collapses the distinction
 // cannot leave the suite green.
 
+import { Readable } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { makeNodeRoutes, parseNodeList, type NodeRoutesDeps } from '../src/http/node-routes';
@@ -281,13 +282,17 @@ describe('a replica refuses HTTP writes', () => {
   });
 
   // ── B7 (2026-09-02 replica gap audit) ───────────────────────────────────
-  it('🔴 does NOT 421 the phone diagnostic upload — it appends to a file, not the DB', () => {
-    // The phone dialed a regional node precisely because its writer was far or
-    // unreachable — that phone's diagnostic trail is the one this repo's
-    // root-cause method needs most, and a blanket "no writes on a replica" gate
-    // bounced it before diag-routes.ts ever saw the request.
-    const r = call('POST', '/api/diag/mobile');
-    expect(r.status).not.toBe(421);
+  it('🔴 a replica refuses the phone diagnostic upload itself (503), never with 421', async () => {
+    // NR-375: the relay takes no diagnostics on any node. The published phones
+    // have words for 503 only; 421 would read as "the computer refused it" and
+    // name a writer that refuses it too. So the exception in router.ts stays.
+    const req = Object.assign(Readable.from([Buffer.from('{"lines":["x"]}')]), { url: '/api/diag/mobile', method: 'POST', headers: {} });
+    const out = await new Promise<{ status: number; body: string }>((resolve) => {
+      let status = 0;
+      const res = { writeHead: (s: number) => { status = s; return res; }, end: (b?: string) => resolve({ status, body: b ?? '' }), setHeader: () => {} };
+      replicaHandler()(req as never, res as never);
+    });
+    expect(out).toEqual({ status: 503, body: '{"ok":false,"error":"DIAG_NO_SINK"}' });
   });
 
   it('REVERSE CONTROL — an unrelated POST to the same-looking path still 421s', () => {

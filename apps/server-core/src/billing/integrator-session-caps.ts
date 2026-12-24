@@ -72,10 +72,12 @@ export class IntegratorSessionCaps {
     return { capMs, release: (elapsedMs) => {
       if (released) return;
       released = true;
-      this.db.prepare('UPDATE integrator_visitor_days SET used_ms=used_ms-? WHERE key_id=? AND bucket=? AND day=?')
-        .run(capMs - Math.min(capMs, Math.max(0, elapsedMs)), keyId, bucket, day);
+      // The place first: if the row cannot be written the visitor loses the rest of his
+      // day, as after a crash, but the key must not lose one of its places until a restart.
       const left = (this.active.get(keyId) ?? 1) - 1;
       if (left === 0) this.active.delete(keyId); else this.active.set(keyId, left);
+      this.db.prepare('UPDATE integrator_visitor_days SET used_ms=used_ms-? WHERE key_id=? AND bucket=? AND day=?')
+        .run(capMs - Math.min(capMs, Math.max(0, elapsedMs)), keyId, bucket, day);
     } };
   }
 }

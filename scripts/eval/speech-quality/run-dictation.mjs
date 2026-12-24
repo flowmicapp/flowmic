@@ -161,7 +161,7 @@ const out = resolve(args.out);
 writeFileSync(out, JSON.stringify({ meta: { at: new Date().toISOString(), server_core_head: head, model: cfg.model } }) + '\n');
 
 await pool(jobs, Number(args.concurrency ?? 4), async (job) => {
-  product.__resetPolishCacheForTest();
+  product.__resetPolishCacheForTest?.(); // only builds before 2026-12-22 keep answers
   let candidate = null;
   const streamerFor = (protocol) => {
     const inner = product.llmStreamerFor(protocol);

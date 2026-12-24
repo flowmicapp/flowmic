@@ -60,6 +60,7 @@ import type { EngineSubscriber } from '../stt/orchestrator-types';
 import { isModelComplete } from '../stt/sherpa/model-fetch';
 import { resolveSherpaModelDir, SHERPA_REPO } from '../stt/sherpa/model-manifest';
 import { isLocalRequest, refuseNonLocal } from './local-only';
+import { answering } from './answer';
 
 /** What the probe was actually able to do — the desktop turns this into the
  *  honest caption under an empty `sample_output` (D3: never pretend a handshake
@@ -542,7 +543,7 @@ export function tryHandleProbeRoutes(
   }
   if (method !== 'POST') return false; // → the router's 404 (unknown route)
 
-  void (async (): Promise<void> => {
+  answering(res, async (): Promise<void> => {
     const body = await readJsonBody(req);
     let result: ProbeResult;
     try {
@@ -561,6 +562,6 @@ export function tryHandleProbeRoutes(
     }
     res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', ...corsHeaders(req) });
     res.end(JSON.stringify(result));
-  })();
+  });
   return true;
 }

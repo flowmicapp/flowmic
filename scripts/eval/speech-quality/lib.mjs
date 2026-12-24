@@ -159,7 +159,11 @@ export async function loadProductBundle(serverCoreDir = join(REPO, 'apps', 'serv
   const src = (rel) => join(resolve(serverCoreDir), 'src', rel).replace(/\\/g, '/');
   if (!existsSync(join(resolve(serverCoreDir), 'src', 'stt', 'stt-polish.ts'))) throw new Error(`${serverCoreDir} does not look like apps/server-core`);
   const entrySrc = [
-    `export { polishFinalText, __resetPolishCacheForTest } from '${src('stt/stt-polish')}';`,
+    `export { polishFinalText } from '${src('stt/stt-polish')}';`,
+    // Builds before 2026-12-22 kept polish answers in process; an older lane still needs the reset.
+    ...(readFileSync(join(resolve(serverCoreDir), 'src', 'stt', 'stt-polish.ts'), 'utf8').includes('export function __resetPolishCacheForTest')
+      ? [`export { __resetPolishCacheForTest } from '${src('stt/stt-polish')}';`]
+      : []),
     `export { managedLlmConfig } from '${src('compose/llm-config')}';`,
     `export { makeFinalTextPipeline } from '${src('stt/final-text-pipeline')}';`,
     `export { buildDictionaryReplacer } from '${src('compose/dictionary-replace')}';`,

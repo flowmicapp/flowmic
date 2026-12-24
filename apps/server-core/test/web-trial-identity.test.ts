@@ -195,6 +195,8 @@ function fakeLedger() {
       return out;
     },
     grantedMsFor: () => 0,
+    isUnchecked: () => false,
+    vouch: () => {},
   };
 }
 
@@ -313,7 +315,7 @@ describe('makeWebTrialIdentities — ONE identity per browser (owner §10)', () 
 
   it('a ledger that throws falls back to TODAY, loudly — never to unlimited', () => {
     const identities = makeWebTrialIdentities({
-      trials: { claim: () => { throw new Error('writer unreachable'); } },
+      trials: { claim: () => { throw new Error('writer unreachable'); }, isUnchecked: () => false, vouch: () => {} },
       mobiles: { setTrialUser: () => { throw new Error('must not be reached'); } },
       ipSalt: 's', tokenTtlMs: 1, newId: () => 'x', newToken: () => 'y',
     });

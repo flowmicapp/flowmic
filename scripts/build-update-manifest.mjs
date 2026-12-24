@@ -115,6 +115,7 @@ import {
   gateRemoteArtifacts,
   remoteVerifySkipBanner,
 } from './verify-remote-artifact.mjs';
+import { relayVerdict } from './update-manifest-relay-check.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 /** Test seam only: scripts/store-only-update-manifest.test.mjs points this at a
@@ -617,6 +618,25 @@ const manifest = {
   ...(Object.keys(storePlatforms).length > 0 ? { store_platforms: storePlatforms } : {}),
 };
 
+// Gate ④: would the relay serve this list? One row it refuses makes it answer 503
+// to every app for the whole list, so the relay's own check runs here, on the
+// exact text that is written below. See update-manifest-relay-check.mjs.
+const manifestText = `${JSON.stringify(manifest, null, 2)}\n`;
+{
+  let verdict;
+  try {
+    verdict = await relayVerdict(manifestText);
+  } catch (err) {
+    verdict = { ok: false, reason: `the check could not run: ${String(err?.message ?? err).slice(0, 300)}` };
+  }
+  if (!verdict.ok) {
+    fail(`the relay would refuse this list (${verdict.reason}), and every app would get a 503 instead of it`);
+    console.error('\n✗ 清单未生成 — fix the row named above; nothing was written.');
+    process.exit(1);
+  }
+  ok('the relay accepts this list (gate ④, its own check)');
+}
+
 if (CHECK_ONLY) {
   console.log('\n' + JSON.stringify(manifest, null, 2));
   ok('--check: manifest is generable, not written');
@@ -625,7 +645,7 @@ if (CHECK_ONLY) {
 
 // Store-only never required ./publish to exist; a normal run already refused without it.
 if (STORE_ONLY) mkdirSync(OUT, { recursive: true });
-writeFileSync(MANIFEST, `${JSON.stringify(manifest, null, 2)}\n`);
+writeFileSync(MANIFEST, manifestText);
 ok(`update-manifest.json → ${MANIFEST}`);
 
 // Say which platform is missing, rather than quietly shipping half a set.

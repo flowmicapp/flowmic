@@ -206,6 +206,10 @@ section('§1 happy path off Windows with valid attestation (MSI + zip + CLI + ma
     }
     collectScriptWithImports('build-update-manifest.mjs');
     collectScriptWithImports('adopt-artifact.mjs');
+    // The relay's own check bundles server-core's source, which this tree does not
+    // have, so the copy here is a door to the real one in this repository.
+    repoFiles['scripts/update-manifest-relay-check.mjs'] =
+      `export * from ${JSON.stringify(pathToFileURL(join(srcScripts, 'update-manifest-relay-check.mjs')).href)};\n`;
     const repoHead = initGitRepo(repo, repoFiles);
     const outsideHead = initGitRepo(outsideCwd, { 'README.md': 'decoy cwd repo\n' });
     assert.notEqual(repoHead, outsideHead);

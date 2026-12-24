@@ -178,4 +178,6 @@ export const ADDITIVE_INT_COLUMNS: Readonly<Record<string, readonly string[]>> =
   // of times, and 0 is what we counted. (Its sibling `billed_ms` is NULLABLE and needs its own step in
   // reconcileSchema: 0 there would claim 「paid nothing」, which is a different and false statement.)
   usage_effects: ['replays'],
+  // 2026-12-24: nobody was unchecked before the column existed, so 0 is true.
+  trial_speech_days: ['unchecked_ms'],
 };

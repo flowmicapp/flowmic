@@ -57,6 +57,7 @@ import { logNotCharged } from '../engine/stt-engine-failure';
 import type { ClaimBinding } from '../db/repos/usage-effects.repo';
 import type { RecordingCoverageRef } from '../db/repos/recording-coverage.repo';
 import { log } from '../log';
+import { errorPlace } from '../obs/no-text';
 import { usageEventTraceOf, type UsageEventTrace } from './usage-event-trace';
 
 export interface EngineUsageMeta {
@@ -509,7 +510,7 @@ export function makeUsageTracker(repo: UsageRepo, config: UsageTrackerConfig): U
         user_id: input.user_id,
         kind: input.kind,
         outcome: input.outcome,
-        reason: err instanceof Error ? err.message : String(err),
+        reason: errorPlace(err),
       });
     }
   }
@@ -604,7 +605,7 @@ export function makeUsageTracker(repo: UsageRepo, config: UsageTrackerConfig): U
       // what the claim or coverage left to charge. A session that is free for the bill still held a vendor stream
       // open, and counting only the charge let a visitor with any allowance left re-send one paid operation five
       // times (or catch up a paid live press) outside both the per-browser 120 s and the site-wide daily ceiling
-      // (`msUsedToday` sums these same rows). Pinned by test/trial-cap-counts-free-resends.test.ts.
+      // (`increment` writes the site's day beside the row). Pinned by test/trial-cap-counts-free-resends.test.ts.
       let capCounted = false;
       const countCap = (): void => {
         if (capCounted || engine.is_byok || principal.cap_user_id === undefined) return;

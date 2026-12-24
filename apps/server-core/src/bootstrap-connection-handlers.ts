@@ -60,6 +60,7 @@ import { registerAudioHandlers } from './socket/handlers/audio.handler';
 import { registerComposeHandlers } from './socket/handlers/compose.handler';
 import { registerRelayHandlers } from './socket/handlers/relay.handler';
 import { wrapSocketHandlers } from './error-handling';
+import type { TrialLimits } from './bootstrap-web-room-deps';
 import type { IntegratorOriginGuard } from './socket/integrator-origin';
 import type { SessionCloser } from './socket/session-close';
 
@@ -109,6 +110,8 @@ export interface ConnectionHandlerWiring {
    *  pairing spends. Built once in bootstrap (it holds the trial ledger and the
    *  process-wide IP salt), threaded like every other single instance here. */
   webTrial: WebTrialIdentities;
+  /** What a visitor without an account may use. */
+  trial: TrialLimits;
   /** NR-233 — bootstrap's one session closer; the pair legs close the sockets
    *  an in-place token rotation just orphaned. */
   sessions: Pick<SessionCloser, 'closeRotated'>;
@@ -118,7 +121,7 @@ export interface ConnectionHandlerWiring {
 export function registerConnectionHandlers(socket: Socket, deps: ConnectionHandlerWiring): void {
   const {
     io, config, expiryClock, authService, registerLimiter, qrGrants, db, nodeRuntime, nodeHostMap,
-    budgetPusher, registry, store, resolveActingUser, releaseSuppression, pairLimiter, quotaGuard, webTrial,
+    budgetPusher, registry, store, resolveActingUser, releaseSuppression, pairLimiter, quotaGuard, webTrial, trial,
     integratorKeys, integratorKeyIdForRoom, integratorOrigin,
     usageTracker, audioRegistry, budgetHeartbeatMs, sttSessionFactory, verificationGraceGuard,
     composeFactory, injectPending, cloudImages, now, grantPending, grantLimiter, sessions,
@@ -191,7 +194,7 @@ export function registerConnectionHandlers(socket: Socket, deps: ConnectionHandl
   // `resolveTokenOnWriter` is the SAME instance `authMiddleware` got above (one
   // budget, one single-flight table) and is null on the writer and on every
   // single-node deployment, so that spread is empty there.
-  registerMobileHandlers(socket, { integratorOrigin, io, budget: budgetPusher, registry, store, pairLimiter, sessions /* NR-233 */, mode: config.mode, resolveActingUser, suppression: releaseSuppression, writerOnly: nodeRuntime.writerOnly, restriction: authService, anonymousUser: anonymousRowReader(db.users) /* card W4-05 */, webTrial /* card R-1 */, demoPayerUserId: config.demoPayerUserId /* card MP-6 */, integratorKeyIdForRoom /* card MP-1 */, rowsFromReplicationPull: nodeRuntime.nodeConfig.role === 'replica', ...(nodeRuntime.resolveTokenOnWriter ? { resolveTokenOnWriter: nodeRuntime.resolveTokenOnWriter } : {}), ...(socketNodeId ? { nodeId: socketNodeId } : {}), ...(nodeRuntime.forwardUnpairMobileOnWriter /* B4, WP-6: the generic handoff's unpair_mobile verb */ ? { forwardUnpairMobile: nodeRuntime.forwardUnpairMobileOnWriter } : {}) });
+  registerMobileHandlers(socket, { integratorOrigin, io, budget: budgetPusher, registry, store, pairLimiter, sessions /* NR-233 */, mode: config.mode, resolveActingUser, suppression: releaseSuppression, writerOnly: nodeRuntime.writerOnly, restriction: authService, anonymousUser: anonymousRowReader(db.users) /* card W4-05 */, webTrial /* card R-1 */, trialSpeech: trial.speech, trials: trial.ledger, demoPayerUserId: config.demoPayerUserId /* card MP-6 */, integratorKeyIdForRoom /* card MP-1 */, rowsFromReplicationPull: nodeRuntime.nodeConfig.role === 'replica', ...(nodeRuntime.resolveTokenOnWriter ? { resolveTokenOnWriter: nodeRuntime.resolveTokenOnWriter } : {}), ...(socketNodeId ? { nodeId: socketNodeId } : {}), ...(nodeRuntime.forwardUnpairMobileOnWriter /* B4, WP-6: the generic handoff's unpair_mobile verb */ ? { forwardUnpairMobile: nodeRuntime.forwardUnpairMobileOnWriter } : {}) });
   registerSettingsHandlers(socket, { io, repo: db.settings, registry, store, writerOnly: nodeRuntime.writerOnly, ...(nodeRuntime.forwardSettingsUpdateOnWriter /* B6, WP-6: the generic handoff's settings_update verb */ ? { forwardSettingsUpdate: nodeRuntime.forwardSettingsUpdateOnWriter } : {}) });
   // (0.2.27) still registered, and now ONLY to refuse out loud: the five
   // history:* names answer HISTORY_SYNC_RETIRED. An unregistered event name is
@@ -218,6 +221,7 @@ export function registerConnectionHandlers(socket: Socket, deps: ConnectionHandl
     pcRoom,
     anonymousUser: anonymousRowReader(db.users), // + card W4-05's two demo-identity exceptions (auth/metering-principal.ts)
     integratorKeys, // card MP-1 — the third ceiling the admission gate must clear
+    trialSpeech: trial.speech,
     verificationGrace: verificationGraceGuard, // NR-2a — the SAME guard on both legs
     recoveryOps: db.recoveryOps, // card PR-2 — the operation registry (unconditional; see its type doc)
     ...(overrides.now ? { now: overrides.now } : {}),
@@ -228,6 +232,7 @@ export function registerConnectionHandlers(socket: Socket, deps: ConnectionHandl
   registerComposeHandlers(socket, {
     io, guard: quotaGuard, usageTracker, store, verificationGrace: verificationGraceGuard,
     pcRoom, // card EMB-15 — compose:start is refused in an integrator room
+    trialGate: trial.compose,
     // card MP-9 — the admission's principal rides the same seam, and for the
     // same reason: the scenario-inference call the factory schedules is metered
     // off-band, long after this socket is out of reach. `principalRefOf` is the

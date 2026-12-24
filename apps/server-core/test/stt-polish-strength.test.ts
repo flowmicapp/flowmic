@@ -2,11 +2,10 @@
 // toggle (owner ruling 2026-08-17). Three subjects, in the order of how much
 // damage getting them wrong would do:
 //
-//   1. THE CACHE KEY. The polish cache is a module-level, process-wide Map. It
-//      was keyed on `sha256(model + ' ' + text)`, which was sound only because
-//      the system prompt could not vary. This card makes it vary PER SESSION,
-//      so without a discriminator user A's smoothed text is served to user B.
-//      That is the hard precondition the card names, and it is tested first.
+//   1. ONE USER'S STRENGTH NEVER DECIDES ANOTHER USER'S TEXT. The system prompt
+//      varies PER SESSION, so an answer given to user A on `smooth` must not be
+//      what user B gets on `strict`. (Until 2026-12-22 a process-wide store of
+//      answers made that possible; nothing is stored any more.)
 //   2. THE GUARD. `checkMeaningPreserved` may be relaxed for `smooth`, but it
 //      may not be dropped — it is also the backstop against a model that obeyed
 //      an instruction smuggled into the transcript. The relaxation is one axis
@@ -15,7 +14,7 @@
 //      must still be the same object it always was, because two things outside
 //      this repo's test tree assert exactly that.
 
-import { beforeEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import type { LlmConfig, LlmProtocol } from '@flowmic/protocol';
 import { DEFAULT_POLISH_STRENGTH } from '@flowmic/protocol';
 import {
@@ -24,7 +23,6 @@ import {
   polishSystemPrompt,
   POLISH_SYSTEM_PROMPT,
   POLISH_SMOOTH_SYSTEM_PROMPT,
-  __resetPolishCacheForTest,
 } from '../src/stt/stt-polish';
 import type { LlmEvent, LlmStreamer, LlmStreamOpts } from '../src/compose/llm';
 
@@ -35,7 +33,6 @@ const CFG: LlmConfig = {
   model: 'test-model',
 };
 
-beforeEach(() => __resetPolishCacheForTest());
 
 /** A streamer that answers with `full` and records every call it saw. */
 function recordingStreamer(full: string, seen: LlmStreamOpts[]): (p: LlmProtocol) => LlmStreamer {
@@ -45,15 +42,13 @@ function recordingStreamer(full: string, seen: LlmStreamOpts[]): (p: LlmProtocol
   }) as unknown as LlmStreamer;
 }
 
-// ─── 1. the cache key: the hard precondition ────────────────────────────────
+// ─── 1. each session's own request ──────────────────────────────────────────
 
-describe('C8 cache key — a per-session prompt must not leak across sessions', () => {
-  it('🔴 the same model + the same sentence at DIFFERENT strengths do not share a cache entry', async () => {
-    // This is the defect stated as a test. Session A dictates on `smooth` and
-    // its smoothed output is cached. Session B — a DIFFERENT user, same process
-    // on the relay — dictates the identical sentence on `strict`. Before the
-    // discriminator, B was served A's rewritten text: a setting that silently
-    // does the opposite of what it says, on somebody else's content.
+describe('C8 — a per-session prompt must not leak across sessions', () => {
+  it('🔴 the same model + the same sentence at DIFFERENT strengths are two requests', async () => {
+    // Session A dictates on `smooth`; session B, a DIFFERENT user in the same
+    // relay process, dictates the identical sentence on `strict`. B must not be
+    // served A's rewritten text.
     const seenA: LlmStreamOpts[] = [];
     const a = await polishFinalText('我我想说的是明天开会', CFG, {
       strength: 'smooth',
@@ -67,29 +62,19 @@ describe('C8 cache key — a per-session prompt must not leak across sessions', 
       streamerFor: recordingStreamer('我我想说的是明天开会。', seenB),
     });
 
-    // The proof is that session B ACTUALLY CALLED THE MODEL. A cache hit would
-    // have returned A's text without a call, so asserting on the call count is
-    // asserting on the mechanism rather than on a string that could coincide.
+    // The proof is that session B ACTUALLY CALLED THE MODEL: the call count is
+    // the mechanism, a string could coincide.
     expect(seenB.length).toBe(1);
     expect(b.text).toBe('我我想说的是明天开会。');
     expect(b.text).not.toBe(a.text);
   });
 
-  it('the strict path still caches — the discriminator partitions, it does not disable', async () => {
-    // The failure mode opposite to the leak: a key so specific that nothing
-    // ever hits. Same strength + same text + same model must still be one call.
-    const seen: LlmStreamOpts[] = [];
-    const first = await polishFinalText('打开飞麦克', CFG, { streamerFor: recordingStreamer('打开FlowMic', seen) });
-    const second = await polishFinalText('打开飞麦克', CFG, { streamerFor: recordingStreamer('打开FlowMic', seen) });
-    expect(first.text).toBe(second.text);
-    expect(seen.length).toBe(1);
-  });
-
-  it('an ABSENT strength shares the strict partition — the default is not a third bucket', async () => {
+  it('an ABSENT strength sends exactly the strict request', async () => {
     const seen: LlmStreamOpts[] = [];
     await polishFinalText('打开飞麦克', CFG, { streamerFor: recordingStreamer('打开FlowMic', seen) });
     await polishFinalText('打开飞麦克', CFG, { strength: 'strict', streamerFor: recordingStreamer('打开FlowMic', seen) });
-    expect(seen.length).toBe(1);
+    expect(seen).toHaveLength(2);
+    expect([seen[1]!.system, seen[1]!.user]).toEqual([seen[0]!.system, seen[0]!.user]);
     expect(DEFAULT_POLISH_STRENGTH).toBe('strict');
   });
 });

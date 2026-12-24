@@ -222,7 +222,7 @@ Future<int> seedInstanceMachineMap({
     // 「don't merge this time + say so + try again next launch」. Never
     // rethrown: this runs after the store is already open and serving
     // history, and there is nothing here worth taking that down for.
-    diag('machine_map.seed_failed', <String, Object?>{'error': '$e'});
+    diag('machine_map.seed_failed', <String, Object?>{'error': diagFault(e)});
     return 0;
   }
 }

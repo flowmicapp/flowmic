@@ -1,10 +1,10 @@
 // Card R2 (2026-12-16) — polishFinalText hands PolishDeps.declaredForms to the
-// polish check (GuardOpts.declaredForms), on both the fresh and the cached
-// path; without it the check's options are what they were. What the check does
+// polish check (GuardOpts.declaredForms);
+// without it the check's options are what they were. What the check does
 // with the list is card R1's; this file pins only that the list arrives.
 //
 // REVERSE CONTROL (run with `npx vitest run test/heard-as-guard-input.test.ts`):
-// drop the `...(deps.declaredForms …)` spread from either checkMeaningPreserved
+// drop the `...(deps.declaredForms …)` spread from the checkMeaningPreserved
 // call in src/stt/stt-polish.ts ⇒ red.
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -23,7 +23,7 @@ vi.mock('../src/stt/stt-polish-guard', async (importOriginal) => {
   };
 });
 
-import { __resetPolishCacheForTest, polishFinalText } from '../src/stt/stt-polish';
+import { polishFinalText } from '../src/stt/stt-polish';
 
 const CFG: LlmConfig = { protocol: 'openai-compatible', endpoint: 'http://test.invalid/v1', api_key: 'EMPTY', model: 'test-model' };
 const streamerFor = () => async function* (): AsyncGenerator<LlmEvent> {
@@ -32,9 +32,9 @@ const streamerFor = () => async function* (): AsyncGenerator<LlmEvent> {
 const FORMS = [{ term: 'Creem', aliases: [], heardAs: ['cream'] }];
 
 describe('declared wrong forms reach the polish check', () => {
-  beforeEach(() => { __resetPolishCacheForTest(); seen.opts.length = 0; });
+  beforeEach(() => { seen.opts.length = 0; });
 
-  it('fresh call, then the cached call, both carry declaredForms', async () => {
+  it('every call carries declaredForms, the same sentence again included', async () => {
     await polishFinalText('用cream收款', CFG, { streamerFor, protectedTerms: ['Creem'], declaredForms: FORMS });
     await polishFinalText('用cream收款', CFG, { streamerFor, protectedTerms: ['Creem'], declaredForms: FORMS });
     expect(seen.opts.length).toBe(2);

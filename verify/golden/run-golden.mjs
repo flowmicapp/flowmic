@@ -197,6 +197,7 @@ import { G32 } from './g32-continuous-minutes-cap.mjs';
 import { G33 } from './g33-control-key-receipt.mjs';
 import { G34 } from './g34-trial-cap-enforced.mjs';
 import { G35 } from './g35-engine-failure-not-charged.mjs';
+import { G36 } from './g36-production-node.mjs';
 
 // `AUDIO` left with G10 (card G10-TIMING) — it was this file's only reader.
 
@@ -581,6 +582,7 @@ const GOLDEN = [
   // NR-138 item 5 — an engine failure with no usable transcript is not charged, through the built relay and a
   // real engine that refuses; its positive control is the same account answered and charged.
   G35,
+  G36, // on the Node of the production relays (production-node.mjs)
 ];
 
 async function main() {

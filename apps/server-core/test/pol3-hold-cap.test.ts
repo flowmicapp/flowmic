@@ -8,7 +8,6 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { log } from '../src/log';
-import { __resetPolishCacheForTest } from '../src/stt/stt-polish';
 import { SEGMENT_HOLD_CAP_MS } from '../src/engine/stt-session-units';
 import { contextOf, press, scriptedLlm, sleep, type Reply } from './pol3-harness';
 
@@ -23,7 +22,7 @@ describe('card POL-3 — stage 1 waits at most SEGMENT_HOLD_CAP_MS', () => {
   const infos: { msg: string; fields: Record<string, unknown> }[] = [];
   const warns: { msg: string; fields: Record<string, unknown> }[] = [];
   beforeEach(() => {
-    __resetPolishCacheForTest(); infos.splice(0); warns.splice(0);
+    infos.splice(0); warns.splice(0);
     vi.spyOn(log, 'info').mockImplementation((msg: string, fields?: Record<string, unknown>) => { infos.push({ msg, fields: fields ?? {} }); });
     vi.spyOn(log, 'warn').mockImplementation((msg: string, fields?: Record<string, unknown>) => { warns.push({ msg, fields: fields ?? {} }); });
   });

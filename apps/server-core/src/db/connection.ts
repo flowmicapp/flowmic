@@ -51,6 +51,7 @@ import { makeSiteCountsRepo, type SiteCountsRepo } from './repos/site-counts.rep
 import { makeRecoveryOperationsRepo, type RecoveryOperationsRepo } from './repos/recovery-operations.repo';
 import { makeUsageEffectLedger, type UsageEffectLedger } from './repos/usage-effects.repo';
 import { makeRecordingCoverageStore } from './repos/recording-coverage.repo';
+import { makeTrialComposeCallsRepo, type TrialComposeCallsRepo } from './repos/trial-compose-calls.repo';
 import { makeTrialArchiveRepo, type TrialArchiveRepo } from './repos/trial-archive.repo';
 import { makeUsageArchiveRepo, type UsageArchiveRepo } from './repos/usage-archive.repo';
 import { makeTransactionRunner, type TransactionRunner } from './tx';
@@ -80,6 +81,8 @@ export interface DbConnection {
    *  what they actually SPENT is `usage_records` and nothing else, which is why
    *  the site-wide daily read in this repo is a JOIN rather than a column. */
   trials: TrialLedgerRepo;
+  /** How often trial visitors used translate or organize (`trial_compose_calls`). */
+  trialComposeCalls: TrialComposeCallsRepo;
   /** owner 2026-09-17 — where a `trial_ledger` row is copied one statement
    *  before the cleanup sweep destroys it (`trial_ledger_archive`).
    *
@@ -755,6 +758,7 @@ export function createDbConnection(
     usage: makeUsageRepo(db, opts.now),
     usageEvents: makeUsageEventsRepo(db),
     trials: makeTrialLedgerRepo(db),
+    trialComposeCalls: makeTrialComposeCallsRepo(db),
     trialArchive: makeTrialArchiveRepo(db),
     usageArchive: makeUsageArchiveRepo(db),
     transact: makeTransactionRunner(db),

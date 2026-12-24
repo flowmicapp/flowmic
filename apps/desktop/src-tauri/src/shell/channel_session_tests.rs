@@ -591,3 +591,7 @@ mod r9_tests;
 
 #[path = "r10_tests.rs"]
 mod r10_tests;
+
+#[cfg(windows)]
+#[path = "delivery_queue_tests.rs"]
+mod delivery_queue_tests;

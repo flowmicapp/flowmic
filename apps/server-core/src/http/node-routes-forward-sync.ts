@@ -19,6 +19,7 @@
 // which 409 does by not being in the 5xx range the client treats that way.
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { answering } from './answer';
 
 /** The three module-private helpers this route needs from node-routes.ts,
  *  passed in rather than exported and re-imported: exporting them would widen
@@ -59,7 +60,7 @@ export function handleForwardSyncRoute(
     sendJson(res, 403, { ok: false, error: 'forbidden' });
     return;
   }
-  void (async (): Promise<void> => {
+  answering(res, async (): Promise<void> => {
     try {
       const body = await readJsonBody(req);
       if (typeof body.verb !== 'string' || !body.verb) {
@@ -81,5 +82,5 @@ export function handleForwardSyncRoute(
         detail: err instanceof Error ? err.message : String(err),
       });
     }
-  })();
+  });
 }

@@ -53,6 +53,7 @@ export const S = {
   protocolTests: 'verify:protocol-tests',
   i18nWebTests: 'verify:i18n-web-tests',
   serverTests: 'verify:server-tests',
+  serverTestsProductionNode: 'verify:server-tests:production-node',
   desktopTests: 'verify:desktop-tests',
   linuxCopyRender: 'verify:linux-copy-render',
   mobileTests: 'verify:mobile-tests',
@@ -137,6 +138,7 @@ export const DIST_READERS = new Set([
   S.protocolTests,
   S.i18nWebTests,
   S.serverTests,
+  S.serverTestsProductionNode,
   S.desktopTests,
   S.linuxCopyRender,
   S.scripts,
@@ -209,6 +211,7 @@ export const RULES = [
       S.protocolTests,
       S.i18nWebTests,
       S.serverTests,
+      S.serverTestsProductionNode,
       S.desktopTests,
       S.linuxCopyRender,
       S.scripts,
@@ -221,7 +224,7 @@ export const RULES = [
   {
     id: 'server-core',
     patterns: ['apps/server-core/**'],
-    stages: [...ALWAYS, S.types, S.serverTests, S.golden],
+    stages: [...ALWAYS, S.types, S.serverTests, S.serverTestsProductionNode, S.golden],
     why: 'golden rebuilds and starts server-core every run (verify/golden/run-golden.mjs); @flowmic/stt-cloud is reached by runtime dynamic import (apps/server-core/src/stt/engine-factory.ts), not statically, so its suite is not implicated',
   },  {
     id: 'i18n-web-pkg',

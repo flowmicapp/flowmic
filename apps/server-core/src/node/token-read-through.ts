@@ -44,6 +44,7 @@
 
 import { isValidTokenShape } from '../auth/token';
 import type { TokenResolution } from './token-rows';
+import { errorPlace } from '../obs/no-text';
 
 /** Sliding window for the writer-call budget. */
 export const READ_THROUGH_WINDOW_MS = 60_000;
@@ -190,7 +191,7 @@ export function makeTokenReadThrough(deps: TokenReadThroughDeps): TokenReadThrou
       // Nothing is known. Refuse — which is what this node did before the route
       // existed — and say so as an outage, never as 「no such token」.
       deps.log.warn('node.token_read_through could not reach the writer — refusing as before', {
-        reason: err instanceof Error ? err.message : String(err),
+        reason: errorPlace(err),
       });
       return 'unverifiable';
     }
@@ -211,7 +212,7 @@ export function makeTokenReadThrough(deps: TokenReadThroughDeps): TokenReadThrou
       // for a bug in our own replication.
       deps.log.warn('node.token_read_through resolved a token but could not land its rows', {
         kind: rows.kind,
-        reason: err instanceof Error ? err.message : String(err),
+        reason: errorPlace(err),
       });
       return 'unverifiable';
     }

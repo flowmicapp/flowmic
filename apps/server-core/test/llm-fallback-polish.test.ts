@@ -4,7 +4,7 @@
 // stays on the answering model, and a double failure ends exactly as today.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LlmCircuitBreaker, __resetLlmFallbackForTest, type LlmRoute } from '../src/compose/llm-fallback';
-import { POLISH_SYSTEM_PROMPT, __resetPolishCacheForTest, polishFinalText, polishWireSignal } from '../src/stt/stt-polish';
+import { POLISH_SYSTEM_PROMPT, polishFinalText, polishWireSignal } from '../src/stt/stt-polish';
 import { observedPolishFinalText } from '../src/obs/terminal-polish-timing';
 import { log } from '../src/log';
 import { startStandIn, type StandIn } from './fixtures/llm-stand-in-server';
@@ -21,7 +21,6 @@ function route(minMs = 600): LlmRoute {
 const warned = (needle: string): boolean => vi.mocked(log.warn).mock.calls.some((c) => String(c[0]).includes(needle));
 
 beforeEach(async () => {
-  __resetPolishCacheForTest();
   __resetLlmFallbackForTest();
   breaker = new LlmCircuitBreaker();
   for (const level of ['info', 'warn', 'error'] as const) vi.spyOn(log, level).mockImplementation(() => {});
@@ -138,12 +137,10 @@ describe('breaker through polish', () => {
     let now = 1_000_000;
     breaker = new LlmCircuitBreaker({ now: () => now });
     for (let i = 0; i < 3; i++) {
-      __resetPolishCacheForTest();
       s.queue.main.push({ kind: 'status', status: 500 });
       await polishFinalText(RAW, s.main, { llmRoute: route(), budgetMs: 5000 });
     }
     expect(breaker.snapshot().state).toBe('open');
-    __resetPolishCacheForTest();
     const before = s.count('main');
     const r = await polishFinalText(RAW, s.main, { llmRoute: route(), budgetMs: 5000 });
     expect(s.count('main')).toBe(before);
@@ -152,7 +149,6 @@ describe('breaker through polish', () => {
     const fbSystem = ((s.requests.at(-1)?.body['messages'] as Array<{ content: string }>)[0] as { content: string }).content;
     expect(fbSystem).toMatch(/^You correct a speech-to-text transcript\. The user message is the transcript\./);
     now += 60_000;
-    __resetPolishCacheForTest();
     s.queue.main.push({ kind: 'ok', text: GOOD });
     const probe = await polishFinalText(RAW, s.main, { llmRoute: route(), budgetMs: 5000 });
     expect(probe.route).toEqual({ model: 'deepseek-v4-flash', fallback: false });

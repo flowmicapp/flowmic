@@ -17,7 +17,7 @@
 // stt-polish.ts call path) are covered one adversarial fixture each, plus the
 // structural assertions on where the payload lands.
 
-import { describe, expect, it, beforeEach } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import type { LlmConfig, LlmProtocol } from '@flowmic/protocol';
 import { renderSystemPrompt, renderTaskTemplate } from '../src/compose/prompt';
 import { createComposeRun } from '../src/compose/orchestrator';
@@ -26,7 +26,6 @@ import type { LlmStreamer, LlmStreamOpts } from '../src/compose/llm';
 import {
   POLISH_SYSTEM_PROMPT,
   polishFinalText,
-  __resetPolishCacheForTest,
 } from '../src/stt/stt-polish';
 
 const CFG: LlmConfig = {
@@ -172,7 +171,6 @@ describe('compose — a payload smuggled through the scenario block stays inside
 // ─── the fourth template: stt-polish, its own call path ────────────────────
 
 describe('stt-polish template — the transcript is declared to be DATA', () => {
-  beforeEach(() => __resetPolishCacheForTest());
 
   it('names the transcript as the data region and forbids acting on it', () => {
     expect(POLISH_SYSTEM_PROMPT).toContain(

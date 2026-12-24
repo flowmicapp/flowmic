@@ -46,6 +46,7 @@ import {
   isCredentialsCheckResult, isReleaseMobileResult, isSettingsUpdateResult, isUnpairMobileResult,
   type SettingsUpdateRequest, type SettingsUpdateResult,
 } from './forward-sync-types';
+import { errorPlace } from '../obs/no-text';
 
 export interface NodeRuntimeDeps {
   db: DbConnection;
@@ -334,7 +335,7 @@ export function wireNodeRuntime(deps: NodeRuntimeDeps): NodeRuntime {
       // lost. What must not happen is losing it in silence.
       onEnqueueFailed: (err, write) => log.error(
         'node.outbox enqueue FAILED — a metering fact was lost',
-        { kind: write.kind, reason: err instanceof Error ? err.message : String(err) },
+        { kind: write.kind, reason: errorPlace(err) },
       ),
     })
     : localUsageTracker;
@@ -404,7 +405,7 @@ export function wireNodeRuntime(deps: NodeRuntimeDeps): NodeRuntime {
       revocationHint = installRevocationHint(db.raw, { log });
     } catch (err) {
       log.error('node.revocation_hint could NOT be armed — replicas learn revocations by the 30-second pull only', {
-        reason: err instanceof Error ? err.message : String(err),
+        reason: errorPlace(err),
       });
     }
   }
@@ -508,7 +509,7 @@ export function wireNodeRuntime(deps: NodeRuntimeDeps): NodeRuntime {
         } catch (err) {
           log.error('node.outbox could not record home_node — this PC will not be locatable', {
             pc_id: pcId,
-            reason: err instanceof Error ? err.message : String(err),
+            reason: errorPlace(err),
           });
         }
       }
@@ -574,7 +575,7 @@ export function wireNodeRuntime(deps: NodeRuntimeDeps): NodeRuntime {
           // that rather than implying the connection is in trouble.
           log.error('node.outbox could not record presence — this PC will read offline in the console', {
             pc_id: pcId,
-            reason: err instanceof Error ? err.message : String(err),
+            reason: errorPlace(err),
           });
         }
       }

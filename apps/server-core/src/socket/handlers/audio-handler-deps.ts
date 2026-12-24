@@ -17,6 +17,7 @@
 // `audio.handler.ts` re-exports both names, so every existing
 // `import type { AudioHandlerDeps } from './audio.handler'` is untouched.
 
+import type { SpeechTrialPool } from '../../bootstrap-web-room-deps';
 import type { Server, Socket } from 'socket.io';
 import type { Delivery } from '@flowmic/protocol';
 import type { QuotaGuard } from '../../billing/quota-guard';
@@ -165,4 +166,7 @@ export interface AudioHandlerDeps {
   /** Injected so a test can pin the registry's timestamps to its own clock.
    *  Defaults to `Date.now`. */
   now?: () => number;
+  /** The site's ceiling for speech without an account. Absent ⇒ no such ceiling;
+   *  bootstrap wires it on every server. */
+  trialSpeech?: Pick<SpeechTrialPool, 'start'>;
 }

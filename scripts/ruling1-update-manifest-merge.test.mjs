@@ -38,6 +38,8 @@ import {
   isRoundArtifactName,
   mergeLivePlatforms,
   mergeLiveStorePlatforms,
+  nonPublicUpdateUrls,
+  PUBLIC_RELEASE_BASE,
   resolveLiveManifestUrl,
   LIVE_MANIFEST_URL_ENV,
 } from './update-manifest-lib.mjs';
@@ -127,6 +129,46 @@ section('§1 reverse control — simulated windows+android-only round must NOT d
     platforms === before,
     '🔴 the merge mutates the SAME platforms object — the UP-10 drill pins the remote gate as the literal ' +
       '`gateRemoteArtifacts({ platforms, fail, ok })`, and retained entries must flow through that same call',
+  );
+}
+
+// ── §1b another product's rows (FlowMic Solo, one per system) ────────────────
+section('§1b a round of this product keeps the rows of FlowMic Solo as they are');
+{
+  // The shape Solo's own tool writes (flowmic-solo tools/release-lib.mjs `entryFor`):
+  // keys, artifact kinds and a tag this repo never produces. The base is the constant,
+  // not typed out: the open source export replaces it, and gate 3 asks for that one.
+  const row = (...files) => ({
+    version: '9.9.9',
+    notes_url: `${PUBLIC_RELEASE_BASE}/tag/solo-v9.9.9`,
+    artifacts: files.map(([kind, filename]) => ({
+      kind,
+      locale: null,
+      filename,
+      url: `${PUBLIC_RELEASE_BASE}/download/solo-v9.9.9/${filename}`,
+      sha256: HEX,
+      size: 1234,
+    })),
+  });
+  const solo = {
+    'solo-windows-x64': row(['exe', 'FlowMicSolo-9.9.9.exe']),
+    'solo-macos-arm64': row(['zip', 'FlowMicSolo-9.9.9-macos-arm64.zip']),
+    'solo-linux-x64': row(['deb', 'flowmic-solo_9.9.9_amd64.deb'], ['tar-gz', 'FlowMicSolo-9.9.9-linux-x64.tar.gz']),
+  };
+  const platforms = {};
+  for (const k of ['windows-x64', 'macos-arm64', 'linux-x64', 'android']) platforms[k] = entry(k, '0.0.2', 'x');
+  const own = JSON.stringify(platforms);
+  const live = { platforms: { ...structuredClone(platforms), ...structuredClone(solo) } };
+  const merged = mergeLivePlatforms({ platforms, liveManifest: live });
+  for (const [key, want] of Object.entries(solo)) {
+    assertTrue(JSON.stringify(platforms[key]) === JSON.stringify(want), `${key} comes through unchanged, every artifact of it`);
+    delete platforms[key];
+  }
+  assertTrue(JSON.stringify(platforms) === own, 'and a higher Solo version touches no row of this product');
+  assertTrue(merged.keptLiveNewer.length === 0, 'nor is it reported as this product being behind');
+  assertTrue(
+    nonPublicUpdateUrls(solo, PUBLIC_RELEASE_BASE).length === 0,
+    'its addresses pass gate ③ (they are on the same public release area)',
   );
 }
 

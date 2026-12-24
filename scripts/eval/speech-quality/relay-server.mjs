@@ -84,7 +84,8 @@ export function startRelay({ serverCoreDir, sttCloudDir, home, keys, extraEnv = 
       const m = /^(\d+)/.exec(out.trim());
       if (m) { clearTimeout(timer); resolveP(Number(m[1])); }
     });
-    child.on('exit', (code) => { clearTimeout(timer); reject(new Error(`local relay exited early (${code}); last stderr: ${lines.slice(-5).map((l) => l.msg ?? l.raw).join(' | ')}`)); });
+    // NR-395: `close`, so the stderr lines quoted here have all been read; `timer` still bounds it.
+    child.on('close', (code) => { clearTimeout(timer); reject(new Error(`local relay exited early (${code}); last stderr: ${lines.slice(-5).map((l) => l.msg ?? l.raw).join(' | ')}`)); });
   });
   return {
     child,

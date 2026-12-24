@@ -397,9 +397,10 @@ Future<ImageSendFailure?> imageSendViaHttp(
       // of from the owner's screen.
       'replayed': result.replayed,
       'retry_after_ms': result.retryAfterMs,
-      // RV-97: the raw platform/transport message. It belongs in the LOG, and
-      // the banner gets a sentence a human can act on instead.
-      'detail': result.detail,
+      // RV-97: what went wrong underneath. It belongs in the LOG, and the banner
+      // gets a sentence a human can act on instead. The kind, never the message
+      // or the response body (NR-378).
+      'fault': result.fault,
     });
     if (result.status != ImageUploadStatus.unreachable) break;
   }
@@ -719,10 +720,9 @@ Future<ImageSendFailure?> imageSendViaHttp(
       diag('image.http_unreachable_queued', <String, Object?>{
         'request_id': request.requestId,
         'entry_id': entry.id,
-        // The raw platform message lives HERE and only here: it is diagnostic
-        // detail, and 「Invalid argument(s): Unsupported scheme 'ws'…」 is not a
-        // sentence any user can act on (RV-97, banner copy).
-        'detail': result.detail,
+        // The kind of the failure lives HERE and only here: it is diagnostic
+        // detail, not something a user can act on (RV-97, banner copy).
+        'fault': result.fault,
       });
       _setBatchOutcome(
         c,

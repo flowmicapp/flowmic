@@ -294,11 +294,13 @@ class ComposeRunImpl implements ComposeRun {
       return;
     }
     // Named, greppable, and it answers "what justified rejecting this one" for a deployment that
-    // only has the log. The output itself is NOT logged: it is user content.
+    // only has the log. Neither the output nor a piece of it: `verdict.detail` quotes both
+    // sides and goes to the person's app alone; `verdict.log` holds counts (obs/no-text.ts).
     log.warn('compose output rejected — nothing delivered, source text NOT substituted', {
       task: input.task,
       rule: verdict.rule,
-      detail: verdict.detail,
+      ...verdict.log,
+      source_chars: [...sentToModel].length,
       output_chars: [...complete].length,
     });
     throw new ComposeOutputRejectedError(verdict.rule, verdict.detail);

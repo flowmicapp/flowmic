@@ -31,6 +31,7 @@ import type { SegmentPauseAccount } from './segment-pause';
 import type { HeardAudioLedger } from './heard-audio';
 import type { ReplayChunk } from './orchestrator-replay';
 import { PCM_BYTES_PER_MS } from './tuning-env';
+import { errorPlace } from '../obs/no-text';
 
 /** card RC-T — at most this much of the closed run is handed over: two of today's 200 ms chunks. An
  *  onset is at most a syllable's attack, and the probe that measured the loss cut 100–200 ms. */
@@ -72,7 +73,7 @@ export function gateOpenPreroll(h: GatePrerollHost): void {
   let ms = 0;
   for (const c of h.session.replayTail(Number.POSITIVE_INFINITY)) {
     if (!want.has(c.seq)) continue;
-    try { engine.push(c.payload, c.ts_ms); } catch (err) { console.error('[SttEngineOrchestrator] gate-open pre-roll push error (the live push reports the leg):', err); break; }
+    try { engine.push(c.payload, c.ts_ms); } catch (err) { console.error('[SttEngineOrchestrator] gate-open pre-roll push error (the live push reports the leg):', errorPlace(err)); break; }
     h.engineFedBytes += c.payload.length; h.legFedBytes += c.payload.length; h.sessionFedBytes += c.payload.length;
     h.legFacts.noteLegChunk(c.seq, h.legFedBytes / PCM_BYTES_PER_MS);
     h.heard.noteFed(c.seq, c.payload.length, h.legFedBytes / PCM_BYTES_PER_MS);

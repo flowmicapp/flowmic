@@ -95,9 +95,10 @@ describe('RateGate — one line per window, volume counted not hidden', () => {
 });
 
 describe('installProcessGuards — fatal ⇒ loud log + graceful close + non-zero exit', () => {
-  it('uncaughtException: logs message AND stack, closes, exits non-zero', async () => {
+  it('uncaughtException: logs kind, numbers AND stack, closes, exits non-zero', async () => {
     const h = harness();
-    const boom = new Error('disk full: SQLITE_FULL');
+    // What node:sqlite throws on a full disk: the number says it, the text is not logged.
+    const boom = Object.assign(new Error('database or disk is full'), { code: 'ERR_SQLITE_ERROR', errcode: 13 });
     h.proc.emit('uncaughtException', boom);
     await flush();
 
@@ -106,12 +107,13 @@ describe('installProcessGuards — fatal ⇒ loud log + graceful close + non-zer
     expect(FATAL_EXIT_CODE).not.toBe(0); // non-zero IS the systemd restart contract
     const first = h.lines[0]!;
     expect(first.msg).toContain('uncaughtException');
-    expect(first.fields.error).toBe('disk full: SQLITE_FULL');
+    expect(first.fields.error).toMatch(/^Error ERR_SQLITE_ERROR errcode=13 at /);
+    expect(JSON.stringify(first)).not.toContain('disk is full');
     expect(String(first.fields.stack)).toContain('error-guards.test.ts'); // a real stack, not a placeholder
     h.uninstall();
   });
 
-  it('unhandledRejection: same path, and a non-Error reason is still stringified', async () => {
+  it('unhandledRejection: same path, and a non-Error reason is named by its type', async () => {
     const h = harness();
     h.proc.emit('unhandledRejection', 'string reason');
     await flush();
@@ -119,7 +121,7 @@ describe('installProcessGuards — fatal ⇒ loud log + graceful close + non-zer
     expect(h.closes).toBe(1);
     expect(h.exits).toEqual([FATAL_EXIT_CODE]);
     expect(h.lines[0]!.msg).toContain('unhandledRejection');
-    expect(h.lines[0]!.fields.error).toBe('string reason');
+    expect(h.lines[0]!.fields.error).toBe('thrown string');
     h.uninstall();
   });
 

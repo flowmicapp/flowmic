@@ -48,11 +48,13 @@ import type { BudgetPusher } from '../../billing/budget-push';
 import { makeAudioBudgetPushes } from './budget-frames';
 import { markAudioStop, markAudioStartMeta } from '../../obs/latency';
 import { log } from '../../log';
+import { errorPlace } from '../../obs/no-text';
 import { createRefuseStart, integratorKeyRefusal, type StartRefusalGate } from './audio-start-quota';
 // 🔴 STRUCTURAL SPLIT (card MP-1) — `SttStartArgs` and `AudioHandlerDeps` moved
 // VERBATIM to ./audio-handler-deps.ts for the 800-line cap, and are RE-EXPORTED
 // here so no importer has to know it happened. That file's header carries the
 // argument, including why the three billing call sites did NOT move with them.
+import type { SpeechTrialPool } from '../../bootstrap-web-room-deps';
 import type { SttStartArgs, AudioHandlerDeps } from './audio-handler-deps';
 
 export type { SttStartArgs, AudioHandlerDeps } from './audio-handler-deps';
@@ -435,6 +437,24 @@ export function registerAudioHandlers(socket: Socket, deps: AudioHandlerDeps): v
     }
 
 
+    // The site's own ceiling for speech without an account (book 22 §4.3); null for
+    // everybody else. Outside the try above because no ACCOUNT refused, so no
+    // `quota_refused` row may name one.
+    let trial: ReturnType<SpeechTrialPool['start']> = null;
+    try {
+      trial = deps.trialSpeech?.start(auth, parsed.data) ?? null;
+    } catch (err) {
+      const e = errorPayload(err);
+      refuseStart(e, { gate: 'trial_pool', userId: auth.userId, delivery });
+      return safeAck(ack, e);
+    }
+    if (trial?.refusal) {
+      const e: ErrorPayload = { error: 'QUOTA_EXCEEDED', message: `trial limit: ${trial.refusal.rule}` };
+      log.warn('trial speech refused', { ...trial.refusal });
+      refuseStart(e, { gate: 'trial_pool', userId: auth.userId, delivery });
+      return safeAck(ack, e);
+    }
+
     // *** card PR-2 — the operation registry, AFTER admission and BEFORE any
     // vendor cost is incurred ***
     //
@@ -456,6 +476,7 @@ export function registerAudioHandlers(socket: Socket, deps: AudioHandlerDeps): v
       (deps.now ?? Date.now)(),
     );
     if (!operation.ok) {
+      trial?.release();
       refuseStart(operation.error, { gate: 'operation', userId: auth.userId, delivery });
       return safeAck(ack, operation.error);
     }
@@ -571,8 +592,10 @@ export function registerAudioHandlers(socket: Socket, deps: AudioHandlerDeps): v
           slot !== local
             ? (): Pick<Socket, 'emit'> | null => (slot as AudioSessionEntry).socket
             : (): Socket => socket,
-        onComplete: (durationMs, isByok, chars, failure, received) =>
-          commitSttUsage(auth.userId, durationMs, isByok, chars, operationId, failure, operation.binding, parsed.data.attempt_id, coverageRefOf(parsed.data, received?.uniqueMs)),
+        onComplete: (durationMs, isByok, chars, failure, received) => {
+          trial?.release();
+          commitSttUsage(auth.userId, durationMs, isByok, chars, operationId, failure, operation.binding, parsed.data.attempt_id, coverageRefOf(parsed.data, received?.uniqueMs));
+        },
         onPolishUsage: (tIn, tOut, isByok) =>
           commitPolishUsage(auth.userId, tIn, tOut, isByok, operationId, operation.binding, parsed.data.attempt_id),
         // card S2-02 — push point 4 of 4. Fired by the stt emitter at the exact
@@ -588,6 +611,7 @@ export function registerAudioHandlers(socket: Socket, deps: AudioHandlerDeps): v
       // was installed. There is then nothing to clear, and clearing `local`
       // regardless would tear down a session this press never created.
       if (state) state.orchestrator = null;
+      trial?.release();
       // #16 no-implicit-fallback: the router's SttConfigMissingError (not a
       // ServerError) carries its own whitelisted code; anything else goes
       // through errorPayload. Either way it is fail-loud, never swallowed.
@@ -701,7 +725,7 @@ export function registerAudioHandlers(socket: Socket, deps: AudioHandlerDeps): v
           // would re-open the defect for every user whose relay is behind.
           void Promise.resolve()
             .then(() => s.dispose())
-            .catch((err) => console.error('[audio.handler] discard dispose error:', err));
+            .catch((err) => console.error('[audio.handler] discard dispose error:', errorPlace(err)));
         } else {
           // finish() flushes the terminal final (+ the single recordSttUsage) THEN
           // dispose() tears down — never dispose mid-flush (would drop the final).
@@ -717,7 +741,7 @@ export function registerAudioHandlers(socket: Socket, deps: AudioHandlerDeps): v
           const f = state !== local ? { entry: state as AudioSessionEntry, engine: s } : null;
           if (f) flushing = f;
           void s.finish()
-            .catch((err) => { console.error('[audio.handler] finish error:', err); s.noteFinishFailure?.('finish_failed'); }) // NR-138 item 5
+            .catch((err) => { console.error('[audio.handler] finish error:', errorPlace(err)); s.noteFinishFailure?.('finish_failed'); }) // NR-138 item 5
             .finally(() => { cancelWatchdog(); s.dispose(); if (flushing === f) flushing = null; });
         }
       }

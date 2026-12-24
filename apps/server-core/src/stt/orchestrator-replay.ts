@@ -24,6 +24,7 @@ import type { LegFacts } from './leg-facts';
 import type { SegmentPauseAccount } from './segment-pause';
 import { PCM_BYTES_PER_MS } from './tuning-env';
 import { log } from '../log';
+import { errorPlace } from '../obs/no-text';
 
 /** card RC-A — the WARN a gated replay logs when the ring no longer holds the
  *  chunk just above the mark, i.e. audio a leg is owed is already gone. */
@@ -83,7 +84,7 @@ export function feedReplayBufferTail(host: ReplayTailHost, gateUnfed = false): v
   let fed = 0;
   for (const chunk of tail) {
     if (gateUnfed && chunk.seq <= host.lastEngineFedSeq) continue;
-    try { host.engine.push(chunk.payload, chunk.ts_ms); host.engineFedBytes += chunk.payload.length; host.sessionFedBytes += chunk.payload.length; if (chunk.seq <= host.heardUpToSeq) host.overlapBytes += chunk.payload.length; host.lastEngineFedSeq = Math.max(host.lastEngineFedSeq, chunk.seq); fed += 1; host.onFed?.(chunk.seq, chunk.payload.length); } catch (err) { console.error('[SttEngineOrchestrator] replayBufferTail engine.push error (will surface via reconnect):', err); }
+    try { host.engine.push(chunk.payload, chunk.ts_ms); host.engineFedBytes += chunk.payload.length; host.sessionFedBytes += chunk.payload.length; if (chunk.seq <= host.heardUpToSeq) host.overlapBytes += chunk.payload.length; host.lastEngineFedSeq = Math.max(host.lastEngineFedSeq, chunk.seq); fed += 1; host.onFed?.(chunk.seq, chunk.payload.length); } catch (err) { console.error('[SttEngineOrchestrator] replayBufferTail engine.push error (will surface via reconnect):', errorPlace(err)); }
   }
   // card RT-2: replayed bytes are bytes the vendor received, so they restart the
   // silence countdown for the same reason a live push does.

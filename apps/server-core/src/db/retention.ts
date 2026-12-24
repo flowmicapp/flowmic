@@ -62,6 +62,7 @@ import type { TimelineRepo } from './repos/timeline.repo';
 import type { UsageEventsRepo } from './repos/usage-events.repo';
 import type { PlanLimits } from '../billing/plans';
 import { log } from '../log';
+import { errorPlace } from '../obs/no-text';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -199,7 +200,7 @@ export function startRetentionSweeper(deps: RetentionDeps): RetentionSweeper {
       } catch (err) {
         log.error('retention: sweep failed for user', {
           user: userId,
-          error: err instanceof Error ? err.message : String(err),
+          error: errorPlace(err),
         });
       }
     }
@@ -213,7 +214,7 @@ export function startRetentionSweeper(deps: RetentionDeps): RetentionSweeper {
         counts.siteCounts += deps.siteCounts.purgeOlderThan(cutoffDay);
       } catch (err) {
         log.error('retention: site_counts sweep failed', {
-          error: err instanceof Error ? err.message : String(err),
+          error: errorPlace(err),
         });
       }
     }
@@ -233,7 +234,7 @@ export function startRetentionSweeper(deps: RetentionDeps): RetentionSweeper {
       // kill the timer: swallowing the throw here is what keeps tomorrow's tick
       // scheduled. The error is on the record; the cadence survives it.
       log.error('retention: sweep aborted', {
-        error: err instanceof Error ? err.message : String(err),
+        error: errorPlace(err),
       });
       return zero();
     }

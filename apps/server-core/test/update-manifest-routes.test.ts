@@ -248,6 +248,32 @@ describe('validateUpdateManifest — shape contract', () => {
     expect(validateUpdateManifest(m).ok).toBe(true);
   });
 
+  // The desktop reads every row of the list and holds each part of a version in
+  // 32 bits (apps/desktop/src-tauri/src/update/version.rs `parse_segment`); one
+  // part above that and it refuses the WHOLE list. The two boundary values are
+  // what that parser accepts and refuses.
+  it.each([
+    ['0.5.4294967295', true], ['4294967295.0.0', true], ['0.4294967295.6', true],
+    ['0.5.0000000000000000000006', true], // long but small: the desktop reads it as 6
+    ['0.5.4294967296', false], ['4294967296.0.0', false], ['0.4294967296.6', false],
+    ['0.5.99999999999', false], [`0.5.${'9'.repeat(400)}`, false],
+  ])('a version part must fit the desktop: %s ⇒ %s, in every kind of row', (version, ok) => {
+    const own = goodManifest();
+    platformFixture(own, 'windows-x64').version = version;
+    expect(validateUpdateManifest(own)).toMatchObject(ok ? { ok } : { ok, reason: 'bad_version:windows-x64' });
+
+    const solo = goodManifest();
+    (solo.platforms as Record<string, unknown>)['solo-windows-x64'] = {
+      version, notes_url: null,
+      artifacts: [{ kind: 'exe', locale: null, filename: 'FlowMicSolo.exe', url: 'https://example.com/FlowMicSolo.exe', sha256: SHA_A, size: 1 }],
+    };
+    expect(validateUpdateManifest(solo)).toMatchObject(ok ? { ok } : { ok, reason: 'bad_version:solo-windows-x64' });
+
+    const store = goodManifest();
+    store.store_platforms = { ios: { version, notes_url: null, store_url: null } };
+    expect(validateUpdateManifest(store)).toMatchObject(ok ? { ok } : { ok, reason: 'bad_store_version:ios' });
+  });
+
   it('store_url takes http(s) only — `itms-services:` and friends die at the boundary', () => {
     const m = goodManifest();
     m.store_platforms = {
@@ -333,6 +359,23 @@ describe('GET /api/updates/latest', () => {
     handle(fakeReq(UPDATE_MANIFEST_PATH), res);
     expect(captured.status).toBe(503);
     expect((captured.body as { detail: string }).detail).toMatch(/^bad_sha256:/);
+  });
+
+  it('a version the desktop cannot hold ⇒ 503 like any other broken list, and the last good one is not served instead', () => {
+    const fs = fakeFs(JSON.stringify(goodManifest()));
+    const handle = makeUpdateRoutes({ manifestPath: '/x', readFile: fs.readFile, statFile: fs.statFile });
+    const ask = (): Captured => { const { res, captured } = fakeRes(); handle(fakeReq(UPDATE_MANIFEST_PATH), res); return captured; };
+    expect(ask().status).toBe(200);
+    const bad = goodManifest();
+    platformFixture(bad, 'android').version = '0.5.99999999999';
+    fs.set(JSON.stringify(bad));
+    for (let i = 0; i < 2; i += 1) { // read from disk, then from the cache
+      const got = ask();
+      expect(got.status).toBe(503);
+      expect(got.body).toEqual({ error: 'UPDATE_MANIFEST_UNAVAILABLE', detail: 'bad_version:android' });
+    }
+    fs.set(JSON.stringify(goodManifest()));
+    expect(ask().status).toBe(200);
   });
 
   it('malformed JSON and an illegal shape are two different diagnostics', () => {

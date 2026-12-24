@@ -62,6 +62,7 @@
 import type { IncomingMessage } from 'node:http';
 import type { OpsAuditInput } from '../db/repos/ops-audit.repo';
 import { log } from '../log';
+import { errorPlace } from '../obs/no-text';
 import { adminFromBearer, type AccountVerifier, type AdminVerdict } from './account-auth';
 import { peerAddress } from './local-only';
 
@@ -241,7 +242,7 @@ function recordGateOutcome(audit: OpsAuditSink, input: OpsAuditInput, route: Adm
       route,
       action: input.action,
       actor: input.actor_user_id,
-      reason: err instanceof Error ? err.message : String(err),
+      reason: errorPlace(err),
     });
   }
 }

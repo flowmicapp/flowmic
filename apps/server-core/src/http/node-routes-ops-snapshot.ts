@@ -45,6 +45,7 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { OpsSnapshotOutcome } from '../node/ops-snapshot';
+import { answering } from './answer';
 
 /** The console pulls every 15 minutes (spec §4.5.2); this only stops a
  *  hammered 「pull now」 button or a broken backoff turning into load. */
@@ -106,7 +107,7 @@ export function makeOpsSnapshotRoute(
     lastAnswerAt = t;
     const inm = req.headers['if-none-match'];
     const produce = deps.opsSnapshot;
-    void (async (): Promise<void> => {
+    answering(res, async (): Promise<void> => {
       let outcome: OpsSnapshotOutcome;
       try {
         outcome = await produce(typeof inm === 'string' ? inm : undefined);
@@ -137,6 +138,6 @@ export function makeOpsSnapshotRoute(
         'content-length': outcome.body.length,
       });
       res.end(req.method === 'HEAD' ? undefined : outcome.body);
-    })();
+    });
   };
 }

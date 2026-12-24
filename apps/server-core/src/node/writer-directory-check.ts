@@ -37,6 +37,7 @@
 import { readFileSync } from 'node:fs';
 import { NodeConfigError, type NodeConfig } from './node-config';
 import { parseNodeList, type NodeEntry } from '../http/node-routes';
+import { errorPlace } from '../obs/no-text';
 
 /**
  * Pure check: does this process's OWN role agree with what the directory says
@@ -96,7 +97,7 @@ export function assertWriterDirectoryConsistencyFromFile(
   } catch (err) {
     log.warn('node directory consistency check: could not read/parse the node list — skipped, not failed', {
       list_path: config.listPath,
-      reason: err instanceof Error ? err.message : String(err),
+      reason: errorPlace(err),
     });
     return;
   }

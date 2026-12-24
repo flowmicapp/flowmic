@@ -142,8 +142,8 @@ export function composeHttpDeps(w: HttpDepsWiring): HttpDeps {
     // `servicePurchaseDeps` above has one (and this file is at the cap).
     ...webRoomDeps({ mode: config.mode, auth: authService, registry, captcha: surgeGate?.verifier ?? unconfiguredCaptchaVerifier(), ...w.webRoom }),
     // D6 (2026-08-04) — the pairing registry `POST /api/diag/mobile` judges its
-    // Bearer against, wired in BOTH modes because the route is now mounted in
-    // both. The SAME `registry` the socket handlers use; a dep of its own rather
+    // Bearer against. Read in standalone; the saas relay refuses every upload
+    // before it looks at a token (NR-375). The SAME `registry` the socket handlers use; a dep of its own rather
     // than something the router digs out of `presence` (which is narrowed to the
     // side-effect-free lookup on purpose) — full reasoning at HttpDeps.pairing.
     pairing: registry,
@@ -165,7 +165,8 @@ export function composeHttpDeps(w: HttpDepsWiring): HttpDeps {
     // diagLogPathBeside). Intent kept as SAME DIRECTORY; write target is now
     // the sibling. 🔴 Deployed: FLOWMIC_LOG_PATH set ⇒ `*-mobile-diag.log`
     // beside ops, not into it. Unset ⇒ DIAG_NO_SINK (mount decision unchanged).
-    ...(process.env.FLOWMIC_LOG_PATH
+    // NR-375: not handed to a saas relay at all, so there is no path to write to.
+    ...(process.env.FLOWMIC_LOG_PATH && config.mode === 'standalone'
       ? { diag: { logPath: diagLogPathBeside(process.env.FLOWMIC_LOG_PATH) } }
       : {}),
     // L-④ (owner 2026-08-02, both-ends online upgrade): GET /api/updates/latest. Same

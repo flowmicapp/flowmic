@@ -47,6 +47,7 @@
 import { observedPolishFinalText } from '../obs/terminal-polish-timing'; import { polishWireSignalFor, type PolishSkipReason, type PolishWireSignal } from '../stt/stt-polish'; import { observePolishSignal } from '../stt/llm-reject-latch';
 import { keepOpenEnd } from '../stt/seam-artifact'; // card SEAM-2
 import { log } from '../log';
+import { errorPlace } from '../obs/no-text';
 import { DEFAULT_POLISH_STRENGTH } from '@flowmic/protocol';
 import { NOT_NEEDED_REASON, polishNeed } from '../stt/polish-need';
 import type { SttSessionDeps } from './stt-session-deps';
@@ -79,12 +80,12 @@ function safeLog(level: 'info' | 'warn' | 'error', msg: string, fields: Record<s
 
 function isDisposed(ctx: Pick<PolishedFinalContext, 'disposed'>): boolean {
   try { return ctx.disposed(); }
-  catch (err) { safeLog('error', 'stt.polish disposed check threw', { error: err instanceof Error ? err.message : String(err) }); return false; }
+  catch (err) { safeLog('error', 'stt.polish disposed check threw', { error: errorPlace(err) }); return false; }
 }
 
 function safeKickRefine(ctx: Pick<PolishedFinalContext, 'kickRefine'>, text: string): void {
   try { ctx.kickRefine(text); }
-  catch (err) { safeLog('error', 'stt.polish kickRefine threw', { error: err instanceof Error ? err.message : String(err) }); }
+  catch (err) { safeLog('error', 'stt.polish kickRefine threw', { error: errorPlace(err) }); }
 }
 
 /**
@@ -104,7 +105,7 @@ export async function runPolishedFinal(
   try {
     polish = ctx.polish;
   } catch (err) {
-    safeLog('error', 'stt.polish threw — delivering pure two-stage text', { error: err instanceof Error ? err.message : String(err) });
+    safeLog('error', 'stt.polish threw — delivering pure two-stage text', { error: errorPlace(err) });
     if (isDisposed(ctx)) return;
     ctx.emitFinal(pureText, { ...base, polish: 'skipped', polish_reason: 'llm_error' });
     safeKickRefine(ctx, pureText);
@@ -116,7 +117,7 @@ export async function runPolishedFinal(
   // (the emit, then the second pass on the delivered text).
   let needGate: PolishedFinalContext['polish']['need'];
   try { needGate = polish.need; } catch (err) {
-    safeLog('warn', 'stt.polish.need threw — continuing with polish', { segment_idx: base.segment_idx, is_segment: base.is_segment, error: err instanceof Error ? err.message : String(err) });
+    safeLog('warn', 'stt.polish.need threw — continuing with polish', { segment_idx: base.segment_idx, is_segment: base.is_segment, error: errorPlace(err) });
   }
   if (needGate !== undefined) {
     // Fault tolerance: if polishNeed throws, continue with normal polish so the user's final text is never lost.
@@ -124,7 +125,7 @@ export async function runPolishedFinal(
     try {
       need = polishNeed(pureText, { sessionLang: needGate.sessionLang, language: base.language, terms: needGate.terms, strength: polish.deps?.strength ?? DEFAULT_POLISH_STRENGTH, ...(needGate.ear !== undefined ? { ear: needGate.ear } : {}) });
     } catch (err) {
-      safeLog('warn', 'stt.polish.need threw — continuing with polish', { segment_idx: base.segment_idx, is_segment: base.is_segment, error: err instanceof Error ? err.message : String(err) });
+      safeLog('warn', 'stt.polish.need threw — continuing with polish', { segment_idx: base.segment_idx, is_segment: base.is_segment, error: errorPlace(err) });
     }
     if (need !== undefined) {
       safeLog('info', 'stt.polish.need', { needed: need.needed, ...(need.needed ? { rule: need.rule } : {}), segment_idx: base.segment_idx, is_segment: base.is_segment, chars: pureText.length });
@@ -156,7 +157,7 @@ export async function runPolishedFinal(
     } catch (err) {
       safeLog('error', 'llm usage NOT recorded — the polish meter threw', {
         user_id: ctx.userId,
-        error: err instanceof Error ? err.message : String(err),
+        error: errorPlace(err),
       });
     }
     text = result.text;
@@ -168,7 +169,7 @@ export async function runPolishedFinal(
     try {
       observePolishSignal(ctx.userId, polish.llm.cfg, signal);
     } catch (err) {
-      safeLog('warn', 'stt.polish reject latch failed', { error: err instanceof Error ? err.message : String(err) });
+      safeLog('warn', 'stt.polish reject latch failed', { error: errorPlace(err) });
     }
     if (afterCap()) {
       // POL-3: the row already left raw with skipped/timeout; this answer is never delivered,
@@ -182,7 +183,7 @@ export async function runPolishedFinal(
   } catch (err) {
     text = pureText;
     signal = { polish: 'skipped', polish_reason: 'llm_error' };
-    safeLog('error', 'stt.polish threw — delivering pure two-stage text', { error: err instanceof Error ? err.message : String(err) });
+    safeLog('error', 'stt.polish threw — delivering pure two-stage text', { error: errorPlace(err) });
   }
   if (isDisposed(ctx)) return;
   ctx.emitFinal(text, { ...base, ...signal });

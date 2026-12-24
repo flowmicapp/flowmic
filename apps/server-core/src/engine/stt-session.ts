@@ -29,6 +29,7 @@ import { PolishSpeculation } from './stt-session-speculation'; // card INC-1f
 import { unitPolishFor, type UnitPolish } from './stt-session-units'; // card POL-3
 import { resolveByokLlm, type SelectedLlmConfig } from '../compose/llm-config';
 import { log } from '../log';
+import { engineMessageForLog, errorPlace } from '../obs/no-text';
 import { trace, traceEnabled, tracedText } from '../trace/pipeline-trace';
 // 🔴 W8-4 — the origin → reason table lives beside this file, not in it; the
 // 800-line cap forced the split and the module header says so. `onAutoStopped`
@@ -279,7 +280,7 @@ export class SttSessionBridge implements SttOrchestrator {
         // teardown. The .catch is the last-resort guard so an in-flight polish
         // teardown can NEVER surface an uncaught rejection (seam ③).
         this.pendingFinal = this.runPolishedFinal(pure, base).catch((err) => {
-          log.error('stt.polish terminal-final emit failed unexpectedly', { error: err instanceof Error ? err.message : String(err) });
+          log.error('stt.polish terminal-final emit failed unexpectedly', { error: errorPlace(err) });
         });
       } else if (this.deps.polish && isSegment && this.polishDelivery() === 'sync' && !segmentKeepsPreSeg1Contract(this.deps) && pure.trim() !== '') {
         // 🔴 Card SEG-1 — a soft-segment final that carries words is polished
@@ -327,7 +328,7 @@ export class SttSessionBridge implements SttOrchestrator {
     // ops trail keeps working — the same reason `stt.error emitted` exists.
     o.on('error-suppressed', (e: OError) => log.info('stt.no-voice: vendor refused an empty session', {
       code: e.code,
-      message: e.message,
+      message: engineMessageForLog(e.message),
       note: 'our feed gate accepted 0 bytes — the phone says 「没有听到语音」 off the empty final instead',
     }));
     o.on('engine-status', (e: OStatus) => {
@@ -343,7 +344,13 @@ export class SttSessionBridge implements SttOrchestrator {
     // deletes one layer down and call it 「carrying the value through」.
     // `orchestrator-core.ts` `handleAutoStop` is the ONE producer of this event
     // and stamps `limit_origin` from `session.limitOrigin` on every emit.
-    o.on('auto-stopped', (e: { limit_origin?: unknown }) => { void this.onAutoStopped(e?.limit_origin); });
+    o.on('auto-stopped', (e: { limit_origin?: unknown }) => {
+      // Nobody waits for this ending, so an error in it is caught here: an unhandled rejection shuts the relay
+      // down for everybody (error-handling.ts `onFatal`). Not billed yet ⇒ the later `dispose()` settles.
+      this.onAutoStopped(e?.limit_origin).catch((err: unknown) => {
+        log.error('the ending of a recording the relay stopped has failed', { user_id: this.deps.userId, error: errorPlace(err) });
+      });
+    });
   }
 
   /** Default `'sync'` — see [[SttSessionDeps.polishDelivery]]. Read through one
@@ -398,7 +405,7 @@ export class SttSessionBridge implements SttOrchestrator {
       log.error('llm usage NOT recorded — the polish meter threw', {
         user_id: this.deps.userId,
         delivery: this.polishDelivery(),
-        error: err instanceof Error ? err.message : String(err),
+        error: errorPlace(err),
       });
     }
   }
@@ -452,7 +459,7 @@ export class SttSessionBridge implements SttOrchestrator {
       base,
       openEnd, // card SEAM-2
     ).catch((err: unknown) => {
-      log.error('stt.polish segment-final emit failed unexpectedly', { error: err instanceof Error ? err.message : String(err) });
+      log.error('stt.polish segment-final emit failed unexpectedly', { error: errorPlace(err) });
     }).finally(() => fill(frame));
   }
 
@@ -606,6 +613,7 @@ export class SttSessionBridge implements SttOrchestrator {
     // a socket-gone teardown; see [[emitterClosed]]. Set BEFORE any await so
     // the watchdog-forced dispose (audio.handler) is classified the same way.
     this.finishing = true;
+    this.deps.onStopped?.(this.totalAudioMs);
     this.polishTiming.noteStop(); // card INC-1c — engine_final_ms starts at the release
     this.speculation?.releaseKick(); // card INC-1f — overlaps the engine's closing flush
     // The intake tally (owner 2026-07-27: "is this a mobile-side issue"). `peak` is the
@@ -658,7 +666,12 @@ export class SttSessionBridge implements SttOrchestrator {
    *  counters are plain fields of this object rather than something a caller has
    *  to remember to pass. A dispose-path settle therefore reports whatever was
    *  transcribed before the teardown — which is the honest number, and the one
-   *  that explains a bill for audio the user never saw text for. */
+   *  that explains a bill for audio the user never saw text for.
+   *
+   *  A CHARGE THAT FAILS ENDS HERE, on all three endings (`finish()`, `onAutoStopped()`, `dispose()`): an error in
+   *  the log that names the account, never a throw. It is one recording's money, and it may not cost anybody else
+   *  the relay (book 22 §6; relay 0.5.11 went down on the auto-stop ending, 2026-12-24). The hold is already back
+   *  (`stt-session-allowance.ts` `settle`). */
   private settle(): void {
     if (this.billed) return;
     this.billed = true;
@@ -667,8 +680,14 @@ export class SttSessionBridge implements SttOrchestrator {
     // NR-138 item 5 (book 22 §4.10) — an engine failure with no usable transcript settles UNCHARGED: the fact goes
     // down the seam and every layer below obeys it (hold released, no increment, no claim). Passed only when present.
     const failure = this.failure.verdict();
-    if (failure) this.deps.onComplete(Math.max(0, Math.round(durationMs)), this.isByok, chars, failure);
-    else this.deps.onComplete(Math.max(0, Math.round(durationMs)), this.isByok, chars, undefined, { uniqueMs: this.intake.fedBytes / BYTES_PER_MS }); // NR-224
+    const ms = Math.max(0, Math.round(durationMs));
+    try {
+      if (failure) this.deps.onComplete(ms, this.isByok, chars, failure);
+      else this.deps.onComplete(ms, this.isByok, chars, undefined, { uniqueMs: this.intake.fedBytes / BYTES_PER_MS }); // NR-224
+    } catch (err) {
+      // "or only in part": without an operation the meter makes several writes that no transaction holds together.
+      log.error('stt usage NOT recorded, or only in part — the meter threw', { user_id: this.deps.userId, ms, error: errorPlace(err) });
+    }
   }
 
   /** NR-138 item 5 — the relay gave up on [[finish]] (its watchdog fired, or it rejected): an engine-failure fact,
@@ -701,13 +720,13 @@ export class SttSessionBridge implements SttOrchestrator {
    * consumption, not the tidiness of the goodbye.
    *
    * ORDER IS LOAD-BEARING, and it is the reverse of the obvious one. Teardown
-   * runs FIRST and `settle()` LAST, inside a try/catch:
+   * runs FIRST and `settle()` LAST, and `settle()` never throws:
    * `deps.onComplete` reaches a SYNCHRONOUS node:sqlite write
    * (usage.repo increment; usage_records.user_id is a FK and foreign_keys=ON),
-   * so it can throw on a deleted account, SQLITE_BUSY or disk I/O. Every
-   * pre-existing `settle()` call sat inside a caught async chain
-   * (audio.handler `finish().catch(...)`). This one does not: three of the six
-   * paths above come from a bare `setTimeout` or a shutdown loop, where an
+   * so it can throw on a deleted account, SQLITE_BUSY or disk I/O. `finish()`
+   * has a caller that catches (audio.handler `finish().catch(...)`). This one
+   * does not (nor had the auto-stop ending, which this comment used to deny):
+   * three of the six paths above come from a bare `setTimeout` or a shutdown loop, where an
    * uncaught throw is FATAL — error-handling.ts `onFatal` closes the process
    * and exits non-zero. Unbillable audio must never be able to take the relay
    * down, strand a vendor websocket, or eat the owed `pc:mobile-left`.
@@ -742,7 +761,7 @@ export class SttSessionBridge implements SttOrchestrator {
     const unclean = !this.billed;
     void this.orchestrator.close();
     if (this.session.state !== 'closed') {
-      try { this.session.finalize(); } catch (err) { console.error('[SttSessionBridge] session.finalize error:', err); }
+      try { this.session.finalize(); } catch (err) { console.error('[SttSessionBridge] session.finalize error:', errorPlace(err)); }
     }
     this.vad.finish();
     if (unclean) {
@@ -758,16 +777,6 @@ export class SttSessionBridge implements SttOrchestrator {
     }
     // Book 22 §4.10 item 4 (MAIN extension 2026-10-01): torn down while the relay shuts down ⇒ the relay cut it off.
     if (!this.billed) this.failure.noteTeardown();
-    try {
-      this.settle();
-    } catch (err) {
-      // Fail loud in the log, never on the stack: see ORDER above. The audio is
-      // consumed either way, so a swallowed meter error is money lost — it must
-      // be greppable, which is why it is error-level and names the user.
-      log.error('stt usage NOT recorded — the meter threw while tearing the session down', {
-        user_id: this.deps.userId,
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
+    this.settle(); // catches its own error: see ORDER above
   }
 }

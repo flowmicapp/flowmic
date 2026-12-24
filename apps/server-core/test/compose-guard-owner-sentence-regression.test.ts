@@ -132,7 +132,7 @@ const verdict = (c: Case) => {
 describe('compose guard — ordinary dictated speech is not rejected', () => {
   it.each(ACCEPT.map((c) => [c[0], c] as const))('accepts %s', (_id, c) => {
     const v = verdict(c as Case);
-    expect(v.ok ? null : `${v.rule}: ${v.detail}`).toBeNull();
+    expect(v.ok ? null : `${v.rule}: ${v.detail.forWire()}`).toBeNull();
   });
 
   it('rejects none of the whole set — the number, not just the individual greens', () => {

@@ -42,6 +42,7 @@ import { refinedTextOrNull } from '../stt/stt-refine';
 import type { SelectedLlmConfig } from '../compose/llm-config';
 import { llmRouteFor } from '../compose/llm-fallback';
 import { log } from '../log';
+import { errorPlace } from '../obs/no-text';
 import { guardFamily } from '../obs/polish-telemetry';
 
 /** ADDED BY THE SPLIT (it had no name while both halves lived in one class):
@@ -79,7 +80,7 @@ export function kickDetachedPolish(
   if (polish === undefined) return;
   void runDetachedPolish(polish, pureText, now, meterPolish).catch((err) => {
     log.error('stt.polish detached pass failed unexpectedly — the bare final stands', {
-      error: err instanceof Error ? err.message : String(err),
+      error: errorPlace(err),
     });
   });
 }

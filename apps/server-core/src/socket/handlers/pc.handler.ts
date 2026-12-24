@@ -36,6 +36,7 @@ import type { PcAbsenceRecorder } from '../../room/pc-absence';
 import type { SessionCloser } from '../session-close';
 import type { ReleaseSuppression } from '../../room/release-suppression';
 import { log } from '../../log';
+import { errorPlace } from '../../obs/no-text';
 import type { WriterOnlyGuard } from '../../node/writer-only';
 import type { TokenReadThroughSeam } from '../../auth/middleware';
 import { logAuthRefusal } from '../../auth/refusal-log';
@@ -220,7 +221,7 @@ export function registerPcHandlers(socket: Socket, deps: PcHandlerDeps): void {
       }
       return alive;
     } catch (err) {
-      log.error('liveness: probe failed', { room_uuid: roomUuid, err: String(err) });
+      log.error('liveness: probe failed', { room_uuid: roomUuid, err: errorPlace(err) });
       return [];
     }
   };

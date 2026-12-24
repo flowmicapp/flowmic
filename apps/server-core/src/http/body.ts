@@ -62,3 +62,19 @@ export function readBounded(req: IncomingMessage, cap: number): Promise<string |
     req.on('aborted', onAbort);
   });
 }
+
+/** Let a body arrive without keeping any of it: only its length is counted. For
+ *  a route that refuses whatever was sent but whose callers read the answer only
+ *  after they have sent everything. Settles once, on the end, on `cap` bytes, or
+ *  when the caller goes away; past `cap` the rest still flows and is dropped, for
+ *  the reason written in [readBounded]. */
+export function discardBody(req: IncomingMessage, cap: number): Promise<void> {
+  return new Promise((resolve) => {
+    let size = 0;
+    req.on('data', (c: Buffer) => {
+      size += c.length;
+      if (size > cap) resolve();
+    });
+    for (const event of ['end', 'error', 'close', 'aborted']) req.on(event, () => resolve());
+  });
+}

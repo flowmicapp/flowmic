@@ -41,9 +41,14 @@ export interface ForwardResult {
 }
 
 export class WriterUnreachable extends Error {
-  constructor(cause: string) {
-    super(`writer unreachable: ${cause}`);
+  /** The writer's HTTP answer when it gave one. A log line prints this and the
+   *  kind of `cause`, not the sentence (obs/no-text.ts `errorPlace`). */
+  readonly status: number | undefined;
+  constructor(why: string, cause?: unknown) {
+    super(`writer unreachable: ${why}`, cause === undefined ? undefined : { cause });
     this.name = 'WriterUnreachable';
+    const http = /^HTTP (\d{3})$/.exec(why);
+    this.status = http === null ? undefined : Number(http[1]);
   }
 }
 
@@ -209,7 +214,7 @@ export function makeWriterClient(opts: WriterClientOptions): WriterClient {
         },
       });
     } catch (err) {
-      throw new WriterUnreachable(err instanceof Error ? err.message : String(err));
+      throw new WriterUnreachable(err instanceof Error ? err.message : String(err), err);
     }
     return res;
   };
@@ -235,7 +240,7 @@ export function makeWriterClient(opts: WriterClientOptions): WriterClient {
       try {
         parsed = (await res.json()) as { outcomes?: Record<string, string> };
       } catch (err) {
-        throw new WriterUnreachable(`unreadable response: ${err instanceof Error ? err.message : String(err)}`);
+        throw new WriterUnreachable(`unreadable response: ${err instanceof Error ? err.message : String(err)}`, err);
       }
       for (const [id, outcome] of Object.entries(parsed.outcomes ?? {})) {
         if (outcome === 'accepted' || outcome === 'duplicate' || outcome === 'rejected') {
@@ -259,7 +264,7 @@ export function makeWriterClient(opts: WriterClientOptions): WriterClient {
           },
         });
       } catch (err) {
-        throw new WriterUnreachable(err instanceof Error ? err.message : String(err));
+        throw new WriterUnreachable(err instanceof Error ? err.message : String(err), err);
       }
       if (!res.ok) throw new WriterUnreachable(`HTTP ${res.status}`);
       return Buffer.from(await res.arrayBuffer());
@@ -279,7 +284,7 @@ export function makeWriterClient(opts: WriterClientOptions): WriterClient {
       try {
         parsed = (await res.json()) as { short_code?: unknown; expires_in_ms?: unknown };
       } catch (err) {
-        throw new WriterUnreachable(`unreadable response: ${err instanceof Error ? err.message : String(err)}`);
+        throw new WriterUnreachable(`unreadable response: ${err instanceof Error ? err.message : String(err)}`, err);
       }
       // 🔴 The shape is CHECKED, not trusted, and a bad one throws rather than
       // returning null: null means「there is no such PC」, and a writer that
@@ -315,7 +320,7 @@ export function makeWriterClient(opts: WriterClientOptions): WriterClient {
       try {
         parsed = await res.json();
       } catch (err) {
-        throw new WriterUnreachable(`unreadable response: ${err instanceof Error ? err.message : String(err)}`);
+        throw new WriterUnreachable(`unreadable response: ${err instanceof Error ? err.message : String(err)}`, err);
       }
       const rows = parseTokenResolution(parsed);
       // 🔴 THROWS rather than returning null, the same distinction
@@ -345,7 +350,7 @@ export function makeWriterClient(opts: WriterClientOptions): WriterClient {
         try {
           parsed = (await res.json()) as { error?: unknown };
         } catch (err) {
-          throw new WriterUnreachable(`unreadable response: ${err instanceof Error ? err.message : String(err)}`);
+          throw new WriterUnreachable(`unreadable response: ${err instanceof Error ? err.message : String(err)}`, err);
         }
         return { status: 'refused', error: typeof parsed.error === 'string' ? parsed.error : 'refused' };
       }
@@ -354,7 +359,7 @@ export function makeWriterClient(opts: WriterClientOptions): WriterClient {
       try {
         parsed = (await res.json()) as { result?: unknown };
       } catch (err) {
-        throw new WriterUnreachable(`unreadable response: ${err instanceof Error ? err.message : String(err)}`);
+        throw new WriterUnreachable(`unreadable response: ${err instanceof Error ? err.message : String(err)}`, err);
       }
       // 🔴 `'result' in parsed`, not a truthiness check: `null`/`false`/`0` are
       // all legitimate results a verb could return, and a truthiness check
@@ -385,14 +390,14 @@ export function makeWriterClient(opts: WriterClientOptions): WriterClient {
           },
         });
       } catch (err) {
-        throw new WriterUnreachable(err instanceof Error ? err.message : String(err));
+        throw new WriterUnreachable(err instanceof Error ? err.message : String(err), err);
       }
       if (!res.ok) throw new WriterUnreachable(`HTTP ${res.status}`);
       let parsed: { boot?: unknown; gen?: unknown };
       try {
         parsed = (await res.json()) as { boot?: unknown; gen?: unknown };
       } catch (err) {
-        throw new WriterUnreachable(`unreadable response: ${err instanceof Error ? err.message : String(err)}`);
+        throw new WriterUnreachable(`unreadable response: ${err instanceof Error ? err.message : String(err)}`, err);
       }
       if (typeof parsed.boot !== 'string' || !parsed.boot
         || typeof parsed.gen !== 'number' || !Number.isInteger(parsed.gen) || parsed.gen < 0) {
@@ -407,7 +412,7 @@ export function makeWriterClient(opts: WriterClientOptions): WriterClient {
       try {
         return (await res.json()) as T;
       } catch (err) {
-        throw new WriterUnreachable(`unreadable response: ${err instanceof Error ? err.message : String(err)}`);
+        throw new WriterUnreachable(`unreadable response: ${err instanceof Error ? err.message : String(err)}`, err);
       }
     },
   };

@@ -12,8 +12,9 @@
 // the integration cases below die red — vitest reports the poison handler's
 // error as an unhandled exception/rejection instead of a survived round-trip.
 //
-// PRIVACY pin: the failure log line carries event name + socket id + error,
-// and must NEVER contain the payload (payloads can carry user speech).
+// PRIVACY pin: the failure log line carries event name + socket id + the kind
+// and place of the error, and must NEVER contain the payload (payloads can
+// carry user speech) nor the error's own sentence (which may quote it, NR-370).
 
 import { EventEmitter } from 'node:events';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -49,7 +50,7 @@ describe('wrapSocketHandlers (unit) — containment, identity, privacy, rate gat
     const { logger, lines } = capture();
     wrapSocketHandlers(sock as unknown as WrappableSocket, { logger, gateFor: () => new RateGate(0) });
     sock.on('inject:request', () => {
-      throw new Error('SQLITE_FULL: disk I/O error');
+      throw Object.assign(new Error('disk I/O error near PRIVATE-USER-UTTERANCE'), { code: 'ERR_SQLITE_ERROR', errcode: 10 });
     });
 
     // Without the wrapper this emit() would throw straight back at us.
@@ -60,7 +61,7 @@ describe('wrapSocketHandlers (unit) — containment, identity, privacy, rate gat
     expect(msg).toContain('event dropped, connection kept');
     expect(fields.event).toBe('inject:request');
     expect(fields.socketId).toBe('sock-under-test');
-    expect(fields.error).toBe('SQLITE_FULL: disk I/O error');
+    expect(fields.error).toMatch(/^Error ERR_SQLITE_ERROR errcode=10 at .*safe-socket-handler\.test\.ts/);
     expect(String(fields.stack)).toContain('safe-socket-handler.test.ts');
     // The privacy pin: nothing in the line may echo payload contents.
     expect(JSON.stringify({ msg, fields })).not.toContain('PRIVATE-USER-UTTERANCE');
@@ -78,7 +79,7 @@ describe('wrapSocketHandlers (unit) — containment, identity, privacy, rate gat
     await flush();
     expect(lines).toHaveLength(1);
     expect(lines[0]!.fields.event).toBe('compose:start');
-    expect(lines[0]!.fields.error).toBe('async boom');
+    expect(lines[0]!.fields.error).toMatch(/^Error at .*safe-socket-handler\.test\.ts/);
   });
 
   it('positive control: healthy handlers pass through untouched (args, ack, multiple listeners)', () => {
@@ -220,7 +221,7 @@ describe('integration — a poison handler cannot take the relay down', () => {
     const fields = line![1] as Record<string, unknown>;
     expect(fields.event).toBe('sys:pong');
     expect(typeof fields.socketId).toBe('string');
-    expect(fields.error).toBe('D4 poison: sync handler throw');
+    expect(fields.error).toMatch(/^Error at /);
     // Privacy: the logged line never echoes the payload.
     expect(JSON.stringify(fields)).not.toContain('poison-nonce');
   });
@@ -240,6 +241,6 @@ describe('integration — a poison handler cannot take the relay down', () => {
       ([msg, fields]) => msg.includes('event dropped') && (fields as Record<string, unknown>).event === 'auth:expired',
     );
     expect(line).toBeDefined();
-    expect((line![1] as Record<string, unknown>).error).toBe('D4 poison: async handler rejection');
+    expect((line![1] as Record<string, unknown>).error).toMatch(/^Error at /);
   });
 });

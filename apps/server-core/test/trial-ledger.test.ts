@@ -51,6 +51,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { openDatabase } from '../src/db/connection';
+import { makeUsageRepo } from '../src/db/repos/usage.repo';
 import { makeUserRepo } from '../src/db/repos/user.repo';
 import { makeTrialLedgerRepo } from '../src/db/repos/trial-ledger.repo';
 import {
@@ -289,15 +290,16 @@ describe('the two site-wide daily reads', () => {
     expect(ledger.msGrantedToday(NOW)).toBe(120_000);
   });
 
-  it('reads minutes SPENT today off usage_records, not off a column of its own', () => {
-    // 🔴 The point of this case. schema-trial.ts refuses to carry an `ms_used`
-    // column because the meter is `usage_records`; if that JOIN ever became a
-    // stored number, this case is where the two would part company — it writes
-    // ONLY to the meter and expects the ledger to see it.
+  it('counts minutes SPENT by the day they were spoken, written by the meter itself', () => {
+    // Book 22 §4.3: the day used to be the day the identity was MADE, so speech of
+    // yesterday's identity was in nobody's total.
     const a = mint('bucket-a');
+    const tomorrow = NOW + 24 * HOUR;
     expect(ledger.msUsedToday(NOW)).toBe(0);
-    spend(a.userId, 90_000);
-    expect(ledger.msUsedToday(NOW)).toBe(90_000);
+    makeUsageRepo(db, () => NOW).increment(a.userId, '2026-09', { stt_minutes: 1 });
+    makeUsageRepo(db, () => tomorrow).increment(a.userId, '2026-09', { stt_minutes: 0.5 });
+    expect(ledger.msUsedToday(NOW)).toBe(60_000);
+    expect(ledger.msUsedToday(tomorrow)).toBe(30_000);
   });
 });
 

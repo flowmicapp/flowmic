@@ -101,7 +101,7 @@ function wire(opts: {
 
 describe('D4 — heartbeat survives a failing DB write', () => {
   it('PC beat: SQLITE_FULL does not escape; honest degraded ack {ok:true,last_seen_at:null}; loud log', () => {
-    const repos = failingRepos(() => new Error('SQLITE_FULL: database or disk is full'));
+    const repos = failingRepos(() => Object.assign(new Error('database or disk is full'), { code: 'ERR_SQLITE_ERROR', errcode: 13 })); // SQLITE_FULL as node:sqlite throws it
     const { sock, lines } = wire({ auth: PC_AUTH, pcs: repos.pcs, mobiles: repos.mobiles });
 
     let ackResult: Record<string, unknown> | null = null;
@@ -116,7 +116,7 @@ describe('D4 — heartbeat survives a failing DB write', () => {
     expect(lines).toHaveLength(1);
     expect(lines[0]!.msg).toContain('last_seen_at write failed');
     expect(lines[0]!.fields.kind).toBe('pc');
-    expect(lines[0]!.fields.error).toContain('SQLITE_FULL');
+    expect(lines[0]!.fields.error).toContain('ERR_SQLITE_ERROR errcode=13');
   });
 
   it('mobile beat: same containment on the pairing branch', () => {

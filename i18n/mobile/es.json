@@ -610,6 +610,7 @@
     "pairError__16": "'El emparejamiento agotó el tiempo — comprueba la dirección'",
     "pairError__17": "'Falló el emparejamiento — comprueba la red e inténtalo de nuevo$diag'",
     "pairError__18": "'Este servidor no gestiona el emparejamiento: vuelve a conectarte e inténtalo de nuevo'",
+    "pairError__19": "'La prueba gratuita está agotada por ahora. Inténtalo más tarde o empareja tu propio ordenador.'",
     "pairError__2": "'Código caducado — renuévalo en tu ordenador'",
     "pairError__3": "'El emparejamiento por el relé en la nube necesita el PCID del ordenador. Escanea el código QR de tu ordenador, o escribe el PCID de 9 dígitos que aparece ahí.'",
     "pairError__4": "'Ningún ordenador coincide con ese PCID — comprueba el PCID que muestra tu ordenador.'",

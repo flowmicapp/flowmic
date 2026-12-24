@@ -57,6 +57,8 @@ import {
 } from '../auth/verification-link';
 import { mintVerification, sendVerificationMail, storeVerification } from '../auth/verification-issue';
 import { log } from '../log';
+import { errorPlace } from '../obs/no-text';
+import { answering } from './answer';
 
 /** Exported for the tests — the TIMELINE_KEYMETA_PATH argument: a hand-copied
  *  literal in a test could drift into passing against a route nobody serves. */
@@ -169,7 +171,7 @@ export function tryHandleEmailVerificationRoutes(
       return true;
     }
     const user = who.user;
-    void (async (): Promise<void> => {
+    answering(res, async (): Promise<void> => {
       if (isEmailVerified(user.email_verified_at)) {
         return sendJson(res, 409, { error: VERIFY_ALREADY_VERIFIED });
       }
@@ -211,7 +213,7 @@ export function tryHandleEmailVerificationRoutes(
           user_id: user.id,
           code: code2,
           transport: deps.mailer.id,
-          reason: err instanceof Error ? err.message : String(err),
+          reason: errorPlace(err),
         });
         // Nothing stored, no budget spent, no cooldown started: the user
         // received nothing, so no state may claim otherwise.
@@ -233,7 +235,7 @@ export function tryHandleEmailVerificationRoutes(
         expires_in_ms: EMAIL_VERIFICATION_CODE_TTL_MS,
         resend_cooldown_ms: EMAIL_VERIFICATION_RESEND_COOLDOWN_MS,
       });
-    })();
+    });
     return true;
   }
 
@@ -245,7 +247,7 @@ export function tryHandleEmailVerificationRoutes(
       return true;
     }
     const userId = who.userId;
-    void (async (): Promise<void> => {
+    answering(res, async (): Promise<void> => {
       const body = await readJsonBody(req);
       if (isEmailVerified(deps.repo.emailVerifiedAt(userId))) {
         return sendJson(res, 409, { error: VERIFY_ALREADY_VERIFIED });
@@ -298,7 +300,7 @@ export function tryHandleEmailVerificationRoutes(
       // credential whose only remaining effect is to be stolen.
       deps.settings.remove(userId, EMAIL_VERIFICATION_LINK_KEY);
       return sendJson(res, 200, { ok: true, email_verified: true });
-    })();
+    });
     return true;
   }
 
@@ -316,7 +318,7 @@ export function tryHandleEmailVerificationRoutes(
   // on a named failure. The emailed URL points at a PAGE (`/verify?token=…`);
   // that page's script issues this POST. A GET of the page changes nothing.
   if (url === EMAIL_VERIFICATION_CONFIRM_LINK_PATH && method === 'POST') {
-    void (async (): Promise<void> => {
+    answering(res, async (): Promise<void> => {
       const ip = clientIpFromRequest(req);
       if (!deps.linkLimiter.check(ip).allowed) return sendJson(res, 429, { error: VERIFY_RATE_LIMITED });
       deps.linkLimiter.record(ip);
@@ -360,7 +362,7 @@ export function tryHandleEmailVerificationRoutes(
         user_id: parts.userId,
       });
       return sendJson(res, 200, { ok: true, email_verified: true });
-    })();
+    });
     return true;
   }
 

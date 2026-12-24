@@ -15,15 +15,23 @@
 // WHAT GOES IN HERE, and what must never:
 //   · IN — connection edges, emit outcomes, sizes, request ids, error codes,
 //     watchdog firings: the mechanical trail of a delivery.
-//   · NEVER — transcript text, typed text, image bytes, thumbnails, tokens.
+//   · NEVER — transcript text, typed text, image bytes, thumbnails, tokens,
+//     names the user gave a computer or a file.
 //     The log is uploaded to the PC on request, so anything written here leaves
-//     the phone. `note()` takes a fixed event name plus scalar fields, which is
-//     the shape that makes 「someone pasted a sentence in」 hard to do by accident.
+//     the phone. Three things hold that (doc 08 §8.1, ledger NR-378):
+//       1. an exception is recorded through [diagFault], never as itself: a
+//          failed SQLite write quotes the values of the row it could not store;
+//       2. [DiagLog.note] withholds what is not a token or a plain scalar;
+//       3. test/diag_call_site_guard_test.dart reads every call in lib/.
 //
 // The buffer is bounded and in-memory: a diagnostic trail that survives reboots
 // is a data-retention decision nobody made.
 
 import 'dart:collection';
+import 'dart:io';
+
+import 'package:flutter/services.dart' show PlatformException;
+import 'package:sqflite/sqflite.dart' show DatabaseException;
 
 /// How many lines to keep. A single send is ~10 lines; 400 covers a long
 /// session's worth of edges without holding a transcript's worth of memory.
@@ -44,8 +52,9 @@ class DiagLog {
 
   /// Record one mechanical event. [event] is a fixed name (`emit.inject`,
   /// `socket.connect`, `watchdog.fire`…) and [fields] carries scalars only —
-  /// they are rendered `k=v`, so a value with a newline would break the line
-  /// format and is flattened.
+  /// they are rendered `k=v`, so a value with whitespace (a sentence, a name, a
+  /// newline) breaks the line format, and it is what the user said that looks
+  /// like that. Such a value is written as its length, see [_scalar].
   void note(String event, [Map<String, Object?> fields = const <String, Object?>{}]) {
     final String stamp = clock().toUtc().toIso8601String();
     final String tail = fields.entries
@@ -54,10 +63,17 @@ class DiagLog {
     _push(tail.isEmpty ? '$stamp $event' : '$stamp $event $tail');
   }
 
-  static String _scalar(Object? v) {
-    final String s = v == null ? 'null' : v.toString();
-    return s.replaceAll('\n', '\\n').replaceAll('\r', '');
-  }
+  /// Codes, ids, addresses and paths have no whitespace and are plain ASCII;
+  /// sentences do not look like that. A single English word does, so this is the
+  /// second net and not a licence to pass user text.
+  static final RegExp _token = RegExp(r'^[\x21-\x7e]*$');
+
+  static String _scalar(Object? v) => switch (v) {
+    null || num() || bool() || Enum() || Type() => '$v',
+    DateTime() => v.toUtc().toIso8601String(),
+    String() => _token.hasMatch(v) ? v : 'withheld(${v.length})',
+    _ => diagFault(v),
+  };
 
   void _push(String line) {
     _lines.addLast(line);
@@ -77,6 +93,37 @@ class DiagLog {
 /// Shorthand used at call sites.
 void diag(String event, [Map<String, Object?> fields = const <String, Object?>{}]) =>
     DiagLog.instance.note(event, fields);
+
+/// What the trail may say about a failure: the KIND of [error] and the number or
+/// fixed code its platform gave it, e.g. `SqfliteDatabaseException(13)`.
+///
+/// 🔴 Never its message. sqflite puts the values of the refused row into the
+/// text of the exception (the first 50 characters of each, so the opening of
+/// what the user said), and file, socket and platform exceptions quote names
+/// and addresses.
+String diagFault(Object error) {
+  final Object? code = switch (error) {
+    DatabaseException() => _resultCode(error),
+    FileSystemException() => error.osError?.errorCode,
+    SocketException() => error.osError?.errorCode,
+    PlatformException() =>
+      RegExp(r'^[A-Za-z0-9_.\-]{1,64}$').hasMatch(error.code) ? error.code : null,
+    _ => null,
+  };
+  return code == null ? '${error.runtimeType}' : '${error.runtimeType}($code)';
+}
+
+/// sqflite may PARSE the code out of the message: keep it only when it can be a
+/// SQLite result code (extended ones are below 2^16), and never throw from here,
+/// this runs inside the `catch` that is reporting the failure.
+int? _resultCode(DatabaseException e) {
+  try {
+    final int? code = e.getResultCode();
+    return code != null && code > 0 && code < 0x10000 ? code : null;
+  } on Object {
+    return null;
+  }
+}
 
 /// Bound identifiers per forensic event; never accept row payloads here.
 String boundedDiagnosticIds(Iterable<String> ids) => ids.take(12).map((id) =>

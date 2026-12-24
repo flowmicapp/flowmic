@@ -162,7 +162,7 @@ extension _DeliveryOutboxAttempt on DeliveryOutbox {
           );
           diag('outbox.image_bytes_gone', <String, Object?>{
             'request_id': current.requestId,
-            'image_path': current.imagePath,
+            'had_path': current.imagePath != null,
             'attempts': current.attempts,
           });
           return const _Attempt.refused(kOutboxImageBytesGone);
@@ -180,7 +180,7 @@ extension _DeliveryOutboxAttempt on DeliveryOutbox {
       diag('outbox.item_wire_threw', <String, Object?>{
         'request_id': item.requestId,
         'attempts': item.attempts,
-        'error': '$error',
+        'error': diagFault(error),
       });
     }
 

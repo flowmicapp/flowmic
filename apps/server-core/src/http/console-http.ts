@@ -21,6 +21,7 @@
 // rather than something a later reader discovers and assumes was an accident.
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { jsonObject } from './answer';
 
 /** Upper bound on a console request body. Bytes past it are dropped. */
 export const BODY_CAP = 64_000;
@@ -39,11 +40,7 @@ export function readJsonBody(req: IncomingMessage): Promise<Record<string, unkno
     });
     req.on('end', () => {
       if (raw.trim() === '') return resolve({});
-      try {
-        resolve(JSON.parse(raw) as Record<string, unknown>);
-      } catch {
-        resolve({});
-      }
+      resolve(jsonObject(raw));
     });
     req.on('error', () => resolve({}));
   });

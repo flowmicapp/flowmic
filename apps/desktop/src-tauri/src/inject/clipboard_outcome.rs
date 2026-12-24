@@ -29,7 +29,7 @@ use crate::error_codes;
 use crate::inject::app_learning::AppLearningStore;
 use crate::inject::clipboard_confirm::ConfirmOutcome;
 use crate::inject::clipboard_paste::PasteOutcome;
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 use crate::inject::clipboard_paste::PASTE_HOLD;
 use crate::inject::readback::LandingEvidence;
 use crate::inject::pipeline::{InjectMode, InjectOutcome};
@@ -37,10 +37,9 @@ use crate::inject::sendinput::InjectError;
 
 /// How a delayed-render receipt is written on a forensic line.
 ///
-/// RV-44 (2026-07-30) put the WINDOW into the sentence, because a measurement
-/// without its window is an unfalsifiable claim, and made the number read from
-/// the constant rather than be retyped here — the same question answered in two
-/// places is how a log ends up asserting a window we no longer wait.
+/// RV-44 (2026-07-30): a measurement without its window is an unfalsifiable claim.
+/// Since 0.5.11 a Windows paste waits for different lengths of time, so the number is the
+/// measured one, `held=` in [`evidence_phrase`], and no constant.
 ///
 /// 🔴 2026-08-22 TOOK THE WORD 「consumed」 OUT, AND IT MUST NOT COME BACK.
 /// It said 「the target consumed our text」, and that is measurably not what the
@@ -56,10 +55,7 @@ pub(crate) fn receipt_phrase(confirmed: bool) -> String {
         "render-receipt=served(somebody fetched our format — NOT evidence the target inserted it)"
             .to_string()
     } else {
-        format!(
-            "render-receipt=none(nobody fetched our format in the {}ms it was held)",
-            PASTE_HOLD.as_millis()
-        )
+        "render-receipt=none(nobody fetched our format; for how long: `held`)".to_string()
     }
 }
 
@@ -89,11 +85,11 @@ pub(crate) fn evidence_phrase(confirmed: bool, landing: LandingEvidence, held_ms
 /// on this platform, or only the absence of an instrument?
 ///
 /// A measurement on Windows alone. There the text exists nowhere but in this
-/// process until some process asks for it: `clipboard_confirm::
-/// paste_with_confirmation` announces `CF_UNICODETEXT` with a NULL handle, the
-/// bytes leave only through `WM_RENDERFORMAT` (`clipboard_render_slot.rs`
-/// `wndproc_inner` sets `rendered` only after `SetClipboardData` took them), and
-/// `WM_RENDERALLFORMATS` is deliberately not rendered. So `false` there says no
+/// process until some process asks for it: `clipboard_owner::
+/// put_there` announces `CF_UNICODETEXT` with a NULL handle, the
+/// bytes leave only through `WM_RENDERFORMAT` (`clipboard_owner::
+/// serve` notes a reader only after `SetClipboardData` took them), and
+/// `WM_RENDERALLFORMATS` is deliberately not answered. So `false` there says no
 /// process, the target included, ever received our text during the hold.
 ///
 /// macOS and Linux have no receipt (the two non-Windows `receipt_phrase` arms):
@@ -220,6 +216,7 @@ pub(crate) fn map_image_outcome(result: Result<ConfirmOutcome, InjectError>) -> 
     match result {
         Err(InjectError::SubmissionUncertain(detail)) => submission_uncertain(detail),
         Err(InjectError::TargetChanged(detail)) => target_changed(detail),
+        Err(InjectError::TargetNotReady(detail)) => target_not_ready(detail),
         Ok(ConfirmOutcome {
             confirmed,
             requested_format,
@@ -373,6 +370,7 @@ pub(crate) fn map_routed_paste_on(
     match result {
         Err(InjectError::SubmissionUncertain(detail)) => submission_uncertain(detail),
         Err(InjectError::TargetChanged(detail)) => target_changed(detail),
+        Err(InjectError::TargetNotReady(detail)) => target_not_ready(detail),
         Err(InjectError::NotTaken(detail)) => not_taken(detail, reason),
         Ok(outcome) if text_never_left_us(&outcome, receipt_observed) => never_fetched(
             &outcome,
@@ -423,6 +421,9 @@ pub(crate) fn map_clipboard_outcome(
     }
     if let Err(InjectError::TargetChanged(detail)) = result {
         return target_changed(detail);
+    }
+    if let Err(InjectError::TargetNotReady(detail)) = result {
+        return target_not_ready(detail);
     }
     // Per-app learning now follows the same narrowing: only a hard error counts as
     // this app rejecting the paste path. An unconsumed-but-error-free paste used to
@@ -493,7 +494,7 @@ pub(crate) fn map_clipboard_outcome(
     }
 }
 
-fn submission_uncertain(detail: String) -> InjectOutcome {
+pub(crate) fn submission_uncertain(detail: String) -> InjectOutcome {
     crate::forensic::record("inject", &format!("input submission UNCERTAIN; no automatic retry: {detail}"));
     InjectOutcome {
         ok: false,
@@ -524,7 +525,22 @@ fn not_taken(detail: String, reason: crate::inject::text_route::PasteReason) -> 
     }
 }
 
-fn target_changed(detail: String) -> InjectOutcome {
+/// No key was sent, and the text before is what stands in the way. Not INJECT_TARGET_NOT_READY,
+/// although it was made for this: published phones say "will retry automatically" to that one and
+/// do not, because any answer ends their own retries (read in the phone's queue with a made-up
+/// clock, 2026-12-23: 1 send in 30 minutes).
+pub(crate) fn target_not_ready(detail: String) -> InjectOutcome {
+    crate::forensic::record("inject", &format!("NOT SENT, the target is not ready: {detail}"));
+    InjectOutcome {
+        ok: false,
+        mode: InjectMode::Clipboard,
+        error_code: Some(error_codes::INJECT_CLIPBOARD_FAIL),
+        error_message: Some(detail),
+        focus_evidence: None,
+    }
+}
+
+pub(crate) fn target_changed(detail: String) -> InjectOutcome {
     InjectOutcome { ok: false, mode: InjectMode::Cached,
         error_code: Some(error_codes::INJECT_FOCUS_LOST), error_message: Some(detail), focus_evidence: None }
 }

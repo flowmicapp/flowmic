@@ -50,6 +50,7 @@ import type { ReplicaOutbox } from '../db/replica-outbox';
 import type { PcRecord, PcRepo } from '../db/repos/pc.repo';
 import { serializeTargetCaps } from '../room/target-caps';
 import type { ForwardedPcIdentity } from './forwarded-write';
+import { errorPlace } from '../obs/no-text';
 
 /** What `pc:reconnect` / `pc:register` declared, in the omit-when-absent shape
  *  `clientDeclarationOf` produces. */
@@ -131,7 +132,7 @@ export function makePcIdentityForwarder(deps: {
       // PC's uid and version until its next reconnect, so the message says that.
       deps.log.error('node.outbox could not record pc identity — the writer keeps the old uid/version', {
         pc_id: pc.id,
-        reason: err instanceof Error ? err.message : String(err),
+        reason: errorPlace(err),
       });
     }
   };

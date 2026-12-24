@@ -10,7 +10,7 @@ import { log } from '../src/log';
 import { SttSessionBridge } from '../src/engine/stt-session';
 import { PolishSpeculation } from '../src/engine/stt-session-speculation';
 import { SttEngineOrchestrator } from '../src/stt/orchestrator-core';
-import { __resetPolishCacheForTest, POLISH_SYSTEM_PROMPT } from '../src/stt/stt-polish';
+import { POLISH_SYSTEM_PROMPT } from '../src/stt/stt-polish';
 import { CONTEXT_CLOSE } from '../src/stt/stt-polish-piece';
 import { readPolishSpeculativeFromEnv, speculationArmed } from '../src/engine/polish-speculation-env';
 import type { AudioSession } from '../src/stt/audio/session';
@@ -97,7 +97,6 @@ async function longPress(r: Run, withStable = true): Promise<void> {
 }
 
 describe('card INC-1f — polish while speaking, on the wire', () => {
-  beforeEach(() => __resetPolishCacheForTest());
 
   it('🔴 T6 pieces are requested while speaking, ONLY the tail after the final, and the frame carries the joined text as applied', async () => {
     const r = run({ speculative: true });
@@ -136,7 +135,6 @@ describe('card INC-1f — polish while speaking, on the wire', () => {
   it('🔴 flag-off identity: the frames and the requests are what main produces, stable_text or not', async () => {
     const off = run({});
     await longPress(off);
-    __resetPolishCacheForTest(); // the process LRU would answer the second run without a request
     const main = run({});
     await longPress(main, false);
     expect(off.reqs.map((q) => [q.system, q.user])).toEqual(main.reqs.map((q) => [q.system, q.user]));
@@ -152,7 +150,6 @@ describe('card INC-1f — polish while speaking, on the wire', () => {
       r.phase.after = true; r.eng.finalOnFlush = 'hello there. how are you'; await r.bridge.finish(); r.bridge.dispose();
     };
     const on = run({ speculative: true }); await short(on);
-    __resetPolishCacheForTest();
     const off = run({}); await short(off);
     expect(on.reqs.map((q) => [q.system, q.user])).toEqual([[POLISH_SYSTEM_PROMPT, 'hello there. how are you']]);
     expect(frames(on)).toEqual(frames(off));
@@ -188,10 +185,8 @@ describe('card INC-1f — polish while speaking, on the wire', () => {
 });
 
 describe('card INC-1f — the release does not serialise behind an in-flight piece', () => {
-  beforeEach(() => __resetPolishCacheForTest());
   it('🔴 the tail is requested while the last background piece is still in flight', async () => {
     const min = await fastestOf(450, async () => {
-      __resetPolishCacheForTest();
       const r = run({ speculative: true, delayMs: (p) => (p === B || p === TAIL ? 250 : 0) });
       await tick(); r.bridge.pushChunk(0, pcm(300), 0);
       interim(r, `${A} then we`, `${A} then`); await tick(10);
@@ -208,7 +203,6 @@ describe('card INC-1f — the release does not serialise behind an in-flight pie
 });
 
 describe('card INC-1f — the pause before a soft cut (design §9 addendum, measured)', () => {
-  beforeEach(() => __resetPolishCacheForTest());
   it('🔴 an engaged segment that shows only committed text ending a sentence kicks the rest, so its final needs no new call', async () => {
     const r = run({ speculative: true });
     await tick(); r.bridge.pushChunk(0, pcm(300), 0);
@@ -227,7 +221,6 @@ describe('card INC-1f — the pause before a soft cut (design §9 addendum, meas
 });
 
 describe('card INC-1f — the committed text comes from the real orchestrator', () => {
-  beforeEach(() => __resetPolishCacheForTest());
   it('🔴 an engine interim carrying finalized_text kicks the piece through the real orchestrator (no hand-made stable_text)', async () => {
     const r = run({ speculative: true });
     await tick();
@@ -262,7 +255,6 @@ describe('card INC-1f — who may speculate', () => {
 
 describe('card INC-1f — speculation throw and meter resilience', () => {
   beforeEach(() => {
-    __resetPolishCacheForTest();
     for (const level of ['info', 'warn', 'error'] as const) vi.spyOn(log, level).mockImplementation(() => {});
   });
   afterEach(() => vi.restoreAllMocks());

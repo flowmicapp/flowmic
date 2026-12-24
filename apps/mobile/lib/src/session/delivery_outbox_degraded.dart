@@ -104,7 +104,7 @@ Future<void> outboxPersistItem(
       'request_id': item.requestId,
       'op': op,
       'state': item.state.name,
-      'error': e,
+      'error': diagFault(e),
     });
   }
 }
@@ -121,7 +121,7 @@ Future<List<OutboxItem>> outboxLoadPendingMerged(DeliveryOutbox box) async {
     diag('outbox.store_read_degraded', <String, Object?>{
       'op': 'load_pending',
       'shadow_items': box._unpersisted.length,
-      'error': e,
+      'error': diagFault(e),
     });
   }
   final Map<String, OutboxItem> byId = <String, OutboxItem>{};
@@ -157,7 +157,7 @@ Future<OutboxItem?> outboxFindItemByRequestId(
     diag('outbox.store_read_degraded', <String, Object?>{
       'op': 'find_by_request_id',
       'request_id': requestId,
-      'error': e,
+      'error': diagFault(e),
     });
     return null;
   }

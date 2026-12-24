@@ -25,6 +25,8 @@ import type { TokenReadThroughSeam } from '../../auth/middleware';
 import { restrictionRefusalBody, restrictionVerdict, type RestrictionReader } from '../../auth/account-restriction';
 import type { AnonymousRowReader } from '../../auth/metering-principal';
 import type { WebTrialIdentities } from '../../auth/web-trial-identity';
+import type { TrialSpeechPool } from '../../billing/trial-speech-pool';
+import type { TrialLedger } from '../../billing/trial-ledger';
 import type { WebLivenessArmer } from '../web-liveness-watchdog';
 import type { BudgetHandlerDeps } from './budget-frames';
 import { safeAck, type ActingIdentity } from '../wire';
@@ -109,6 +111,11 @@ export interface MobileHandlerDeps extends BudgetHandlerDeps {
    *  today and can never reach 「unlimited」. Never defaulted to a friendly stub
    *  (anti-façade ②) — an absent dependency is a wiring fact a test can drive. */
   webTrial?: WebTrialIdentities;
+  /** The site's daily ceiling for speech without an account (book 22 §4.3).
+   *  Absent ⇒ no such ceiling; bootstrap wires it on every server. */
+  trialSpeech?: Pick<TrialSpeechPool, 'spent'>;
+  /** Counts the phones a trial page brings in (same section). */
+  trials?: Pick<TrialLedger, 'admitPhone'>;
   /**
    * card MP-6 — `config.demoPayerUserId`, the account the SITE DEMO's minutes
    * are charged to (`FLOWMIC_DEMO_PAYER_USER_ID`).

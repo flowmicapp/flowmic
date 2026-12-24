@@ -7,7 +7,6 @@ import {
   POLISH_FALLBACK_MIN_MS,
   POLISH_SMOOTH_SYSTEM_PROMPT,
   POLISH_SYSTEM_PROMPT,
-  __resetPolishCacheForTest,
   polishFinalText,
   polishWireSignal,
 } from '../src/stt/stt-polish';
@@ -31,7 +30,6 @@ function scripted(bySystem: { smooth: string; strict: string }, calls: string[])
 }
 
 beforeEach(() => {
-  __resetPolishCacheForTest();
   for (const level of ['info', 'warn', 'error'] as const) vi.spyOn(log, level).mockImplementation(() => {});
 });
 afterEach(() => { vi.restoreAllMocks(); });
@@ -124,25 +122,29 @@ describe('the existing stt.polish.timing line records the fallback', () => {
     const out = 'run kubectl get pods';
     const plain = await polishFinalText(raw, cfg, { strength: 'strict', streamerFor: scripted({ smooth: out, strict: out }, []) as never });
     expect(plain.text).toBe(raw);
-    __resetPolishCacheForTest();
     const coding = await polishFinalText(raw, cfg, { strength: 'strict', appCategory: 'coding', streamerFor: scripted({ smooth: out, strict: out }, []) as never });
     expect(coding.text).toBe(out);
   });
 
-  it('NR-245: a cached output is re-judged for THIS session (the key carries no category)', async () => {
+  it('NR-245: an output a coding session accepted is refused in a session without that category', async () => {
     const raw = 'run cube control get pods';
     const out = 'run kubectl get pods';
     const coding = await polishFinalText(raw, cfg, { strength: 'strict', appCategory: 'coding', streamerFor: scripted({ smooth: out, strict: out }, []) as never });
     expect(coding.text).toBe(out);
     const calls: string[] = [];
     const plain = await polishFinalText(raw, cfg, { strength: 'strict', streamerFor: scripted({ smooth: out, strict: out }, calls) as never });
-    expect(plain.timing?.cacheHit).toBe(true);
+    expect(calls).toEqual(['strict']);
     expect(plain.text).toBe(raw);
     expect(polishWireSignal(plain)).toEqual({ polish: 'skipped', polish_reason: 'guard_reject' });
   });
 
   it('NR-245: the guard line says whether a self-correction was applied (a boolean, never text)', async () => {
-    await new Promise((r) => setImmediate(r)); // earlier tests' guard lines land first
+    // Earlier tests' guard lines land first: one per turn of the event loop (NR-371).
+    for (let seen = -1; seen !== vi.mocked(log.info).mock.calls.length;) {
+      seen = vi.mocked(log.info).mock.calls.length;
+      await new Promise((r) => setImmediate(r));
+      await new Promise((r) => setImmediate(r));
+    }
     vi.mocked(log.info).mockClear();
     await polishFinalText(RAW, cfg, { strength: 'smooth', streamerFor: scripted({ smooth: "Let's meet at 3 pm tomorrow.", strict: STRICT_OUT }, []) as never });
     await new Promise((r) => setImmediate(r));
@@ -210,13 +212,12 @@ describe('polishFinalText setup throw, retry throw, and logging throw resilience
     expect(r.usage).toEqual({ tokensIn: 14, tokensOut: 0 });
   });
 
-  it('preserves cache-hit guard_reject when log.warn throws', async () => {
-    const ok = await polishFinalText('打开飞麦克', cfg, {
+  it('preserves guard_reject when log.warn throws', async () => {
+    vi.mocked(log.warn).mockImplementation(() => { throw new Error('warn logger boom'); });
+    const rejected = await polishFinalText('打开飞麦克', cfg, {
+      protectedTerms: ['飞麦克'],
       streamerFor: () => async function* () { yield { kind: 'done', full: '打开FlowMic' }; },
     });
-    expect(ok.applied).toBe(true);
-    vi.mocked(log.warn).mockImplementation(() => { throw new Error('warn logger boom'); });
-    const rejected = await polishFinalText('打开飞麦克', cfg, { protectedTerms: ['飞麦克'] });
     expect(rejected.text).toBe('打开飞麦克');
     expect(rejected.skipReason).toBe('guard_reject');
   });

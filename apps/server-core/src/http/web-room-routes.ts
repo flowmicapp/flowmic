@@ -80,6 +80,8 @@ import type { IntegratorKeyGuard } from '../billing/integrator-quota';
 import { integratorRoomName, type IntegratorRoomOutcome, type IntegratorRoomOptions } from '../room/integrator-room';
 import { IntegratorCodeRateLimitError } from '../room/integrator-code-limit';
 import { log } from '../log';
+import { errorPlace } from '../obs/no-text';
+import { answering } from './answer';
 
 /** The identity kinds the addendum defines for this endpoint. All three are
  *  served since card MP-1; the list survives because an UNKNOWN kind still has
@@ -135,6 +137,9 @@ export interface WebRoomRoutesDeps {
      *  「we are holding a room for a visitor who just asked for one」, and a
      *  visitor who has closed the tab should not keep it. */
     ttlMs: number;
+    /** How many rooms of visitors without a ticket may be live. Asked here too:
+     *  an identity can be made long before its room. Absent ⇒ none. */
+    uncheckedMaxRooms?: number;
     now?: () => number;
   };
   /**
@@ -262,7 +267,7 @@ export function tryHandleWebRoomRoutes(
   if (handleReflectedOriginPreflight(req, res)) return true;
   if (req.method !== 'POST') return false;
 
-  void handle(req, res, deps).catch((err: unknown) => {
+  answering(res, () => handle(req, res, deps).catch((err: unknown) => {
     // 🔴 A THROW IN HERE WOULD OTHERWISE BE A HANG, NOT AN ERROR. The body of
     // this route is a detached promise (the shape every route family on this
     // surface uses), so nothing above it can catch — and an unanswered request
@@ -283,9 +288,9 @@ export function tryHandleWebRoomRoutes(
       sendJson(res, 409, { error: err.code, message: err.message });
       return;
     }
-    log.error('web room build failed', { error: err instanceof Error ? err.message : String(err) });
+    log.error('web room build failed', { error: errorPlace(err) });
     sendJson(res, 500, { error: 'SETTINGS_SYNC_FAIL', message: 'internal error' });
-  });
+  }));
   return true;
 }
 
@@ -337,6 +342,15 @@ async function handleAnonymous(
     // the demo is available, this caller's hour is simply up.
     sendJson(res, 401, { error: 'AUTH_TOKEN_INVALID' });
     return;
+  }
+
+  if (anon.trials.isUnchecked(identity.userId)) {
+    const [rooms, cap] = [anon.trials.uncheckedLiveRooms(now, identity.userId), anon.uncheckedMaxRooms ?? 0];
+    if (rooms >= cap) {
+      log.warn('trial refused', { reason: 'unchecked_rooms', route: '/api/web/rooms', live_rooms: rooms, cap });
+      sendJson(res, 503, { error: 'WEB_DEMO_UNAVAILABLE' });
+      return;
+    }
   }
 
   const room = await deps.rooms.ensureWebRoom(identity.userId, { ttlMs: anon.ttlMs });

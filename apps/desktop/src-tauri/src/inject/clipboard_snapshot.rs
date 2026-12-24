@@ -114,7 +114,7 @@ impl ClipboardSnapshot {
 /// below drive them through `FakeClip` on EVERY platform, which is the whole point
 /// of the seam and must not be lost to a cfg.
 #[cfg(any(target_os = "windows", test))]
-trait ClipboardApi {
+pub(super) trait ClipboardApi {
     type Handle: Copy;
 
     fn open(&mut self) -> Result<(), u32>;
@@ -162,6 +162,17 @@ fn replace_with<A: ClipboardApi>(
     api: &mut A,
     formats: Vec<(u32, Vec<u8>)>,
 ) -> Result<(), InjectError> {
+    replace_if(api, formats, &|| true).map(|_| ())
+}
+
+/// As [`replace_with`], if `still` says so once the clipboard is open and nobody else can change
+/// it. `Ok(false)` = it did not, and nothing was touched.
+#[cfg(any(target_os = "windows", test))]
+pub(super) fn replace_if<A: ClipboardApi>(
+    api: &mut A,
+    formats: Vec<(u32, Vec<u8>)>,
+    still: &dyn Fn() -> bool,
+) -> Result<bool, InjectError> {
     // Allocate + populate every handle BEFORE the destructive EmptyClipboard.
     let mut owned: Vec<(u32, Option<A::Handle>)> = Vec::with_capacity(formats.len());
     for (format, bytes) in formats {
@@ -192,6 +203,14 @@ fn replace_with<A: ClipboardApi>(
         return Err(InjectError::Win32(code));
     }
 
+    if !still() {
+        let _ = api.close();
+        for (_, handle) in owned.drain(..) {
+            api.free(handle.expect("owned handle"));
+        }
+        return Ok(false);
+    }
+
     // Explicit Result type: bare `result?` cannot infer E (InjectError has
     // multiple From impls); the old `if let Err(e) = result { return Err(e); }`
     // avoided that, and clippy::question_mark wants `?` once the type is known.
@@ -215,7 +234,7 @@ fn replace_with<A: ClipboardApi>(
     if let Some(code) = close_err {
         return Err(InjectError::Win32(code));
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Whether `GetClipboardData(format)` yields an HGLOBAL of BYTES — the only
@@ -245,8 +264,7 @@ fn replace_with<A: ClipboardApi>(
 /// slot, which is not a heap pointer and never was. Which branch of
 /// GlobalSize/RtlSizeHeap then decides to fail-fast rather than shrug is NOT
 /// established here, and guessing at it would be inventing a cause (the same
-/// discipline `clipboard_confirm::set_delayed` applies to its own unexplained
-/// 6). What IS established is the only thing that matters: the outcome is not
+/// discipline this layer applied to `SetClipboardData`'s own unexplained 6). What IS established is the only thing that matters: the outcome is not
 /// predictable from the call site, it is unrecoverable when it goes the other
 /// way — no SEH, no `catch_unwind`, no forensic line, no last words — and
 /// therefore 「it returned 6 last time」 and 「the tests pass now」 are both worth
@@ -309,8 +327,69 @@ fn is_hglobal_bytes_format(format: u32) -> bool {
         && !(CF_GDIOBJFIRST..=CF_GDIOBJLAST).contains(&format)
 }
 
+/// The clipboard, opened under a window made for it (NR-390).
+///
+/// NEVER WITHOUT ONE. `OpenClipboard(NULL)` keeps other windows out, but lets
+/// in the next caller who has no window either, in this process or another: the
+/// data we are reading is freed in the middle and the read crashes. Measured on
+/// Windows 11, 2026-12-23, with these very functions: a copy button
+/// (`shell/clipboard_copy.rs`, on another thread and outside the injection gate)
+/// during a save of a screenshot ended the process 3 times of 3 with
+/// STATUS_ACCESS_VIOLATION (`a_copy_during_a_save_leaves_both_whole`).
 #[cfg(target_os = "windows")]
-struct WinClipboardApi;
+#[derive(Default)]
+pub(super) struct WinClipboardApi {
+    window: windows::Win32::Foundation::HWND,
+    /// See [`WinClipboardApi::once`].
+    once: bool,
+}
+
+#[cfg(target_os = "windows")]
+impl WinClipboardApi {
+    /// Tries to open the clipboard once, for a caller who must not be kept (`clipboard_owner.rs`).
+    pub(super) fn once() -> Self {
+        Self { once: true, ..Self::default() }
+    }
+
+    /// A message-only window on this thread; it receives nothing we need.
+    fn make_window(&mut self) -> Result<(), u32> {
+        use windows::core::{w, PCWSTR};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE,
+        };
+        if self.window.0.is_null() {
+            self.window = unsafe {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    w!("STATIC"),
+                    PCWSTR::null(),
+                    WINDOW_STYLE(0),
+                    0,
+                    0,
+                    0,
+                    0,
+                    HWND_MESSAGE,
+                    None,
+                    None,
+                    None,
+                )
+            }
+            .map_err(|e| e.code().0 as u32)?;
+        }
+        Ok(())
+    }
+}
+
+/// Whatever was written stays on the clipboard: it is all there already, no
+/// format is left to be rendered by the window.
+#[cfg(target_os = "windows")]
+impl Drop for WinClipboardApi {
+    fn drop(&mut self) {
+        if !self.window.0.is_null() {
+            let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::DestroyWindow(self.window) };
+        }
+    }
+}
 
 #[cfg(target_os = "windows")]
 impl ClipboardApi for WinClipboardApi {
@@ -324,22 +403,24 @@ impl ClipboardApi for WinClipboardApi {
         // been pasted and the restore lost the race, and because a restore error
         // outranks the paste result the delivery was reported as failed.
         //
-        // 10×15 ms mirrors clipboard_confirm::open_clipboard_retrying. Only
+        // 10×15 ms. Only
         // contention is waited out; any other error is returned at once.
-        use windows::Win32::Foundation::{GetLastError, HWND};
+        use windows::Win32::Foundation::GetLastError;
         use windows::Win32::System::DataExchange::OpenClipboard;
         const ATTEMPTS: usize = 10;
         const ACCESS_DENIED: u32 = 5;
+        self.make_window()?;
         let mut last = 0u32;
-        for attempt in 0..ATTEMPTS {
-            match unsafe { OpenClipboard(HWND(std::ptr::null_mut())) } {
+        let attempts = if self.once { 1 } else { ATTEMPTS };
+        for attempt in 0..attempts {
+            match unsafe { OpenClipboard(self.window) } {
                 Ok(()) => return Ok(()),
                 Err(_) => {
                     last = unsafe { GetLastError() }.0;
                     if last != ACCESS_DENIED {
                         return Err(last);
                     }
-                    if attempt + 1 < ATTEMPTS {
+                    if attempt + 1 < attempts {
                         std::thread::sleep(std::time::Duration::from_millis(15));
                     }
                 }
@@ -450,7 +531,7 @@ impl ClipboardApi for WinClipboardApi {
 
 #[cfg(target_os = "windows")]
 pub fn save_clipboard() -> Result<ClipboardSnapshot, InjectError> {
-    let snap = save_with(&mut WinClipboardApi)?;
+    let snap = save_with(&mut WinClipboardApi::default())?;
     if !snap.skipped.is_empty() {
         // Two different facts, said separately on purpose (2026-08-26). A
         // skipped format is a HANDLE we could not read; a LOST format is
@@ -476,7 +557,7 @@ pub fn save_clipboard() -> Result<ClipboardSnapshot, InjectError> {
 
 #[cfg(target_os = "windows")]
 pub fn write_clipboard_formats(formats: Vec<(u32, Vec<u8>)>) -> Result<(), InjectError> {
-    replace_with(&mut WinClipboardApi, formats)
+    replace_with(&mut WinClipboardApi::default(), formats)
 }
 
 #[cfg(target_os = "windows")]
@@ -569,232 +650,14 @@ pub fn restore_clipboard(_: ClipboardSnapshot) -> Result<(), InjectError> {
     ))
 }
 
+/// What the user has on it, read within a second, for the paste that will take its place.
+#[cfg(any(target_os = "windows", test))]
+#[path = "clipboard_person.rs"]
+pub(super) mod person;
+
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::{HashMap, HashSet};
-
-    /// In-memory fake clipboard that records the open/empty/set call ordering
-    /// so the round-trip (save → replace → restore) is provable headless.
-    #[derive(Default)]
-    struct FakeClip {
-        store: HashMap<u32, Vec<u8>>,
-        /// Formats that enumerate but refuse to be read — the GDI-handle class
-        /// behind the Win32-error-6 failures (CF_BITMAP & friends).
-        unreadable: HashSet<u32>,
-        arena: Vec<Vec<u8>>,
-        is_open: bool,
-        log: Vec<String>,
-    }
-
-    impl ClipboardApi for FakeClip {
-        type Handle = usize;
-
-        fn open(&mut self) -> Result<(), u32> {
-            self.is_open = true;
-            self.log.push("open".into());
-            Ok(())
-        }
-        fn close(&mut self) -> Result<(), u32> {
-            self.is_open = false;
-            self.log.push("close".into());
-            Ok(())
-        }
-        fn empty(&mut self) -> Result<(), u32> {
-            self.store.clear();
-            self.log.push("empty".into());
-            Ok(())
-        }
-        fn enum_next(&mut self, previous: u32) -> Result<Option<u32>, u32> {
-            let mut keys: Vec<u32> = self.store.keys().chain(&self.unreadable).copied().collect();
-            keys.sort_unstable();
-            Ok(keys.into_iter().find(|&k| k > previous))
-        }
-        fn read(&mut self, format: u32) -> Result<Vec<u8>, u32> {
-            if self.unreadable.contains(&format) {
-                return Err(6); // ERROR_INVALID_HANDLE — the real failure signature
-            }
-            self.store.get(&format).cloned().ok_or(0)
-        }
-        fn allocate(&mut self, size: usize) -> Result<Self::Handle, u32> {
-            self.arena.push(vec![0u8; size]);
-            Ok(self.arena.len() - 1)
-        }
-        fn write(&mut self, handle: Self::Handle, bytes: &[u8]) -> Result<(), u32> {
-            self.arena[handle] = bytes.to_vec();
-            Ok(())
-        }
-        fn set(&mut self, format: u32, handle: Self::Handle) -> Result<(), u32> {
-            let bytes = self.arena[handle].clone();
-            self.store.insert(format, bytes);
-            self.log.push(format!("set:{format}"));
-            Ok(())
-        }
-        fn free(&mut self, _handle: Self::Handle) {}
-    }
-
-    #[test]
-    fn an_unreadable_format_is_skipped_and_named_never_fatal() {
-        // v0.2.10 (Win32 error: 6): a clipboard holding a GDI-handle format
-        // (CF_BITMAP = 2) used to fail the WHOLE snapshot, and with it every
-        // image paste, before the paste was even attempted.
-        let mut clip = FakeClip::default();
-        clip.store.insert(1, b"user text".to_vec());
-        clip.unreadable.insert(2); // enumerates, then errors at read — the real signature
-        clip.store.insert(13, vec![0xDE, 0xAD]);
-
-        let snap = save_with(&mut clip).expect("an unreadable format must not fail the save");
-        assert_eq!(snap.formats.len(), 2, "every readable format is still kept");
-        assert_eq!(snap.skipped, vec![2], "the unreadable one is named, in order");
-
-        // The restore brings back what was readable; the skipped format is
-        // gone — the trade the module header states out loud.
-        replace_with(&mut clip, snap.formats).expect("restore");
-        assert_eq!(clip.store.get(&1).unwrap(), b"user text");
-        assert_eq!(clip.store.get(&13).unwrap(), &vec![0xDE, 0xAD]);
-    }
-
-    /// 🔴 THE SHAPE A REAL WINDOWS CLIPBOARD PRESENTS WHEN IT HOLDS A PICTURE,
-    /// measured 2026-08-26 on the Windows lead box with raw `EnumClipboardFormats`:
-    /// CF_BITMAP errors at read, and the OS-synthesised CF_DIB / CF_DIBV5 sit
-    /// right beside it as plain HGLOBALs. The picture therefore SURVIVES, and
-    /// `unrecoverable()` must say so — otherwise a 「we lost your clipboard」
-    /// notice fires on every screenshot, about a loss that did not happen.
-    #[test]
-    fn a_bitmap_is_skipped_but_not_lost_the_dib_carries_it() {
-        let mut clip = FakeClip::default();
-        clip.unreadable.insert(2); // CF_BITMAP — GlobalSize err 6
-        clip.store.insert(8, vec![0x28, 0x00]); // CF_DIB — 308 bytes on the real box
-        clip.store.insert(17, vec![0x7C, 0x00]); // CF_DIBV5
-
-        let snap = save_with(&mut clip).expect("save");
-        assert_eq!(snap.skipped, vec![2], "the handle form is still reported as skipped");
-        assert!(
-            snap.unrecoverable().is_empty(),
-            "a sibling of the same synthesis family was captured, so nothing was lost"
-        );
-    }
-
-    /// The other direction, so the family logic cannot pass by answering
-    /// 「nothing is ever lost」: a metafile has no HGLOBAL sibling to fall back
-    /// on, and CF_PALETTE has no family at all.
-    #[test]
-    fn a_metafile_and_a_palette_really_are_lost() {
-        let mut clip = FakeClip::default();
-        clip.store.insert(1, b"user text".to_vec());
-        clip.unreadable.insert(3); // CF_METAFILEPICT
-        clip.unreadable.insert(14); // CF_ENHMETAFILE — same family, also a handle
-        clip.unreadable.insert(9); // CF_PALETTE — no family
-
-        let snap = save_with(&mut clip).expect("save");
-        let mut lost = snap.unrecoverable();
-        lost.sort_unstable();
-        assert_eq!(lost, vec![3, 9, 14], "every one of these is content the user will not get back");
-    }
-
-    /// A bitmap whose DIB is ALSO unreadable is a genuine loss — the family
-    /// rule must key on what was CAPTURED, not on the family existing.
-    #[test]
-    fn a_bitmap_with_no_readable_sibling_is_lost() {
-        let mut clip = FakeClip::default();
-        clip.unreadable.insert(2);
-        clip.unreadable.insert(8);
-        let snap = save_with(&mut clip).expect("save");
-        let mut lost = snap.unrecoverable();
-        lost.sort_unstable();
-        assert_eq!(
-            lost,
-            vec![2, 8],
-            "the family exists, but nothing from it was captured — that is a loss"
-        );
-    }
-
-    #[test]
-    fn save_then_restore_is_byte_identical() {
-        let mut clip = FakeClip::default();
-        clip.store.insert(1, b"user text".to_vec());
-        clip.store.insert(13, vec![0xDE, 0xAD]);
-
-        let snap = save_with(&mut clip).expect("save");
-        assert_eq!(snap.formats.len(), 2);
-
-        // Overwrite with something else, then restore the snapshot.
-        replace_with(&mut clip, vec![(1, b"injected".to_vec())]).expect("replace");
-        assert_eq!(clip.store.get(&1).unwrap(), b"injected");
-
-        replace_with(&mut clip, snap.formats).expect("restore");
-        assert_eq!(clip.store.get(&1).unwrap(), b"user text");
-        assert_eq!(clip.store.get(&13).unwrap(), &vec![0xDE, 0xAD]);
-    }
-
-    /// RV-38: the memory-safety gate itself. `read` hands its argument to
-    /// `GlobalSize`, and for a handle-typed format that call kills the process
-    /// with STATUS_HEAP_CORRUPTION — so the ONLY thing standing between the
-    /// user's clipboard and a silent process death is this predicate being
-    /// right about which ids are HGLOBALs of bytes.
-    ///
-    /// It is a pure function on purpose: the crash it prevents is only
-    /// reproducible when a picture happens to be on the real clipboard, and a
-    /// guarantee that can only be tested when the weather is right is not a
-    /// guarantee. Formats are spelled as literals here deliberately — restating
-    /// the Winuser.h numbers is the point; importing the same constant the
-    /// implementation uses would only prove it equals itself.
-    #[cfg(target_os = "windows")]
-    #[test]
-    fn handle_typed_formats_never_reach_the_hglobal_api() {
-        for gdi in [
-            2u32,   // CF_BITMAP — the one that actually killed us
-            3,      // CF_METAFILEPICT
-            9,      // CF_PALETTE
-            14,     // CF_ENHMETAFILE
-            0x0080, // CF_OWNERDISPLAY
-            0x0082, // CF_DSPBITMAP
-            0x0083, // CF_DSPMETAFILEPICT
-            0x008E, // CF_DSPENHMETAFILE
-            0x0200, 0x0250, 0x02FF, // CF_PRIVATEFIRST..=CF_PRIVATELAST
-            0x0300, 0x0350, 0x03FF, // CF_GDIOBJFIRST..=CF_GDIOBJLAST
-        ] {
-            assert!(
-                !is_hglobal_bytes_format(gdi),
-                "format {gdi:#06X} is handle-typed; GlobalSize on it can fail-fast the process"
-            );
-        }
-        for bytes in [
-            1u32,   // CF_TEXT
-            4,      // CF_SYLK
-            5,      // CF_DIF
-            6,      // CF_TIFF
-            7,      // CF_OEMTEXT
-            8,      // CF_DIB — the format the image path itself writes
-            10,     // CF_PENDATA
-            11,     // CF_RIFF
-            12,     // CF_WAVE
-            13,     // CF_UNICODETEXT — the format the text path writes
-            15,     // CF_HDROP
-            16,     // CF_LOCALE
-            17,     // CF_DIBV5
-            0x0081, // CF_DSPTEXT
-            0x01FF, // just below CF_PRIVATEFIRST
-            0x0400, // just above CF_GDIOBJLAST
-            0xC0F1, // a registered format (RegisterClipboardFormat range)
-        ] {
-            assert!(
-                is_hglobal_bytes_format(bytes),
-                "format {bytes:#06X} is an HGLOBAL of bytes and must still round-trip"
-            );
-        }
-    }
-
-    #[test]
-    fn replace_empties_before_setting() {
-        let mut clip = FakeClip::default();
-        clip.store.insert(1, b"old".to_vec());
-        replace_with(&mut clip, vec![(1, b"new".to_vec())]).expect("replace");
-        let empty_idx = clip.log.iter().position(|s| s == "empty").unwrap();
-        let set_idx = clip.log.iter().position(|s| s == "set:1").unwrap();
-        assert!(empty_idx < set_idx, "EmptyClipboard must precede SetClipboardData");
-    }
-}
+#[path = "clipboard_snapshot_tests.rs"]
+pub(crate) mod tests;
 
 #[cfg(target_os = "linux")]
 pub use super::linux::{restore_clipboard, save_clipboard, write_clipboard_formats};

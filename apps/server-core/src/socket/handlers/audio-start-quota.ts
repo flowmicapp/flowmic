@@ -17,6 +17,7 @@ import type { Socket } from 'socket.io';
 import type { Delivery } from '@flowmic/protocol';
 import { getAuth, getRoomUuid } from '../wire';
 import { log } from '../../log';
+import { engineMessageForLog } from '../../obs/no-text';
 
 /**
  * card K-5 — WHICH of `audio:start`'s four gates turned this press away.
@@ -47,8 +48,10 @@ import { log } from '../../log';
 // ledgers and an operator triaging 「why was this press refused」 must be able to
 // tell 「this account is out of minutes」 from 「this browser has used its two」 —
 // the second is fixed by signing in, the first is not.
+// 'trial_pool' — the site's daily ceiling for speech without an account, or too many
+// recordings of one trial identity at once (billing/trial-speech-pool.ts).
 export type StartRefusalGate =
-  'auth' | 'payload' | 'verify_grace' | 'acting' | 'pc_owner' | 'trial_cap' | 'integrator_key' | 'engine' | 'operation';
+  'trial_pool' | 'auth' | 'payload' | 'verify_grace' | 'acting' | 'pc_owner' | 'trial_cap' | 'integrator_key' | 'engine' | 'operation';
 
 /**
  * 🔴 QTA-1 (2026-08-15) — SAY THE REFUSAL OUT LOUD, on the wire and in the log.
@@ -226,7 +229,7 @@ export function createRefuseStart(
   }): void {
     log.warn('audio:start refused', {
       code: e.error,
-      message: e.message ?? null,
+      message: e.message === undefined ? null : engineMessageForLog(e.message),
       room: getRoomUuid(socket),
       gate: at.gate,
       user_id: at.userId,

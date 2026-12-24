@@ -89,6 +89,7 @@ import type { TrialLedgerRepo } from './repos/trial-ledger.repo';
 import type { UserRepo } from './repos/user.repo';
 import type { TransactionRunner } from './tx';
 import { log } from '../log';
+import { errorPlace } from '../obs/no-text';
 
 /**
  * How long an anonymous identity and its IP-bucket hash are kept — 48 hours, the
@@ -255,7 +256,7 @@ export function runAnonCleanup(deps: AnonCleanupDeps, nowMs: number): AnonCleanu
       archived = 0;
       usageArchived = 0;
       deleted = 0;
-      failure = err instanceof Error ? err.message : String(err);
+      failure = errorPlace(err);
       // 🔴 NOT RETHROWN. This runs from a timer callback, and an exception there
       // takes the process down with a stack nobody correlates to a sweep. The
       // next tick tries again; until then the rows are still there, which is the
@@ -292,7 +293,7 @@ export function runAnonCleanup(deps: AnonCleanupDeps, nowMs: number): AnonCleanu
       deps.afterRemoval?.();
     } catch (err) {
       log.error('anon cleanup: closing the deleted identities\' live sessions failed', {
-        reason: err instanceof Error ? err.message : String(err),
+        reason: errorPlace(err),
       });
     }
   }

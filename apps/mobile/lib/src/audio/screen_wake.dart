@@ -51,7 +51,7 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 
-import '../diag/diag_log.dart' show diag;
+import '../diag/diag_log.dart' show diag, diagFault;
 
 /// The platform seam. Production is [MethodChannelScreenWake]; tests pass a
 /// fake and never touch a channel.
@@ -86,7 +86,7 @@ class MethodChannelScreenWake implements ScreenWakePort {
       // same thing to this layer — the screen is not being held by us — and
       // neither may reach the caller: nothing about a recording should end
       // because a display flag did not take.
-      diag('screen_wake.failed', <String, Object?>{'on': on, 'error': e.toString()});
+      diag('screen_wake.failed', <String, Object?>{'on': on, 'error': diagFault(e)});
       return false;
     }
   }

@@ -9,6 +9,7 @@
 import type { Server as HttpServer } from 'node:http';
 import { markRelayShuttingDown } from './engine/relay-lifecycle';
 import { log } from './log';
+import { errorPlace } from './obs/no-text';
 
 // RV-65 — "the server says it's shutting down, and then it doesn't".
 //
@@ -135,7 +136,7 @@ async function announceShutdownStep<T>(name: string, fn: () => T | Promise<T>): 
     log.error('shutdown: step threw', {
       step: name,
       ms: Date.now() - startedAt,
-      error: err instanceof Error ? err.message : String(err),
+      error: errorPlace(err),
     });
     throw err;
   }

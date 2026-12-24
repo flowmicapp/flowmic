@@ -28,7 +28,9 @@ use serde_json::Value;
 use crate::forensic;
 use crate::socket::client::{DesktopSocket, SharedDeadline, SharedFsm};
 use crate::socket::dedup::SharedDeduper;
-use crate::socket::inject_ops::{run_inject, TargetIntent};
+use crate::socket::inject_ops::{run_inject_at, Aim, TargetIntent};
+#[cfg(feature = "app")]
+use crate::socket::inject_queue;
 use crate::socket::wire;
 
 /// Everything `inject_ops::run_inject` needs, as one bundle held on the session handle.
@@ -44,7 +46,7 @@ use crate::socket::wire;
 // shell layer (`shell::reinject`) needs to hold this type by value so it can
 // clone the four Arcs out from behind the `SocketState` mutex and drop the
 // lock BEFORE running the pipeline. The old shape ran the whole pipeline
-// (up to the 1.5s PASTE_HOLD) inside the mutex guard's closure, which froze
+// (1.5s of paste hold then, up to 15s since 0.5.11) inside the mutex guard's closure, which froze
 // every OTHER Tauri command that needs `SocketState` for that long.
 #[derive(Clone)]
 pub(crate) struct InjectHandles {
@@ -59,12 +61,37 @@ pub(crate) struct InjectHandles {
     pub deduper: SharedDeduper,
 }
 
+impl InjectHandles {
+    /// 🔴 THE ONE PRODUCER OF THIS INTENT IN THE WHOLE BINARY. A human just
+    /// clicked a row's re-inject button, so FlowMic is in front BECAUSE of
+    /// that click — reading the live foreground here answers a question
+    /// nobody asked and makes the act impossible (see [`TargetIntent`]).
+    fn aim(&self) -> Aim {
+        Aim::take(&self.fsm, TargetIntent::BeforeTheClick)
+    }
+
+    /// The text of a row, when it is its turn (`inject_queue.rs`). The window is the one before
+    /// the click, not the one in front by then.
+    #[cfg(feature = "app")]
+    pub(crate) fn reinject_text(self, text: String, entry_id: String) -> Option<Value> {
+        let aim = self.aim();
+        inject_queue::run(move || reinject_text_with_handles(&self, &text, &entry_id, &aim)).flatten()
+    }
+
+    /// ... and its picture.
+    #[cfg(feature = "app")]
+    pub(crate) fn reinject_image(self, image_b64: String, image_mime: &'static str, entry_id: String) -> Option<Value> {
+        let aim = self.aim();
+        inject_queue::run(move || reinject_image_with_handles(&self, &image_b64, image_mime, &entry_id, &aim)).flatten()
+    }
+}
+
 impl DesktopSocket {
     /// A cheap clone of the four Arc handles this session's inject decisions run on.
     ///
     /// P1-2 (2026-09-02 audit §3-D): this is what `shell::reinject` takes OUT of the
     /// `SocketState` mutex guard before running the actual pipeline. Cloning four Arcs
-    /// is microseconds; the pipeline it feeds can hold PASTE_HOLD for up to 1.5s, and
+    /// is microseconds; the pipeline it feeds can wait up to 15s (`inject_queue.rs`), and
     /// that used to run INSIDE the same lock, freezing every other Tauri command that
     /// touches `SocketState` (which is most of them) for that long.
     ///
@@ -109,7 +136,7 @@ impl DesktopSocket {
     /// `shell::reinject` calls the free function directly with a bundle it cloned
     /// BEFORE dropping the `SocketState` lock.
     pub fn reinject_locally(&self, text: &str, entry_id: &str) -> Option<Value> {
-        reinject_text_with_handles(&self.inject, text, entry_id)
+        reinject_text_with_handles(&self.inject, text, entry_id, &self.inject.aim())
     }
 
     /// The IMAGE sibling of [`Self::reinject_locally`] (0.3.36 — the 15-vol
@@ -131,7 +158,7 @@ impl DesktopSocket {
     ///
     /// Body lives in [`reinject_image_with_handles`] now (P1-2), same reason as above.
     pub fn reinject_image_locally(&self, image_b64: &str, image_mime: &str, entry_id: &str) -> Option<Value> {
-        reinject_image_with_handles(&self.inject, image_b64, image_mime, entry_id)
+        reinject_image_with_handles(&self.inject, image_b64, image_mime, entry_id, &self.inject.aim())
     }
 }
 
@@ -139,26 +166,22 @@ impl DesktopSocket {
 /// `SocketState` lock) — see `DesktopSocket::inject_handles` and `shell::reinject`.
 ///
 /// P1-2: the old call site ran this whole body — including `run_inject`'s SendInput /
-/// clipboard-paste-and-hold machinery, up to 1.5s of PASTE_HOLD — INSIDE the
+/// clipboard-paste-and-hold machinery, 1.5s then and up to 15s now — INSIDE the
 /// `with_socket` closure, which holds the app-wide `SocketState` mutex. Every other
 /// Tauri command that touches `SocketState` (which is most of them: settings, pairing,
 /// the device page, every inbound socket handler) was blocked for that whole run.
 /// Cloning `InjectHandles` out from behind the lock and calling this function AFTER the
 /// lock is dropped removes the hold entirely — the mutex is now held only for the
 /// microseconds it takes to clone four Arcs.
-pub(crate) fn reinject_text_with_handles(handles: &InjectHandles, text: &str, entry_id: &str) -> Option<Value> {
+fn reinject_text_with_handles(handles: &InjectHandles, text: &str, entry_id: &str, aim: &Aim) -> Option<Value> {
     let req = wire::local_reinject_request(text, entry_id);
-    let out = run_inject(
+    let out = run_inject_at(
         &req,
         &handles.allowlist,
         &handles.fsm,
         &handles.lock_deadline,
         &handles.deduper,
-        // 🔴 THE ONE PRODUCER OF THIS INTENT IN THE WHOLE BINARY. A human just
-        // clicked a row's re-inject button, so FlowMic is in front BECAUSE of
-        // that click — reading the live foreground here answers a question
-        // nobody asked and makes the act impossible (see [`TargetIntent`]).
-        TargetIntent::BeforeTheClick,
+        aim,
     );
     match &out {
         Some(r) => forensic::record(
@@ -184,23 +207,21 @@ pub(crate) fn reinject_text_with_handles(handles: &InjectHandles, text: &str, en
 
 /// The image-reinject pipeline, decoupled from `&DesktopSocket` — see
 /// [`reinject_text_with_handles`] for why this exists (P1-2).
-pub(crate) fn reinject_image_with_handles(
+fn reinject_image_with_handles(
     handles: &InjectHandles,
     image_b64: &str,
     image_mime: &str,
     entry_id: &str,
+    aim: &Aim,
 ) -> Option<Value> {
     let req = wire::local_reinject_image_request(image_b64, image_mime, entry_id);
-    let out = run_inject(
+    let out = run_inject_at(
         &req,
         &handles.allowlist,
         &handles.fsm,
         &handles.lock_deadline,
         &handles.deduper,
-        // Same intent, same producer argument as the text arm above: a human
-        // just clicked this row's button, so the target is the window that
-        // was in front BEFORE the click.
-        TargetIntent::BeforeTheClick,
+        aim,
     );
     match &out {
         Some(r) => forensic::record(

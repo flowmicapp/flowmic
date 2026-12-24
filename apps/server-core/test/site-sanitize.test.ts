@@ -86,6 +86,19 @@ describe('site sanitize — the whole site, not six pages (SITE-COUNT-2)', () =>
     expect(sanitizePath('/use/dictate-helpdesk-replies')).toBe('/use/dictate-helpdesk-replies');
   });
 
+  // The pages of FlowMic Solo and FlowMic Cord. The browser peels the language
+  // off before it reports (design §2), so `/zh-cn/solo` arrives here as `/solo`
+  // plus locale zh-CN; a path that still carries a language is refused for these
+  // two exactly as it is for every other page.
+  it('keeps the two product pages /solo and /cord, and nothing below or beside them', () => {
+    expect(sanitizePath('/solo')).toBe('/solo');
+    expect(sanitizePath('/cord')).toBe('/cord');
+    expect(sanitizePath('/solo?utm_source=x#download')).toBe('/solo');
+    for (const other of ['/solo/', '/solo/windows', '/cord/driver', '/solos', '/zh-cn/solo', '/zh-cn/faq']) {
+      expect(sanitizePath(other), other).toBe('(other)');
+    }
+  });
+
   // 🔴 THE NEGATIVE HALF, AND IT IS THE REASON THIS IS A LIST AND NOT A PATTERN.
   // `/guide/<anything>` would have counted these too, and the client is whoever
   // is holding an HTTP library: a pattern turns dim_value into somewhere an

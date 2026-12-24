@@ -31,6 +31,7 @@ import { RegisterValidationError } from '../auth/auth-service';
 import { checkPasswordPolicy, passwordPolicyMessage } from '../auth/password-policy';
 import { accountUserFromBearer, type AccountUserVerdict } from './account-auth';
 import { readJsonBody, sendJson, str } from './console-http';
+import { answering } from './answer';
 
 export interface AccountPasswordRoutesDeps {
   auth: AuthService;
@@ -54,7 +55,7 @@ export function tryHandleAccountPasswordRoutes(
       sendJson(res, 401, { error: who.error });
       return true;
     }
-    void (async (): Promise<void> => {
+    answering(res, async (): Promise<void> => {
       const body = await readJsonBody(req);
       const current = str(body.current_password);
       const next = str(body.new_password);
@@ -94,7 +95,7 @@ export function tryHandleAccountPasswordRoutes(
         throw err;
       }
       sendJson(res, 200, { ok: true });
-    })();
+    });
     return true;
   }
 

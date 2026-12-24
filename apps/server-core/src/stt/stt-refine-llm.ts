@@ -28,12 +28,9 @@
 //     the phone updates one row with it. 06 §5's 「已注入 PC 的文本永不回改」
 //     is unchanged by the producer changing.
 //
-// 🔴 NO CACHE HERE, deliberately, and the contrast with stt-polish.ts is the
-// argument: polish corrects short sentences that genuinely repeat («打开
-// FlowMic»), so a process-wide LRU earns its keep. This pass is handed WHOLE
-// utterances of fifteen seconds and up — two of them being byte-identical is a
-// coincidence, not a pattern — and every entry would pin a long string in a
-// shared map for a hit that does not come.
+// 🔴 NO CACHE HERE, and none in stt-polish.ts since 2026-12-22: neither the text
+// handed to a language model nor its answer outlives the call (book 06 §5, the
+// POLISH-NO-STORE block; the privacy policy says so to the user).
 
 import type { AppCategory } from '../compose/app-category';
 import type { LlmConfig, LlmProtocol } from '@flowmic/protocol';
@@ -45,6 +42,7 @@ import {
 import { dominantScript } from '../compose/output-guard-text';
 import { knownLanguageName } from '../compose/prompt';
 import { log } from '../log';
+import { errorPlace } from '../obs/no-text';
 import { guardFamily } from '../obs/polish-telemetry';
 import { checkMeaningPreserved } from './stt-polish-guard';
 import { protectedTermDrift, stripWrapping, RULE_DATA_BOUNDARY } from './stt-polish';
@@ -349,7 +347,7 @@ export async function refineFinalText(
     // events), so this is defence in depth. Loud, never silent.
     try {
       log.error('stt.refine exception — the delivered text stands', {
-        error: err instanceof Error ? err.message : String(err),
+        error: errorPlace(err),
         aborted: ctrl.signal.aborted,
       });
     } catch { /* Observation only. */ }

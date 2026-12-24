@@ -30,6 +30,25 @@ import 'lan_pinning.dart';
 
 enum SocketStatus { disconnected, connecting, connected, reconnecting, error }
 
+/// The reasons socket.io gives for a disconnect, a closed vocabulary (the
+/// `onclose(` / `onClose(` literals of the socket_io_client package).
+const Set<String> _kDropReasons = <String>{
+  'io server disconnect',
+  'io client disconnect',
+  'ping timeout',
+  'transport close',
+  'transport error',
+  'forced close',
+  'parse error',
+};
+
+/// [reason] for the diagnostics: the known ones by name, with `_` for the space
+/// the trail's `k=v` lines cannot carry; anything else by its kind only.
+@visibleForTesting
+String socketDropReason(Object? reason) => _kDropReasons.contains(reason)
+    ? (reason! as String).replaceAll(' ', '_')
+    : 'other:${reason.runtimeType}';
+
 @immutable
 class EventEnvelope {
   final String name;
@@ -304,7 +323,7 @@ class SocketCore implements SocketTransport {
       final bool expected = AlbumAway.instance.isOpen;
       diag('socket.drop', <String, Object?>{
         'kind': expected ? 'expected_album_away' : 'unexpected',
-        'io_reason': reason?.toString() ?? 'null',
+        'io_reason': socketDropReason(reason),
         'status_was': _status.name,
       });
       if (_status != SocketStatus.disconnected) {

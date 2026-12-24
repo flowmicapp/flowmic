@@ -253,7 +253,7 @@ describe('trail-write failure — the request is served, and the failure is LOUD
     const errors = vi.spyOn(log, 'error').mockImplementation(() => undefined);
     const { url, bearer } = await boot({
       append(): number {
-        throw new Error('disk is full');
+        throw Object.assign(new Error('database or disk is full'), { code: 'ERR_SQLITE_ERROR', errcode: 13 });
       },
     });
 
@@ -263,7 +263,7 @@ describe('trail-write failure — the request is served, and the failure is LOUD
     expect(res.status).toBe(200);
     expect(((await res.json()) as { total: { stt_minutes: number } }).total.stt_minutes).toBe(3);
     // ② …and it is NOT silent (CLAUDE.md red line, both directions). The message names
-    //    what happened AND what did not, and carries the driver's own reason.
+    //    what happened AND what did not, and carries the driver's own number.
     expect(errors).toHaveBeenCalledTimes(1);
     const [msg, fields] = errors.mock.calls[0] as [string, Record<string, unknown>];
     expect(msg).toContain('append FAILED');
@@ -271,7 +271,7 @@ describe('trail-write failure — the request is served, and the failure is LOUD
     expect(fields).toMatchObject({
       route: 'GET /api/ops/usage/summary',
       actor: 'u-admin',
-      reason: 'disk is full',
+      reason: expect.stringMatching(/^Error ERR_SQLITE_ERROR errcode=13 at /),
     });
   });
 
@@ -299,7 +299,7 @@ describe('trail-write failure — the request is served, and the failure is LOUD
     vi.spyOn(log, 'error').mockImplementation(() => undefined);
     const { url } = await boot({
       append(): number {
-        throw new Error('disk is full');
+        throw Object.assign(new Error('database or disk is full'), { code: 'ERR_SQLITE_ERROR', errcode: 13 });
       },
     });
     if (!db) throw new Error('unreachable');

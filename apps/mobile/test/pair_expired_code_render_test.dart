@@ -231,6 +231,45 @@ void main() {
   );
 
   testWidgets(
+    '🔴 NR-408 — QUOTA_EXCEEDED on the pairing sheet says the free trial is used '
+    'up, in every language, and does not send people to their network',
+    (WidgetTester tester) async {
+      final Set<String> seen = <String>{};
+      for (final AppLocale locale in AppLocale.values) {
+        // The relay's own ack (server-core mobile.handler.ts, 「trial pairing
+        // refused」), its message included.
+        transport.ackQueue.add(<String, Object?>{
+          'error': 'QUOTA_EXCEEDED',
+          'message': 'trial limit: global_daily',
+        });
+        final AppStrings s = AppStrings.of(locale);
+
+        await openSheetAndSubmitCode(tester, strings: s);
+
+        final String expected = s.pairError('QUOTA_EXCEEDED');
+        expect(seen.add(expected), isTrue, reason: '$locale repeats a language');
+        expect(find.text(expected), findsOneWidget, reason: '$locale');
+        expect(find.textContaining('QUOTA_EXCEEDED'), findsNothing,
+            reason: '$locale');
+        expect(find.textContaining('trial limit'), findsNothing,
+            reason: '$locale');
+        // The sentence it used to fall to, without its diagnostic tail.
+        expect(find.textContaining(s.pairError(null)), findsNothing,
+            reason: '$locale still says 「check the network」');
+
+        await tester.tap(find.byIcon(Icons.close));
+        await tester.pumpAndSettle();
+      }
+      // What happened (the website's own words), then what to do about it.
+      expect(const AppStringsEn().pairError('QUOTA_EXCEEDED'),
+          'The free trial is used up for now. '
+          'Try again later, or pair with your own computer.');
+      expect(const AppStringsZh().pairError('QUOTA_EXCEEDED'),
+          '免费试用暂时用完了。请稍后再试，或与自己的电脑配对。');
+    },
+  );
+
+  testWidgets(
     '③ reported, not fixed — U5\'s neighbouring defect: an unmapped code still '
     'prints the bare identifier via the default branch',
     (WidgetTester tester) async {

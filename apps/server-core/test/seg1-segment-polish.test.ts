@@ -16,7 +16,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { log } from '../src/log';
 import { SttSessionBridge } from '../src/engine/stt-session';
 import { SttEngineOrchestrator } from '../src/stt/orchestrator-core';
-import { __resetPolishCacheForTest } from '../src/stt/stt-polish';
 import type { AudioSession } from '../src/stt/audio/session';
 import type { SttEngineId, LlmConfig, LlmProtocol } from '@flowmic/protocol';
 import type { SttEngine, EngineState } from '../src/stt/engines/base';
@@ -109,7 +108,6 @@ async function cutPressWithEmptyTail(over: Over): Promise<{ emitted: Cap[]; eng:
 }
 
 describe('card SEG-1 — every final of a cut press says whether it was polished', () => {
-  beforeEach(() => __resetPolishCacheForTest());
 
   it('🔴 the segment before the cut is POLISHED and says applied; the empty tail says skipped(empty_output)', async () => {
     const seen: string[] = [];
@@ -277,7 +275,7 @@ describe('card SEG-1 — every final of a cut press says whether it was polished
 describe('card SEG-1 — the polish timing line says which kind of final it timed', () => {
   let lines: { msg: string; fields: Record<string, unknown> }[] = [];
   beforeEach(() => {
-    __resetPolishCacheForTest(); lines = [];
+    lines = [];
     for (const level of ['info', 'warn', 'error'] as const) vi.spyOn(log, level).mockImplementation((msg: string, fields?: Record<string, unknown>) => { lines.push({ msg, fields: fields ?? {} }); });
   });
   afterEach(() => vi.restoreAllMocks());
@@ -297,7 +295,6 @@ describe('card SEG-1 — the polish timing line says which kind of final it time
 
 describe('runPolishedFinal — throw resilience, meter priority, and honest wire signal', () => {
   beforeEach(() => {
-    __resetPolishCacheForTest();
     __resetLlmRejectLatchForTest();
     for (const level of ['info', 'warn', 'error'] as const) vi.spyOn(log, level).mockImplementation(() => {});
   });

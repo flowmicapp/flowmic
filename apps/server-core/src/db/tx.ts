@@ -23,11 +23,20 @@
 
 import type { DatabaseSync } from 'node:sqlite';
 
-/** Run `body` inside one transaction; commit its value or roll back its throw. */
-export type TransactionRunner = <T>(body: () => T) => T;
+/** Run `body` inside one transaction; commit its value or roll back its throw.
+ *  🔴 `body` MUST BE SYNCHRONOUS. An async one returns at its first `await`, and
+ *  everything it writes afterwards would stand outside the transaction. The type
+ *  refuses a body that returns a promise; one that gets here anyway is rolled
+ *  back and thrown out. */
+export type TransactionRunner = <T>(body: () => Synchronous<T>) => T;
+type Synchronous<T> = T extends PromiseLike<unknown> ? never : T;
+
+function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+  return typeof (value as { then?: unknown } | null | undefined)?.then === 'function';
+}
 
 export function makeTransactionRunner(db: DatabaseSync): TransactionRunner {
-  return <T>(body: () => T): T => {
+  return <T>(body: () => Synchronous<T>): T => {
     // IMMEDIATE, like every other transaction in this server: the write lock is
     // taken up front rather than on the first write, so a second writer is
     // refused at the start instead of halfway through.
@@ -39,6 +48,10 @@ export function makeTransactionRunner(db: DatabaseSync): TransactionRunner {
     let out: T;
     try {
       out = body();
+      if (isPromiseLike(out)) {
+        out.then(undefined, () => undefined); // its own failure is not a second one
+        throw new TypeError('transaction: the body returned a promise; it must be synchronous');
+      }
     } catch (err) {
       try {
         db.exec('ROLLBACK');
@@ -48,11 +61,22 @@ export function makeTransactionRunner(db: DatabaseSync): TransactionRunner {
       }
       throw err;
     }
-    // Outside the try on purpose: a COMMIT that fails must not be answered with
-    // a ROLLBACK of a transaction that may already be closed, and it is not a
-    // failure of `body` — it is a failure of the commit, and it propagates as
-    // itself.
-    db.exec('COMMIT');
+    // A COMMIT that fails is not a failure of `body`, and it propagates as itself.
+    // 🔴 BUT THE TRANSACTION MUST NOT STAY OPEN BEHIND IT (NR-383). SQLite leaves
+    // it open after some failures of COMMIT (a deferred constraint, a full disk),
+    // and then every later write on this connection would join it: read back as
+    // done, and gone when the process ends. If SQLite closed it already, the
+    // ROLLBACK is refused, which changes nothing.
+    try {
+      db.exec('COMMIT');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        /* closed already */
+      }
+      throw err;
+    }
     return out;
   };
 }

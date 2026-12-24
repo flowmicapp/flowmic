@@ -21,6 +21,15 @@ import { anonDialsFromEnv, ANON_BURST_MAX, ANON_BURST_WINDOW_MS, type WebAnonRou
 import { resolveIpBucketSalt } from './billing/trial-ip-bucket';
 import type { TrialLedger } from './billing/trial-ledger';
 import type { CaptchaVerifier } from './auth/captcha';
+import { anonymousRowReader } from './auth/metering-principal';
+import type { BillingService } from './billing/billing-service';
+import type { QuotaGuard } from './billing/quota-guard';
+import { makeTrialComposeGate, type TrialComposeGate } from './billing/trial-compose-gate';
+import { composeInputSize, composeRequestArg } from './compose';
+import { focusCategoryArg } from './compose/app-category';
+import { makeTrialSpeechPool, type TrialSpeechPool } from './billing/trial-speech-pool';
+import type { DbConnection } from './db/connection';
+import type { EventPayload } from '@flowmic/protocol';
 
 /**
  * The two things this route needs that nothing else on the http surface has.
@@ -48,6 +57,11 @@ export interface WebRoomWiring {
    *  one level up). */
   anonLimiter: RegisterRateLimiter;
   ipSalt: string;
+  /** Can the account that pays for trials still pay? */
+  trialPool(): 'ok' | 'spent';
+  /** What the visitors without a ticket have used together of the paying account's
+   *  cycle, and how much of it they may use. Asked by the route and at every press. */
+  uncheckedCycle(nowMs: number): { usedMs: number; limitMs: number };
   /** Card MP-1 — the third-party host arm (key guard + room minter), or absent
    *  on a deployment with no publishable-key store. */
   integrator?: NonNullable<WebRoomRoutesDeps['integrator']>;
@@ -71,6 +85,11 @@ export function webRoomWiring(args: {
   limiter: RegisterRateLimiter;
   budget: BudgetPusher;
   trials: TrialLedger;
+  quotaGuard: Pick<QuotaGuard, 'remainingSttMs'>;
+  /** The cycle the meter writes into and the minutes in it, for the paying account. */
+  billing: Pick<BillingService, 'usagePeriod' | 'effectiveLimits'>;
+  /** `config.demoPayerUserId`. */
+  payer: string | null;
   /** Card MP-1 — the integrator arm, carried through this bundle for the reason
    *  every other field here is: `composeHttpDeps` is the one place that knows
    *  what a route needs, and a second construction site would be a second
@@ -78,7 +97,16 @@ export function webRoomWiring(args: {
   integrator?: NonNullable<WebRoomRoutesDeps['integrator']>;
   env?: NodeJS.ProcessEnv;
 }): WebRoomWiring {
+  // The same reading of an empty id as auth/metering-principal.ts `resolvePayer`.
+  const payer = (args.payer ?? '').trim();
+  const { cyclePercent } = anonDialsFromEnv(args.env).unchecked;
   return {
+    // The number the first press will be held against.
+    trialPool: () => (payer !== '' && args.quotaGuard.remainingSttMs(payer) > 0 ? 'ok' : 'spent'),
+    uncheckedCycle: (nowMs) => ({
+      usedMs: args.trials.msUncheckedSince(args.billing.usagePeriod(payer, nowMs).start),
+      limitMs: (args.billing.effectiveLimits(payer).stt_minutes * 60_000 * cyclePercent) / 100,
+    }),
     limiter: args.limiter,
     budget: args.budget,
     trials: args.trials,
@@ -118,6 +146,8 @@ export function webRoomDeps(args: {
   anonLimiter: RegisterRateLimiter;
   captcha: CaptchaVerifier;
   ipSalt: string;
+  trialPool(): 'ok' | 'spent';
+  uncheckedCycle: WebRoomWiring['uncheckedCycle'];
   env?: NodeJS.ProcessEnv;
 }): { webRooms?: WebRoomRoutesDeps; webAnon?: WebAnonRoutesDeps } {
   if (args.mode !== 'saas') return {};
@@ -151,6 +181,7 @@ export function webRoomDeps(args: {
         // Design §2.3: ten minutes, and the number is here rather than in the
         // route because it is a deployment's decision about its own rooms.
         ttlMs: DEMO_ROOM_TTL_MS,
+        uncheckedMaxRooms: dials.unchecked.maxActiveRooms,
       },
     },
     webAnon: {
@@ -160,12 +191,14 @@ export function webRoomDeps(args: {
       allowLocalhost,
       limiter: args.anonLimiter,
       ipSalt: args.ipSalt,
+      pool: args.trialPool,
       // The registry is never reached from the route; it asks the ledger, which
       // counts the rows. See trial-ledger.repo.ts `countLiveRooms`.
       activeDemoRooms: () => args.trials.liveRooms(Date.now()),
       maxPerIpPerDay: dials.maxPerIpPerDay,
       dailyMinutes: dials.dailyMinutes,
       maxActiveRooms: dials.maxActiveRooms,
+      ...(dials.unchecked.enabled ? { unchecked: { ...dials.unchecked, cycle: args.uncheckedCycle } } : {}),
     },
   };
 }
@@ -175,3 +208,58 @@ export function webRoomDeps(args: {
  *  3 of 2026-09-09 read forward: a room is minted because a visitor clicked, and
  *  a visitor who has closed the tab should not keep holding one. */
 export const DEMO_ROOM_TTL_MS = 10 * 60_000;
+
+export type ComposeTrialGate = TrialComposeGate<EventPayload<'compose:start'>>;
+export type SpeechTrialPool = TrialSpeechPool<EventPayload<'audio:start'>>;
+
+/** What a visitor without an account may use (docs/rebuild/22 §4.3). */
+export interface TrialLimits {
+  /** Translate and organize. */
+  compose: ComposeTrialGate;
+  /** Speech, all visitors together. */
+  speech: SpeechTrialPool;
+  ledger: TrialLedger;
+}
+
+/** Built here because this file is where the `FLOWMIC_WEB_ANON_*` dials are read. */
+export function trialLimits(args: {
+  db: Pick<DbConnection, 'trialComposeCalls' | 'users' | 'settings'>;
+  trials: TrialLedger;
+  quotaGuard: Pick<QuotaGuard, 'remainingSttMs'>;
+  registry: { findPc(id: string): { user_id: string } | null };
+  isReplica: boolean;
+  uncheckedCycle: WebRoomWiring['uncheckedCycle'];
+  now?: () => number;
+  env?: NodeJS.ProcessEnv;
+}): TrialLimits {
+  const dials = anonDialsFromEnv(args.env);
+  const shared = {
+    isAnonymous: anonymousRowReader(args.db.users),
+    roomOwner: (pcId: string) => args.registry.findPc(pcId)?.user_id ?? null,
+    remainingSttMs: (userId: string) => args.quotaGuard.remainingSttMs(userId),
+    ...(args.now ? { now: args.now } : {}),
+  };
+  return {
+    compose: makeTrialComposeGate({
+      ...shared, calls: args.db.trialComposeCalls, dials, isReplica: args.isReplica,
+      isUnchecked: (id) => args.trials.isUnchecked(id),
+      // The same arguments compose.handler.ts hands to the factory.
+      inputSize: (userId, req) => composeInputSize(args.db.settings, {
+        userId, task: req.task, sourceText: req.source_text, sessionPrefs: req.prefs ?? null,
+        ...(req.source_lang !== undefined ? { sourceLang: req.source_lang } : {}),
+        ...(req.target_lang !== undefined ? { targetLang: req.target_lang } : {}),
+        ...focusCategoryArg(req),
+        ...composeRequestArg(req),
+      }),
+    }),
+    speech: makeTrialSpeechPool({
+      ...shared, trials: args.trials, dailyMinutes: dials.dailyMinutes, uncheckedDailyMinutes: dials.unchecked.dailyMinutes,
+      uncheckedCycle: args.uncheckedCycle,
+      maxAround: dials.composeMaxAround, pressesPerIdentity: dials.pressesPerIdentity, isReplica: args.isReplica,
+      around: (userId, frame) => composeInputSize(args.db.settings, {
+        userId, task: 'translate', sourceText: '', sessionPrefs: frame.prefs ?? null, ...focusCategoryArg(frame),
+      }).around,
+    }),
+    ledger: args.trials,
+  };
+}

@@ -269,3 +269,31 @@ fn an_unknown_kind_parses_and_is_reported_verbatim() {
     assert_eq!(w.kinds(), vec!["flatpak-from-the-future".to_string()]);
     assert!(w.pick(&["msi", "portable-zip"], "zh-CN").is_none());
 }
+
+/// The same lists the relay and the phone are asked about. The relay may not serve
+/// a list this parser refuses, so its test leans on the `desktop` answers here
+/// (apps/server-core/test/update-list-same-answer.test.ts).
+#[test]
+fn this_parser_answers_the_shared_lists_as_recorded() {
+    let doc: Value = serde_json::from_str(include_str!("../../../../../verify/fixtures/update-list-cases.json")).unwrap();
+    let parts = doc["parts"].as_array().unwrap();
+    let cases = doc["cases"].as_array().unwrap();
+    assert!(cases.len() > 100);
+    let mut wrong = Vec::new();
+    for case in cases {
+        let (part, json) = (case["part"].as_str().unwrap(), case["json"].as_str().unwrap());
+        let mut text = "@list@".to_string();
+        for p in parts {
+            let name = p[0].as_str().unwrap();
+            let put = if name == part { json } else { p[1].as_str().unwrap() };
+            text = text.replacen(&format!("@{name}@"), put, 1);
+        }
+        let got = crate::update::fetch::interpret(200, &text);
+        if got.is_ok() != case["desktop"].as_bool().unwrap() {
+            wrong.push(format!("{part} = {json}: {got:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    let live = include_str!("../../../../../verify/fixtures/update-list-0.5.6.json");
+    assert_eq!(crate::update::fetch::interpret(200, live).unwrap().platforms.len(), 4);
+}

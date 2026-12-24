@@ -16,8 +16,7 @@
 //   probe <scenario>     — seed a clipboard state, then run a verbatim,
 //                          instrumented copy of paste_formats' own-block
 //   realpaste <scenario> — seed, then call the REAL
-//                          paste_formats_with_confirmation (fires Ctrl+V if the
-//                          own-block succeeds — hence opt-in)
+//                          ClipboardFallbackClient (fires Ctrl+V — hence opt-in)
 //   seed <what>          — leave a clipboard state behind and exit
 //
 // scenarios: empty | gdi | text     what: empty | gdi | text
@@ -34,11 +33,10 @@ fn main() {
 
 #[cfg(target_os = "windows")]
 mod win {
-    use flowmic_desktop_lib::inject::clipboard_confirm::paste_formats_with_confirmation;
+    use flowmic_desktop_lib::inject::ClipboardFallbackClient;
     use flowmic_desktop_lib::inject::clipboard_snapshot::save_clipboard;
     use flowmic_desktop_lib::inject::image;
 
-    use std::time::Duration;
     use windows::core::{w, PCWSTR};
     use windows::Win32::Foundation::{GetLastError, SetLastError, HANDLE, HGLOBAL, HWND, WIN32_ERROR};
     use windows::Win32::Graphics::Gdi::CreateBitmap;
@@ -286,7 +284,7 @@ mod win {
     }
 
     /// CreateWindowExW + OpenClipboard/EmptyClipboard/SetClipboardData(NULL)*/
-    /// CloseClipboard — the exact block from clipboard_confirm::win::paste_formats,
+    /// CloseClipboard — the block that was clipboard_confirm::win::paste_formats until 0.5.11,
     /// with every call reported. STOPS before the 80ms sleep and never fires
     /// SendInput.
     fn probe_own_block(announce: &[u32]) -> Option<(&'static str, u32)> {
@@ -469,12 +467,9 @@ mod win {
             "seed" => seed(arg),
             "realpaste-text" => {
                 seed(arg);
-                println!("   calling REAL paste_with_confirmation(\"diag\") ...");
+                println!("   calling the REAL paste of \"diag\" ...");
                 let t = std::time::Instant::now();
-                let out = flowmic_desktop_lib::inject::clipboard_confirm::paste_with_confirmation(
-                    "diag",
-                    Duration::from_millis(300),
-                );
+                let out = ClipboardFallbackClient::new().paste_text("diag");
                 println!("   -> {out:?}   (elapsed {:?})", t.elapsed());
                 clear_clipboard();
             }
@@ -496,9 +491,9 @@ mod win {
                     announce.iter().map(|f| fmt_name(*f)).collect::<Vec<_>>().join(", ")
                 );
                 if mode == "realpaste" {
-                    println!("   calling REAL paste_formats_with_confirmation ...");
+                    println!("   calling the REAL paste of the table ...");
                     let t = std::time::Instant::now();
-                    let out = paste_formats_with_confirmation(&formats, Duration::from_millis(300));
+                    let out = ClipboardFallbackClient::new().paste_image(&formats);
                     println!("   -> {out:?}   (elapsed {:?})", t.elapsed());
                 } else if mode == "fixprobe" {
                     match probe_own_block_fixed(announce) {

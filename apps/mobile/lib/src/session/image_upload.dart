@@ -24,6 +24,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import '../diag/diag_log.dart' show diagFault;
 import '../signaling/http_endpoint.dart';
 import '../signaling/lan_pinning.dart' show openPairingHttpClient;
 
@@ -68,6 +69,7 @@ class ImageUploadResult {
     this.mode,
     this.error,
     this.detail,
+    this.fault,
     this.savedToPc = false,
     this.verdictJson,
     this.retryAfterMs,
@@ -81,6 +83,10 @@ class ImageUploadResult {
   final String? mode;
   final String? error;
   final String? detail;
+
+  /// [detail] for the diagnostics: the kind of the failure and its number
+  /// ([diagFault]), without the message or the body, which can quote anything.
+  final String? fault;
 
   /// How long the server said to wait before trying this delivery again
   /// ([ImageUploadStatus.serverRefused]). Carried rather than dropped so the
@@ -254,6 +260,7 @@ Future<ImageUploadResult> uploadImageInject({
     return const ImageUploadResult(
       ImageUploadStatus.unreachable,
       detail: 'no endpoint',
+      fault: 'no_endpoint',
     );
   }
   // 🔴 RV-97 — THE SCHEME IS NORMALIZED HERE, AND THIS LINE IS THE WHOLE BUG.
@@ -288,6 +295,7 @@ Future<ImageUploadResult> uploadImageInject({
     return const ImageUploadResult(
       ImageUploadStatus.unreachable,
       detail: 'bad endpoint',
+      fault: 'bad_endpoint',
     );
   }
   final Uint8List body = Uint8List.fromList(
@@ -307,11 +315,13 @@ Future<ImageUploadResult> uploadImageInject({
     return ImageUploadResult(
       ImageUploadStatus.unreachable,
       detail: e.message ?? 'upload deadline exceeded',
+      fault: diagFault(e),
     );
   } on Object catch (e) {
     return ImageUploadResult(
       ImageUploadStatus.unreachable,
       detail: e.toString(),
+      fault: diagFault(e),
     );
   }
 
@@ -366,6 +376,7 @@ Future<ImageUploadResult> uploadImageInject({
     ImageUploadStatus.refused,
     error: error,
     detail: '${res.status} ${res.body}',
+    fault: 'http_${res.status}',
     retryAfterMs: retryAfterMs,
   );
 }

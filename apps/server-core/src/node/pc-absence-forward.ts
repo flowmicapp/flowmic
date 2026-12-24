@@ -11,6 +11,7 @@ import { randomUUID } from 'node:crypto';
 import type { ReplicaOutbox } from '../db/replica-outbox';
 import type { ForwardedPcAbsence } from './forwarded-write';
 import type { PcAbsenceRecorder, PcAbsentReason } from '../room/pc-absence';
+import { errorPlace } from '../obs/no-text';
 
 interface Log {
   error(msg: string, meta?: Record<string, unknown>): void;
@@ -35,7 +36,7 @@ export function makeForwardingPcAbsenceRecorder(deps: {
     } catch (err) {
       deps.log.error('node.outbox could not record pc absence — the writer keeps the old reason', {
         pc_id: pcId,
-        reason: err instanceof Error ? err.message : String(err),
+        reason: errorPlace(err),
       });
     }
   };

@@ -28,6 +28,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { decrypt } from './auth/crypto';
 import { inspectEncInventory } from './db/enc-inventory';
+import { errorPlace } from './obs/no-text';
 
 export interface SecretCheckResult {
   ok: boolean;
@@ -40,8 +41,8 @@ export interface SecretCheckResult {
    *  no boot log and the promise was only true up to the module boundary.
    *  Propagated, so the claim is true where it is made. */
   unparseableRows: number;
-  /** Present iff `ok` is false — decrypt()'s caught error message, verbatim
-   *  (never rewritten into a paraphrase a reader would have to trust). */
+  /** Present iff `ok` is false — the kind and place of what decrypt() threw.
+   *  Not its message: this goes into the boot log (obs/no-text.ts). */
   reason?: string;
   /** Human-readable context for the log line — always present, on both
    *  branches, because "ok:true, nothing to verify" and "ok:true, verified
@@ -75,7 +76,7 @@ export function checkSettingsSecretAtBoot(db: DatabaseSync, encryptionKey: Buffe
     decrypt(inventory.sampleEnvelope, encryptionKey);
     return { ok: true, ...base, detail: 'a real stored envelope was decrypted successfully with the active key' };
   } catch (err) {
-    const reason = err instanceof Error ? err.message : String(err);
+    const reason = errorPlace(err);
     return {
       ok: false,
       ...base,

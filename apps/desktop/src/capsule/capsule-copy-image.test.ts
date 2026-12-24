@@ -129,7 +129,7 @@ describe('the door and the command', () => {
 
   it('🔴 the Rust command does NOT reuse the injection paste path (the 0.3.26/0.3.27 P0 lives there)', () => {
     const code = rustCmd.replace(/\/\/.*$/gm, '');
-    for (const forbidden of ['clipboard_paste', 'clipboard_hold', 'clipboard_confirm', 'clipboard_withdraw', 'PASTE_LOCK', 'save_clipboard', 'restore_clipboard']) {
+    for (const forbidden of ['clipboard_paste', 'clipboard_owner', 'clipboard_deliver', 'clipboard_confirm', 'PASTE_LOCK', 'save_clipboard', 'restore_clipboard']) {
       expect(code, `clipboard_image.rs reaches into ${forbidden}`).not.toContain(forbidden);
     }
     // Positive control: it does write — through the plain forward-write helper.

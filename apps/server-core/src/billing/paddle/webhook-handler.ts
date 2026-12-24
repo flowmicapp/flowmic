@@ -18,10 +18,27 @@
 //   1. bounded read ......... http/paddle-routes.ts (needs the stream)
 //   2. verify signature ..... FIRST, so an unsigned body never reaches the DB
 //   3. parse the envelope ... 400, and still no DB write
-//   4. claimEvent ........... the idempotency gate; false ⇒ 200 duplicate, STOP
+//   4. claimEvent ........... the notice is on record before anything else happens
+//   ── from here to 7: ONE transaction, all of it or none of it ──
+//   4b. the idempotency gate  recorded AND finished ⇒ 200 duplicate, STOP
 //   5. claim a human ........ unmapped + 200 (a 4xx makes Paddle retry forever)
 //   6. route + ordering ..... stale events do not overwrite newer state
 //   7. finishEvent .......... the ledger row gets its verdict, then 200
+//
+// ── WHERE ONE NOTICE BECOMES FINAL (NR-383, 2026-12-22) ────────────────────
+// At the COMMIT after step 7, and nowhere earlier. The writes that belong to one
+// notice are its effect (one of: the one-time purchase row; the refund
+// confirmation; the subscription row, together with the `users.plan` mirror that
+// bootstrap-billing-deps.ts hangs on it) and the verdict in `billing_events`.
+// They commit together, so a row that says `applied` has its effect and a row
+// that is still `pending` has none. (A `pending` row left by a build before this
+// one may have its effect already; handling it again writes the same values.)
+//
+// The claim of step 4 is deliberately OUTSIDE: it commits first, so a notice we
+// could not handle leaves a visible `pending` row (`GET /api/cloud/billing/orphans`)
+// instead of leaving nothing. It is not the gate by itself. Until 0.5.9 it was:
+// a resend of a notice whose first handling had failed was answered 「duplicate」,
+// and that payment never took effect.
 //
 // ── WHY EVERY REFUSAL BELOW STEP 4 IS A 200 ────────────────────────────────
 // Paddle retries any non-2xx, with backoff, for days. A 4xx for 「we could not
@@ -33,6 +50,7 @@
 // CAN come good on a retry: a rotated secret or a truncated body.
 
 import type { Plan } from '@flowmic/protocol';
+import type { TransactionRunner } from '../../db/tx';
 import type { BillingRepo, EventOutcome, PaddleSubRow } from '../../db/repos/billing.repo';
 import type { UserRepo } from '../../db/repos/user.repo';
 import { log } from '../../log';
@@ -70,11 +88,14 @@ export interface BillingWebhookDeps {
    */
   adapter: BillingProviderAdapter;
   repo: BillingRepo;
+  /** The transaction the effect and the verdict of one notice share. It must be
+   *  over the SAME connection as `repo` (`db.transact` beside `db.billing`).
+   *  🔴 Required, never defaulted to 「just run it」: db/tx.ts says why. */
+  transact: TransactionRunner;
   /** ONLY `findById`, and it is not optional: `paddle_subscriptions.user_id` has
    *  `REFERENCES users(id)` and `PRAGMA foreign_keys = ON` is set in schema.ts,
    *  so upserting a user id that does not exist THROWS. That throw becomes a
-   *  500, Paddle retries, the retry's claim returns false, and the event is
-   *  never applied — while the ledger row sits at 'pending' forever. D1 §5.3
+   *  500, and every resend throws again until the provider gives up. D1 §5.3
    *  step 5 says to read `custom_data.flowmic_user_id` but never says to check
    *  that it names a real account; this is that check. */
   users: Pick<UserRepo, 'findById'>;
@@ -177,18 +198,33 @@ export function handlePaddleWebhook(
   }
   const env = parsed.envelope;
 
-  // ── step 4 · the idempotency gate ─────────────────────────────────────────
+  // ── step 4 · put it on record ─────────────────────────────────────────────
   // 🔴 Keyed on `event_id` (the EVENT), never `notification_id` (this DELIVERY
   // ATTEMPT — Paddle mints a new one per retry, so deduping on it would let
   // every retry through and the table would exist without ever having worked).
-  const claimed = deps.repo.claimEvent({
+  const firstDelivery = deps.repo.claimEvent({
     event_id: env.event_id,
     notification_id: env.notification_id,
     event_type: env.event_type,
     occurred_at: env.occurred_at,
     received_at: receivedAt,
   });
-  if (!claimed) {
+
+  // ── steps 4b to 7 · one transaction ───────────────────────────────────────
+  // The gate is read INSIDE it, under the write lock: whoever holds the lock
+  // second finds the verdict of the first.
+  const concluded = deps.transact((): Conclusion | null => {
+    if (!deps.repo.isEventUnfinished(env.event_id)) return null;
+    const verdict = applyNotice(deps, env, nowMs, receivedAt);
+    deps.repo.finishEvent(env.event_id, {
+      subscription_id: verdict.subscription_id,
+      user_id: verdict.user_id,
+      outcome: verdict.outcome,
+      detail: verdict.detail,
+    });
+    return verdict;
+  });
+  if (concluded === null) {
     // 🔴 200, or Paddle redelivers forever. Zero side effects: the repo's
     // conflict arm has already bumped `redelivery_count`, so "how many times it's been redelivered"
     // is recorded without touching `outcome` — two questions, two columns.
@@ -199,24 +235,40 @@ export function handlePaddleWebhook(
     });
     return { status: 200, body: { ok: true, duplicate: true } };
   }
+  // Logged after the commit, so the line cannot name an effect that was undone.
+  log.info(`${deps.adapter.id} webhook: concluded`, {
+    event_id: env.event_id,
+    event_type: env.event_type,
+    outcome: concluded.outcome,
+    detail: concluded.detail,
+    // true ⇒ an earlier delivery was recorded and its handling never completed.
+    after_unfinished_delivery: !firstDelivery,
+    ...(concluded.user_id !== undefined ? { user_id: concluded.user_id } : {}),
+    ...(concluded.subscription_id !== undefined ? { subscription_id: concluded.subscription_id } : {}),
+  });
+  return { status: 200, body: { ok: true, duplicate: false, outcome: concluded.outcome } };
+}
 
-  const conclude = (
-    outcome: EventOutcome,
-    detail: string,
-    ids: { subscription_id?: string | null; user_id?: string | null } = {},
-  ): WebhookResponse => {
-    deps.repo.finishEvent(env.event_id, { ...ids, outcome, detail });
-    log.info(`${deps.adapter.id} webhook: concluded`, {
-      event_id: env.event_id,
-      event_type: env.event_type,
-      outcome,
-      detail,
-      ...(ids.user_id !== undefined ? { user_id: ids.user_id } : {}),
-      ...(ids.subscription_id !== undefined ? { subscription_id: ids.subscription_id } : {}),
-    });
-    return { status: 200, body: { ok: true, duplicate: false, outcome } };
-  };
+/** What handling a notice came to: the ledger row's verdict, before it is written. */
+interface Conclusion {
+  outcome: EventOutcome;
+  detail: string;
+  subscription_id?: string | null;
+  user_id?: string | null;
+}
 
+function conclude(
+  outcome: EventOutcome,
+  detail: string,
+  ids: { subscription_id?: string | null; user_id?: string | null } = {},
+): Conclusion {
+  return { ...ids, outcome, detail };
+}
+
+/** Steps 5 and 6: write the effect of one notice and say what it came to.
+ *  🔴 Only ever called inside `deps.transact`, by the function above. It may
+ *  throw at any point; whatever it wrote until then is undone. */
+function applyNotice(deps: BillingWebhookDeps, env: WebhookEnvelope, nowMs: number, receivedAt: string): Conclusion {
   // ── step 6a · WHICH EVENT IS THIS — asked BEFORE 「whose is it」 ────────────
   //
   // ⚠️ THIS IS A DELIBERATE DEPARTURE from D1 §5.3's numbering, which puts claiming
@@ -389,10 +441,26 @@ export function handlePaddleWebhook(
   // `<` refuses only a STRICTLY older event, which is the whole point of the
   // guard ("an old event must not overwrite newer state"); an exact tie falls through to arrival order,
   // and the ledger records both rows either way.
+  // 🔴 ARRIVAL ORDER IS THE ORDER OF THE FIRST DELIVERIES, asked below. A notice
+  // that failed and is sent again comes last without being the newer one: an
+  // `updated` whose first handling failed must not undo the `canceled` of the
+  // same millisecond that was applied in between.
   if (existing !== null && env.occurred_at < existing.last_occurred_at) {
     return conclude(
       'stale',
       `occurred_at ${env.occurred_at} is older than this subscription's ${existing.last_occurred_at} — not applied`,
+      { subscription_id: facts.subscription_id, user_id: userId },
+    );
+  }
+
+  if (
+    existing !== null &&
+    env.occurred_at === existing.last_occurred_at &&
+    deps.repo.eventArrivedBefore(env.event_id, existing.last_event_id)
+  ) {
+    return conclude(
+      'stale',
+      `same occurred_at as ${existing.last_event_id}, which first arrived later and is already applied — not applied`,
       { subscription_id: facts.subscription_id, user_id: userId },
     );
   }
@@ -452,14 +520,10 @@ export function handlePaddleWebhook(
     created_at: existing?.created_at ?? receivedAt,
     updated_at: receivedAt,
   };
-  // ⚠️ THE ONE WINDOW THIS DESIGN LEAVES OPEN, written down rather than hidden:
-  // if this write throws (it is the only statement here that can), the request
-  // 500s, Paddle retries, and the retry's claim returns false — so the state is
-  // never applied and the ledger row stays 'pending' forever. That row IS the
-  // trace (billing.repo.ts's OUTCOME_PENDING doc adopts exactly this failure as
-  // the thing the reconciliation surface must show), so it is a recorded trace rather than silence. The most likely
-  // cause — an unknown user id hitting the FK — cannot reach here at all,
-  // because `claimOwner` has already proven the account exists.
+  // If this write throws, the transaction is undone, the request answers 500, the
+  // ledger row stays 'pending' and the provider's resend is handled again. The
+  // most likely cause — an unknown user id hitting the FK — cannot reach here at
+  // all, because `claimOwner` has already proven the account exists.
   // 🔴 STAMPED FROM THE ADAPTER, not from the payload. Which provider sent this
   // is a fact about WHICH VERIFIED ENDPOINT the bytes arrived on — the same
   // fixed-from-configuration value the signature was checked with — and never

@@ -92,8 +92,10 @@ import type { ReleaseSuppression } from '../room/release-suppression';
 import type { InjectPendingRegistry } from '../socket/inject-pending';
 import { markInjectRequest } from '../obs/latency';
 import { log } from '../log';
+import { errorPlace } from '../obs/no-text';
 import { readBounded, sendJson } from './body';
 import { verifyPairedMobile } from './pairing-auth';
+import { answering } from './answer';
 
 /** Body cap — parity with the socket engine's MAX_HTTP_BUFFER_BYTES: the same
  *  largest-legal inject frame must fit through either ingress. */
@@ -144,7 +146,7 @@ function defaultPersist(imagesDir: string, name: string, bytes: Buffer): string 
     }
     return path;
   } catch (e) {
-    log.warn('inject upload: image could not be persisted', { error: String(e) });
+    log.warn('inject upload: image could not be persisted', { error: errorPlace(e) });
     return null;
   }
 }
@@ -169,7 +171,7 @@ export function tryHandleInjectRoutes(
 
   const now = deps.now ?? ((): string => new Date().toISOString());
 
-  void (async () => {
+  answering(res, () => (async () => {
     // ── auth BEFORE body: an invalid token must not cost an 8 MB read ──────
     // The Bearer→pairing lookup itself lives in http/pairing-auth.ts (ONE
     // definition, shared with the diag ingress); the refusal shape stays here
@@ -514,13 +516,13 @@ export function tryHandleInjectRoutes(
     sendJson(res, 200, answer);
   })().catch((e) => {
     // A route that dies mid-flight must still answer (no silent failure).
-    log.warn('inject upload: route failed', { error: String(e) });
+    log.warn('inject upload: route failed', { error: errorPlace(e) });
     try {
       sendJson(res, 500, { ok: false, error: 'SETTINGS_SYNC_FAIL' });
     } catch {
       /* headers already sent — nothing more truthful is possible */
     }
-  });
+  }));
 
   return true;
 }

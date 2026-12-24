@@ -46,6 +46,7 @@
 
 import { probeManagedLlmLiveness } from '../compose/llm-health';
 import { log } from '../log';
+import { errorPlace } from '../obs/no-text';
 import { probeManagedSttLiveness } from './managed-stt-health';
 
 /** How often the timer fires. 60 s: fast enough that a real outage surfaces
@@ -187,7 +188,7 @@ export function makeStatusProbes(deps: StatusProbeDeps = {}): StatusProbeRunner 
       // would publish an outage for a bug in our own probe. The previous result
       // stands and then EXPIRES on its own, so a probe that keeps throwing ends
       // at `'unknown'` — which is precisely what we know.
-      log.warn('status.probe threw', { target, error: err instanceof Error ? err.message : String(err) });
+      log.warn('status.probe threw', { target, error: errorPlace(err) });
     }
   }
 

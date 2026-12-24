@@ -79,6 +79,9 @@ jobs:
       - name: Server tests
         run: pnpm verify:server-tests
 
+      - name: Server tests on the Node of the production relays
+        run: pnpm verify:server-tests:production-node
+
       - name: Desktop tests
         run: pnpm verify:desktop-tests
 

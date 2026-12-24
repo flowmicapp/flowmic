@@ -63,7 +63,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 // Card LS-4 — the tombstone writes one diag line (and never a user-visible
 // notice; the reason is in retained_audio_tombstone.dart's body).
-import '../diag/diag_log.dart' show diag;
+import '../diag/diag_log.dart' show diag, diagFault;
 // Card LS-3 — the sweep has to read a manifest to know whether a recording
 // settled, and `RetainedAudioJournal` owns the file-name suffixes. Data and
 // names only; nothing here opens a journal.

@@ -713,9 +713,9 @@ describe('EMB-15 reaper — integrator_visitor_days', () => {
   it('a prune that throws is logged and does not cost the other sweeps their run', () => {
     seedPc('stale', { createdAtMs: T0 - 200 * DAY_MS, lastSeenAtMs: T0 - (DEFAULT_REAPER_POLICY.pcStaleDays + 1) * DAY_MS, online: false });
     const err = vi.spyOn(log, 'error').mockImplementation(() => {});
-    const r = reaper({ visitorDays: { prune: () => { throw new Error('locked'); } } });
+    const r = reaper({ visitorDays: { prune: () => { throw Object.assign(new Error('locked'), { errcode: 5 }); } } });
     expect(r.runOnce().pcDevices).toBe(1);
-    expect(err).toHaveBeenCalledWith('reaper: failed to prune per-visitor daily totals', expect.objectContaining({ error: 'locked' }));
+    expect(err).toHaveBeenCalledWith('reaper: failed to prune per-visitor daily totals', expect.objectContaining({ error: expect.stringMatching(/^Error errcode=5 at /) }));
     err.mockRestore();
     r.stop();
   });

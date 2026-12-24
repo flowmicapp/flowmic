@@ -37,7 +37,6 @@ import { RoomStore } from '../src/room/store';
 import { makeSttSessionFactory } from '../src/engine/stt-factory';
 import { SttSessionBridge } from '../src/engine/stt-session';
 import { SttEngineOrchestrator } from '../src/stt/orchestrator-core';
-import { __resetPolishCacheForTest } from '../src/stt/stt-polish';
 import { registerAudioHandlers, type AudioHandlerDeps, type SttStartArgs } from '../src/socket/handlers/audio.handler';
 import { seedDefaultSettings } from '../src/settings/defaults';
 import type { AudioSession } from '../src/stt/audio/session';
@@ -124,7 +123,7 @@ async function segmentFinalWith(factoryDeps: SttSessionDeps): Promise<{ frame: R
 }
 
 describe('card SEG-1b — the factory carries recoveryLeg from audio:start to the segment polish gate', () => {
-  beforeEach(() => { bridgeSpy.deps.length = 0; __resetPolishCacheForTest(); });
+  beforeEach(() => { bridgeSpy.deps.length = 0; });
 
   it('🔴 a recovery leg (auto_retry): the segment final carries no polish field and the LLM is never called', async () => {
     const built = factoryDepsFor({ ...RETRY_STAMP, ...NOTES_PRESS });

@@ -51,6 +51,7 @@ import type { DeadlinePolicy, RefundDueReason } from './service-deadlines';
 import { refundDueReason } from './service-deadlines';
 import type { RefundOrigin, ServiceRefundOutcome } from './service-refund';
 import { log } from '../log';
+import { errorPlace } from '../obs/no-text';
 
 const HOUR_MS = 60 * 60 * 1000;
 
@@ -237,7 +238,7 @@ export function startServiceRefundSweeper(deps: ServiceSweepDeps): ServiceSweepe
           log.error('service sweep: a due refund threw', {
             order_id: row.order_id,
             reason,
-            error: err instanceof Error ? err.message : String(err),
+            error: errorPlace(err),
           });
         }
       }
@@ -253,7 +254,7 @@ export function startServiceRefundSweeper(deps: ServiceSweepDeps): ServiceSweepe
     } catch (err) {
       // fail-loud, never silent — but a failed sweep must NOT kill the timer.
       log.error('service sweep: aborted', {
-        error: err instanceof Error ? err.message : String(err),
+        error: errorPlace(err),
       });
       return counts;
     } finally {

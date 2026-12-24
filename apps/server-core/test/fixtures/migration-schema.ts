@@ -121,6 +121,17 @@ export const TABLES = [
   // Purely additive — one CREATE plus one index, no ALTER, no reconcileSchema step. It carries `REFERENCES users(id)
   // ON DELETE CASCADE` like the recovery pair it sits beside: a deleted account takes its coverage with it.
   'recording_coverage',
+  // 2026-12-24 (book 22 §4.3): calls to the model from trial rooms, per identity and day (db/schema-trial.ts).
+  // TWENTY-ONE. One CREATE plus one index. No foreign key: the day's total must not shrink when an identity is swept.
+  'trial_compose_calls',
+  // Same day (book 22 §4.3): trial speech of the whole site by day. TWENTY-TWO. One CREATE; a date and a number.
+  'trial_speech_days',
+  // Same day (book 22 §4.3): phones a trial page brought in. TWENTY-THREE. One CREATE, FK to users, cascading.
+  'trial_room_phones',
+  // Same day (book 22 §4.3): presses of a trial identity. One CREATE, FK to users, cascading.
+  'trial_presses',
+  // Same day (book 22 §4.3): trial identities without a passed human check. TWENTY-FOUR. One CREATE, FK, cascading.
+  'trial_unchecked',
 ];
 
 /** The `users` DDL exactly as it stood BEFORE Window D1 (0.2.36) — no

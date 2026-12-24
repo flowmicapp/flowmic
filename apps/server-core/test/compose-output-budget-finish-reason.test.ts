@@ -1,9 +1,9 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import type { LlmConfig } from '@flowmic/protocol';
 import { createComposeRun } from '../src/compose/orchestrator';
 import { streamAnthropic } from '../src/compose/llm/anthropic';
 import { streamOpenAiCompatible } from '../src/compose/llm/openai-compatible';
-import { __resetPolishCacheForTest, polishFinalText } from '../src/stt/stt-polish';
+import { polishFinalText } from '../src/stt/stt-polish';
 import { observedPolishFinalText } from '../src/obs/terminal-polish-timing';
 import { ComposeTiming } from '../src/obs/compose-timing';
 import { log } from '../src/log';
@@ -46,7 +46,6 @@ async function collectCompose(protocol: LlmConfig['protocol'], task: 'organize' 
 }
 
 afterEach(() => vi.restoreAllMocks());
-beforeEach(() => __resetPolishCacheForTest());
 
 it.each([
   ['openai-compatible', 'organize'],

@@ -42,6 +42,7 @@ import { configFromRouting } from './engine-router';
 import { isStreamingEngine } from './streaming-engines';
 import type { PoolRoute } from '../pool/select-route';
 import { log } from '../log';
+import { engineMessageForLog, errorPlace } from '../obs/no-text';
 
 /**
  * 🔴 The ONE definition of "this route is broken beyond saving".
@@ -257,7 +258,7 @@ export function makeRouteHealthRegistry(deps: HealthRegistryDeps): RouteHealthRe
     // Leave a trace (A6 §3-3). Both directions, at a level someone actually reads.
     if (!available) {
       log.error('stt.pool route marked UNAVAILABLE for this language', {
-        route_id: routeId, language, code: verdict.code, provider_said: verdict.message, elapsed_ms: verdict.elapsed_ms,
+        route_id: routeId, language, code: verdict.code, provider_said: engineMessageForLog(verdict.message), elapsed_ms: verdict.elapsed_ms,
       });
       return;
     }
@@ -291,7 +292,7 @@ export function makeRouteHealthRegistry(deps: HealthRegistryDeps): RouteHealthRe
         .catch((err) => {
           // A probe that itself threw says nothing about the route — record
           // nothing rather than invent a verdict.
-          log.warn('stt.pool liveness probe threw', { route_id: route.id, language, error: messageOf(err) });
+          log.warn('stt.pool liveness probe threw', { route_id: route.id, language, error: errorPlace(err) });
         })
         .finally(() => { inFlight.delete(key); });
     },

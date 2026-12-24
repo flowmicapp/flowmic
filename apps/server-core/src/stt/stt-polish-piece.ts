@@ -5,11 +5,11 @@
 // item 1, §3.5, §9 items 3-4.
 //
 // 🔴 NOT A SECOND POLISH PATH. `polishFinalText` (stt-polish.ts) calls in here
-// when `PolishDeps.context` is non-empty and otherwise never: the budget, the
-// cache, the protected-term drift check, the whole `checkMeaningPreserved` guard
+// when `PolishDeps.context` is non-empty and otherwise never: the budget,
+// the protected-term drift check, the whole `checkMeaningPreserved` guard
 // with every session option, and the Smooth -> Strict fallback are the same code
 // for a piece as for a whole text. An EMPTY context is the legacy request byte for
-// byte (same system string, same user message, same cache key) — that is what
+// byte (same system string, same user message) — that is what
 // keeps the first piece of every utterance and the flag-off path identical.
 
 import { sentenceEnds } from './polish-spec-plan';

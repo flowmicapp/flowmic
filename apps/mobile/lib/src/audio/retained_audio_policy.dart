@@ -372,7 +372,7 @@ Future<bool> _deleteJunkRecording(
       'state': disposition.state,
       'stage': 'pcm',
       'reason': disposition.reason,
-      'error': '$e',
+      'error': diagFault(e),
     });
     return false;
   }
@@ -392,7 +392,7 @@ Future<bool> _deleteJunkRecording(
       'state': disposition.state,
       'stage': 'manifest',
       'reason': disposition.reason,
-      'error': '$e',
+      'error': diagFault(e),
     });
     return false;
   }

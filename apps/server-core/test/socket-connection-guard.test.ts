@@ -274,6 +274,7 @@ describe('NR-207 — the refusal line names the client, never the credential', (
       client.emit('mobile:pair', { short_code: '1234' });
       client.emit('mobile:pair', { short_code: '5678' });
       client.emit('Not An Event Name!', {});
+      client.emit('my-password-is-hunter2', {}); // shaped like one of ours, and not one
       await new Promise<void>((r) => client.on('disconnect', () => r()));
       const line = warn.mock.calls.find((c) => c[0] === 'socket-guard: refused a connection');
       expect(line).toBeDefined();
@@ -281,10 +282,11 @@ describe('NR-207 — the refusal line names the client, never the credential', (
       expect(fields).toMatchObject({
         reason: 'unauth_ttl', node: 'jp',
         declared_client: null, schema_ver: 7, credential: 'jwt', ua_class: 'none',
-        events_before_cut: 3, event_names: ['mobile:pair', '(other)'],
+        events_before_cut: 4, unknown_events: 2, event_names: ['mobile:pair', 'unknown event'],
       });
       const text = JSON.stringify(fields);
       expect(text).not.toContain('secret-jwt');
+      expect(text).not.toContain('hunter2');
       expect(text).not.toContain('127.0.0.1');
       expect(text).not.toContain('1234');
     } finally {
@@ -316,6 +318,28 @@ describe('NR-207 — the refusal line names the client, never the credential', (
       const text = JSON.stringify(fields);
       expect(text).not.toContain('tok-secret');
       expect(text).not.toContain('Chrome');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
+
+describe('the web allowlist refusal line', () => {
+  it.each([['mobile:pair', 'mobile:pair'], ['my-password-is-hunter2', 'unknown event']])('%s is logged as %s', async (sent, logged) => {
+    vi.resetModules(); // the line is limited per process: each case starts a new window
+    const { log } = await import('../src/log');
+    const { installWebAllowlist } = await import('../src/socket/web-allowlist');
+    const { setAuth } = await import('../src/socket/wire');
+    const warn = vi.spyOn(log, 'warn').mockImplementation(() => {});
+    try {
+      let gate: ((packet: unknown[], next: () => void) => void) | undefined;
+      const socket = { id: 's1', data: {}, use: (fn: typeof gate) => { gate = fn; } } as never;
+      setAuth(socket, { kind: 'web', userId: 'u1' } as never);
+      installWebAllowlist(socket);
+      const next = vi.fn();
+      gate!([sent, {}], next);
+      expect(next).not.toHaveBeenCalled();
+      expect(warn.mock.calls.map((c) => (c[1] as { event: string }).event)).toEqual([logged]);
     } finally {
       warn.mockRestore();
     }

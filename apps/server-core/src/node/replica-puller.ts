@@ -101,6 +101,7 @@ import { unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { DatabaseSync } from 'node:sqlite';
+import { errorPlace } from '../obs/no-text';
 
 export interface ReplicaPullerDeps {
   db: DatabaseSync;
@@ -279,7 +280,7 @@ export function makeReplicaPuller(deps: ReplicaPullerDeps): ReplicaPuller {
     try {
       db.exec(`ATTACH DATABASE '${stagePath.replace(/'/g, "''")}' AS snap`);
     } catch (err) {
-      throw new Error(`could not attach snapshot: ${err instanceof Error ? err.message : String(err)}`);
+      throw new Error(`could not attach snapshot: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
     }
 
     try {
@@ -358,7 +359,7 @@ export function makeReplicaPuller(deps: ReplicaPullerDeps): ReplicaPuller {
           try {
             onApplied();
           } catch (err) {
-            log.warn('replica pull: post-import hook threw', { reason: err instanceof Error ? err.message : String(err) });
+            log.warn('replica pull: post-import hook threw', { reason: errorPlace(err) });
           }
         });
       }
@@ -395,7 +396,7 @@ export function makeReplicaPuller(deps: ReplicaPullerDeps): ReplicaPuller {
         // warning nobody reads by the second hour.
         if (!warned) {
           log.warn('replica pull FAILED — this node is serving an ageing copy', {
-            reason: err instanceof Error ? err.message : String(err),
+            reason: errorPlace(err),
             last_applied_ms_ago: appliedAt === null ? null : Date.now() - appliedAt,
           });
           warned = true;

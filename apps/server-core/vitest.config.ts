@@ -30,6 +30,7 @@ const ciMaxWorkers = positiveIntFromEnv('FLOWMIC_CI_TEST_MAX_WORKERS');
 export default defineConfig({
   test: {
     include: ['test/**/*.test.ts'],
+    setupFiles: ['test/helpers/keep-databases-open.ts'],
     environment: 'node',
     // node:sqlite emits an experimental warning; keep output readable.
     silent: false,

@@ -21,6 +21,7 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { RevocationHintState } from '../node/revocation-hint';
+import { answering } from './answer';
 
 export interface RevocationHintRouteHelpers {
   secretMatches: (expected: string, offered: string) => boolean;
@@ -68,9 +69,9 @@ export function handleRevocationHintRoute(
   // The replica went away (or the proxy cut it): stop holding a waiter for it.
   // `close` also fires after a normal end, and `cancel` after a settle is a no-op.
   (res as { on?: (ev: string, fn: () => void) => unknown }).on?.('close', wait.cancel);
-  void wait.promise.then((state) => {
+  answering(res, () => wait.promise.then((state) => {
     const r = res as { writableEnded?: boolean; destroyed?: boolean };
     if (r.writableEnded || r.destroyed) return;
     sendJson(res, 200, { ok: true, boot: state.boot, gen: state.gen });
-  });
+  }));
 }

@@ -593,6 +593,12 @@ void main() {
 
     _openYieldableRecovery(s, '1f');
     expect(await s.pttDown(), isTrue);
+    // NR-385 — a microphone that works but has not filled its first 200 ms
+    // chunk: 100 bytes, so nothing goes out and the fence stays up. With no byte
+    // at all this was a dead microphone, and 1.5 s later the product ends such a
+    // recording and clears its text (`AudioCapture.kDeadCaptureAfter`), which on
+    // a slow machine came before the last expect below.
+    rec.feed(makePcm(100));
 
     final String liveAttemptId = spill.liveAttempt!.attemptId;
     final String liveRecId = spill.liveAttempt!.recordingId;

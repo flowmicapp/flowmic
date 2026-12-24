@@ -57,10 +57,13 @@ const ERROR_BODY_CAP = 400;
  *  to be capped: `res.text()` was, while `res.statusText` (the server's own
  *  reason phrase — not a constant; any HTTP server may put any bytes there) and
  *  the message of a REJECTED fetch (timeout, DNS, TLS — a runtime string we do
- *  not author) were not. The caller logs whatever `Error.message` says,
- *  verbatim: `http/password-reset-routes.ts` `dispatchResetMail`'s catch writes
- *  `reason: err.message` into server.log, and the dispatch is fire-and-forget,
- *  so nothing downstream trims it either.
+ *  not author) were not. When this was written the caller logged
+ *  `Error.message` verbatim.
+ *
+ *  Since NR-370 (2026-12-22) no caller logs it: a refused address can be quoted
+ *  in Resend's answer. `errorPlace` prints the HTTP `status` set below and the
+ *  kind of the `cause`; the sentence stays on the Error, capped, for tests and a
+ *  debugger.
  *
  *  The `…(+N more)` suffix is not decoration: an unmarked truncation reads as a
  *  complete message, which is the operator-facing shape of a silent failure —
@@ -119,7 +122,7 @@ export function createResendMailProvider(config: MailConfig): MailProvider {
       try {
         res = await request();
       } catch (err) {
-        throw new Error(`resend: ${describeTransportFailure(err)}`);
+        throw new Error(`resend: ${describeTransportFailure(err)}`, { cause: err });
       }
       if (!res.ok) {
         // Read the body for the reason — a bare "422" sends an operator to the
@@ -127,10 +130,10 @@ export function createResendMailProvider(config: MailConfig): MailProvider {
         // read is best-effort: a failure to read the reason must not replace the
         // failure itself.
         const detail = await res.text().catch(() => '');
-        throw new Error(
+        throw Object.assign(new Error(
           `resend: refused the message with HTTP ${res.status} ${capped(res.statusText)}` +
             (detail === '' ? '' : ` — ${capped(detail)}`),
-        );
+        ), { status: res.status });
       }
       // 🔴 A 2xx means Resend ACCEPTED it, which is not the same as a mailbox
       // receiving it (bounces are asynchronous and arrive on a webhook this repo

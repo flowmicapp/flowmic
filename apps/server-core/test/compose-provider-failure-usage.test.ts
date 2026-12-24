@@ -1,6 +1,6 @@
 // NR-124: real provider parsers -> compose handler -> real quota/event stores.
 // No fake terminal events: failures must retain the provider's own counts.
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Socket } from 'socket.io';
 import type { LlmConfig } from '@flowmic/protocol';
 import { createComposeRun, streamerFor } from '../src/compose';
@@ -8,7 +8,7 @@ import { registerComposeHandlers } from '../src/socket/handlers/compose.handler'
 import { createDbConnection } from '../src/db/connection';
 import { deriveKey } from '../src/auth/crypto';
 import { makeUsageTracker } from '../src/billing/usage-tracker';
-import { polishFinalText, polishWireSignal, __resetPolishCacheForTest } from '../src/stt/stt-polish';
+import { polishFinalText, polishWireSignal } from '../src/stt/stt-polish';
 
 const TEXT = '今天下午开会。';
 // Different from the raw input, but guard-acceptable on a successful finish.
@@ -126,7 +126,6 @@ async function compose(c: FailureCase, byok = false): Promise<void> {
   } finally { db.close(); }
 }
 
-beforeEach(() => __resetPolishCacheForTest());
 
 describe('NR-124 provider usage survives failure', () => {
   for (const c of failures) {

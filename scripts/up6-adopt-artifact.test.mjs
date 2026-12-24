@@ -23,7 +23,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { AdoptError, adoptArtifact, checkVersionAgreement, choosePlatform } from './adopt-artifact.mjs';
 import { PORTABLE_PLATFORMS, sidecarLine } from './pack-portable.mjs';
@@ -228,6 +228,12 @@ section('§7 CLI refusals, and the adopted artifact flowing into the manifest');
   }
   copyScriptWithImports('build-update-manifest.mjs');
   copyScriptWithImports('adopt-artifact.mjs');
+  // The relay's own check bundles server-core's source, which this tree does not
+  // have, so the copy here is a door to the real one in this repository.
+  writeFileSync(
+    join(dstScripts, 'update-manifest-relay-check.mjs'),
+    `export * from ${JSON.stringify(pathToFileURL(join(srcScripts, 'update-manifest-relay-check.mjs')).href)};\n`,
+  );
   const outDir = join(root, 'publish');
   mkdirSync(outDir, { recursive: true });
   // a locally-built msi so the manifest has a windows platform too

@@ -106,7 +106,8 @@ void main() {
       await tester.pump(const Duration(milliseconds: 50));
     }
   }
-  Future<void> untilText(WidgetTester tester, String text) => until(tester, () => find.text(text).evaluate().isNotEmpty);
+  Future<void> untilFound(WidgetTester tester, Finder target) => until(tester, () => target.evaluate().isNotEmpty);
+  Future<void> untilText(WidgetTester tester, String text) => untilFound(tester, find.text(text));
   // End of test. sqflite arms a 10 s lock-warning Timer (fake-async zone) per
   // query issued from the fake zone, cancelled only when the isolate answers.
   // Two things in this feature issue such queries on their own after the test
@@ -125,6 +126,11 @@ void main() {
       await tester.runAsync(() => persistence.mcp.db.rawQuery('select 1'));
       await tester.pump();
     }
+    // NR-385: a drain that was past its `_foreground` check when `background()`
+    // ran still arms its next wake-up (1 h) when its last query answers. That
+    // was one red here at five times too little processor. The rounds above let
+    // it get there; this takes the wake-up away, as going to the background does.
+    service.background();
     await tester.pumpWidget(const SizedBox.shrink());
   }
   Future<void> tap(WidgetTester tester, Finder target) async {
@@ -174,18 +180,17 @@ void main() {
 
   testWidgets('real settings: readonly discovery, typed nested mapping, consent, visible tool result and changed local content', (WidgetTester tester) async {
     await mountSettings(tester);
+    await untilText(tester, getStrings().mcp(McpText.unconfigured));
     expect(find.text(getStrings().mcp(McpText.unconfigured)), findsOneWidget);
     expect(captured.methods, isEmpty);
     expect(await tester.runAsync(() => persistence.mcp.db.query('mcp_local_records')), isEmpty);
     await tap(tester, find.byKey(const ValueKey<String>('mcp.add')));
+    await untilFound(tester, find.byKey(const ValueKey<String>('mcp.endpoint')));
     await tester.enterText(find.byKey(const ValueKey<String>('mcp.endpoint')), 'https://fixture.invalid/private-url-secret');
     await settle(tester);
     // SQLite runs on a real isolate. Bound the wait by the observable saved
     // state, not a fixed wall-clock assumption under parallel gate load.
-    for (int i = 0; service.channels.isEmpty && i < 30; i++) {
-      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
-      await tester.pump();
-    }
+    await until(tester, () => service.channels.isNotEmpty);
     expect(service.channels, hasLength(1));
     expect(service.channels.single.authorized, false);
     expect(captured.methods, isEmpty);
@@ -195,11 +200,16 @@ void main() {
     await tap(tester, tool);
     await tap(tester, find.text('submit').last);
     await tap(tester, find.byKey(const ValueKey<String>('mcp.test')));
+    // NR-385: `tap` ends in the fixed `settle`. What a tap brings up after the
+    // database was asked is waited for by name, here and below. Found by running
+    // this file with `settle` cut down to one pump: that is a slow machine.
+    await untilText(tester, getStrings().mcp(McpText.mappingInvalid, field: '/payload/text'));
     expect(find.text(getStrings().mcp(McpText.mappingInvalid, field: '/payload/text')), findsOneWidget);
     await tap(tester, find.byKey(const ValueKey<String>('mcp.source./payload/text')));
     await tap(tester, find.text(getStrings().mcp(McpText.outputText)).last);
     await tap(tester, find.byKey(const ValueKey<String>('mcp.source./kind')));
     await tap(tester, find.text(getStrings().mcp(McpText.sourceFixed)).last);
+    await untilFound(tester, find.byKey(const ValueKey<String>('mcp.enum./kind')));
     expect(find.byKey(const ValueKey<String>('mcp.enum./kind')), findsOneWidget);
     await tap(tester, find.byKey(const ValueKey<String>('mcp.test')));
     await untilText(tester, getStrings().mcp(McpText.testPassed));
@@ -207,6 +217,8 @@ void main() {
     expect(captured.calls, 0);
     expect(service.channels.single.authorized, false);
     await tap(tester, find.byKey(const ValueKey<String>('mcp.enable')));
+    await untilFound(tester, find.byType(AlertDialog));
+    expect(find.byType(AlertDialog), findsOneWidget);
     expect(find.textContaining('fixture.invalid'), findsWidgets);
     expect(find.descendant(of: find.byType(AlertDialog), matching: find.textContaining('private-url-secret')), findsNothing);
     expect(tester.widget<TextField>(find.byKey(const ValueKey<String>('mcp.endpoint'))).obscureText, true);
@@ -244,6 +256,7 @@ void main() {
     await openManual(tester, row);
     final Finder submit = find.byKey(ValueKey<String>('mcp.manual.${channel.id}'));
     await tap(tester, submit);
+    await untilFound(tester, find.byType(AlertDialog));
     expect(find.byType(AlertDialog), findsOneWidget);
     expect(find.descendant(of: find.byType(AlertDialog), matching: find.text('fixture.invalid')), findsOneWidget);
     expect(find.descendant(of: find.byType(AlertDialog), matching: find.text('submit')), findsOneWidget);
@@ -259,6 +272,7 @@ void main() {
     expect(find.text(getStrings().mcp(McpText.remoteRejected)), findsOneWidget);
     expect(find.text(getStrings().mcp(McpText.toolResult)), findsNothing);
     await tap(tester, find.text(getStrings().mcp(McpText.retry)));
+    await untilFound(tester, find.textContaining(getStrings().mcp(McpText.unknownRetryWarning)));
     expect(find.textContaining(getStrings().mcp(McpText.unknownRetryWarning)), findsOneWidget);
     await tap(tester, find.text(getStrings().cancel));
     expect(captured.calls, 1);
@@ -297,6 +311,7 @@ void main() {
     await tap(tester, find.byKey(const ValueKey<String>('mcp.test')));
     await until(tester, () => service.channels.single.state == McpChannelState.reauthorizationRequired);
     expect(service.channels.single.state, McpChannelState.reauthorizationRequired);
+    await untilText(tester, getStrings().mcp(McpText.reauthorize));
     expect(find.text(getStrings().mcp(McpText.reauthorize)), findsWidgets);
     final int count = captured.methods.length;
     await tap(tester, find.byKey(const ValueKey<String>('mcp.test')));

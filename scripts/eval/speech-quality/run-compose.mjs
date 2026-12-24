@@ -69,7 +69,7 @@ await pool(jobs, Number(args.concurrency ?? 4), async ({ row, it, task, target }
   } catch (e) { err = String(e?.message ?? e); } finally { clearTimeout(timer); }
   recordUsage({ kind: 'llm', llm_calls: 1 });
   const verdict = err ? null : product.guardComposeOutput({ task, source: user, output: full, source_lang, ...(target ? { target_lang: target } : {}) });
-  const rec = { id: it.id, lang: it.lang, task, target, input: user, output: full, error: err, guard: verdict ? (verdict.ok ? 'ok' : `reject:${verdict.rule}`) : null, guard_detail: verdict && !verdict.ok ? verdict.detail : null, wall_ms: Date.now() - t0 };
+  const rec = { id: it.id, lang: it.lang, task, target, input: user, output: full, error: err, guard: verdict ? (verdict.ok ? 'ok' : `reject:${verdict.rule}`) : null, guard_detail: verdict && !verdict.ok ? (verdict.detail.forWire?.() ?? verdict.detail) : null, wall_ms: Date.now() - t0 };
   appendFileSync(out, JSON.stringify(rec) + '\n');
   done++;
   console.log(`[${done}/${jobs.length}] ${it.id} ${task}${target ? `->${target}` : ''} ${rec.guard ?? `ERROR ${err}`} ${rec.wall_ms}ms`);

@@ -216,6 +216,8 @@ import {
 } from './output-guard-volume';
 import { assistantFrame } from './output-guard-frames';
 import { findCjkLatinGlue } from './output-guard-space';
+import { chineseScriptOf, isWrittenInChineseScript } from './output-guard-han-script';
+import { WireOnlyText, type LogFacts } from '../obs/no-text';
 import { inventedNumbers } from './output-guard-numbers';
 import { languageDrift } from '../stt/stt-polish-guard-lang';
 import { guardRequestOutput } from './output-guard-request';
@@ -244,7 +246,7 @@ export interface ComposeGuardInput {
   request?: string;
 }
 
-/** Named reasons. Machine-readable: logged, and carried in the error detail. */
+/** Named reasons. Machine-readable: logged, and carried on the wire. */
 export type ComposeGuardRule =
   | 'assistant_frame'
   | 'target_script_absent'
@@ -270,7 +272,9 @@ export type ComposeGuardRepair = 'stripped_wrapping';
 
 export type ComposeGuardVerdict =
   | { ok: true; text: string; repairs: ComposeGuardRepair[] }
-  | { ok: false; rule: ComposeGuardRule; detail: string; repairs: ComposeGuardRepair[] };
+  /** `detail` quotes what was said or generated: for the person's own app only.
+   *  `log` is the whole of what a log may say besides the rule (obs/no-text.ts). */
+  | { ok: false; rule: ComposeGuardRule; detail: WireOnlyText; log: LogFacts; repairs: ComposeGuardRepair[] };
 
 // ─── text-measurement primitives: see `output-guard-text.ts` ────────────────
 // 800-line cap: 「script classification」 and 「normalisation helpers」 moved there
@@ -366,7 +370,8 @@ const reject = (
   rule: ComposeGuardRule,
   detail: string,
   repairs: ComposeGuardRepair[],
-): ComposeGuardVerdict => ({ ok: false, rule, detail, repairs });
+  facts: LogFacts = {},
+): ComposeGuardVerdict => ({ ok: false, rule, detail: new WireOnlyText(detail), log: facts, repairs });
 
 /**
  * Decide whether a completed translate / organize / draft_polish output may be
@@ -412,7 +417,7 @@ export function guardComposeOutput(input: ComposeGuardInput): ComposeGuardVerdic
     const { text, repaired } = raw.trim() === '' ? { text: '', repaired: false } : repairWrapping(source, raw);
     if (repaired) repairs.push('stripped_wrapping');
     const v = guardRequestOutput(source, input.request, text);
-    return v.ok ? { ok: true, text, repairs } : reject(v.rule, v.detail, repairs);
+    return v.ok ? { ok: true, text, repairs } : reject(v.rule, v.detail, repairs, v.log);
   }
 
   // ── nothing came back ──
@@ -458,7 +463,7 @@ export function guardComposeOutput(input: ComposeGuardInput): ComposeGuardVerdic
   // ── rule 3: the model talked about the task instead of doing it ──
   const frame = assistantFrame(source, text);
   if (frame !== null) {
-    return reject('assistant_frame', `output opens with an assistant frame: ${JSON.stringify(frame)}`, repairs);
+    return reject('assistant_frame', `output opens with an assistant frame: ${JSON.stringify(frame)}`, repairs, { frame_chars: frame.length });
   }
 
   const srcLetters = letterCount(source);
@@ -562,6 +567,7 @@ export function guardComposeOutput(input: ComposeGuardInput): ComposeGuardVerdic
           'source_script_dominant',
           `${((han / letters) * 100).toFixed(0)}% of the output is Han characters but the target language is '${String(input.target_lang)}'`,
           repairs,
+          { han_percent: Math.round((han / letters) * 100) },
         );
       }
     }
@@ -576,8 +582,15 @@ export function guardComposeOutput(input: ComposeGuardInput): ComposeGuardVerdic
     // prompt-injection cases `zh-CN` whose input is plainly English, and whose
     // correct output is that English unchanged. Trusting the label rejected both.
     // The declaration is a hint from a caller; the characters are evidence.
+    //
+    // NR-392: Chinese to Chinese is a change of script, not of language. An
+    // unchanged sentence is the right answer when it is already written in the
+    // target script, and still the no-op when it is not (output-guard-han-script.ts).
+    const targetScript = sourceCls === 'han' ? chineseScriptOf(input.target_lang) : null;
+    const alreadyInTargetScript = echoed && targetScript !== null && isWrittenInChineseScript(text, targetScript);
     if (
       echoed
+      && !alreadyInTargetScript
       && !properNounPassthrough
       && sourceCls !== null
       && hasScript(source, sourceCls)
@@ -603,6 +616,7 @@ export function guardComposeOutput(input: ComposeGuardInput): ComposeGuardVerdic
         'invented_numerals',
         `numbers absent from the input and not the same value in another notation: ${JSON.stringify(novelNumbers)}`,
         repairs,
+        { invented: novelNumbers.length },
       );
     }
 
@@ -617,6 +631,7 @@ export function guardComposeOutput(input: ComposeGuardInput): ComposeGuardVerdic
           'invented_latin_tokens',
           `latin tokens absent from a predominantly-Han input: ${JSON.stringify(novelLatin)}`,
           repairs,
+          { invented: novelLatin.length },
         );
       }
     }
@@ -649,6 +664,7 @@ export function guardComposeOutput(input: ComposeGuardInput): ComposeGuardVerdic
       'volume_runaway',
       `output ${outLen} chars is ${(outLen / inLen).toFixed(1)}× the ${inLen}-char input (budget ${budget}) — the model expanded instead of ${input.task === 'translate' ? 'translating' : 'tightening'}`,
       repairs,
+      { budget },
     );
   }
 
@@ -662,11 +678,6 @@ export function guardComposeOutput(input: ComposeGuardInput): ComposeGuardVerdic
   }
 
   return { ok: true, text, repairs };
-}
-
-/** One-line, machine-greppable reason for the server log and the error detail. */
-export function describeGuardRejection(v: Extract<ComposeGuardVerdict, { ok: false }>): string {
-  return `${v.rule}: ${v.detail}`;
 }
 
 /**
@@ -713,13 +724,16 @@ export const COMPOSE_OUTPUT_REJECTED_CODE = 'COMPOSE_OUTPUT_REJECTED';
  * A distinct class rather than a `ServerError` for the typing reason above; the
  * compose handler catches it explicitly and emits `compose:error`. It carries
  * the rule so the wire message and the server log name the same thing.
+ *
+ * `message` is the rule and nothing else, because anything may log an error's
+ * message; the sentence that quotes the text travels in `detail`, wire only.
  */
 export class ComposeOutputRejectedError extends Error {
   readonly code = COMPOSE_OUTPUT_REJECTED_CODE;
   readonly rule: ComposeGuardRule;
-  readonly detail: string;
-  constructor(rule: ComposeGuardRule, detail: string) {
-    super(`compose output rejected (${rule}): ${detail}`);
+  readonly detail: WireOnlyText;
+  constructor(rule: ComposeGuardRule, detail: WireOnlyText) {
+    super(`compose output rejected (${rule})`);
     this.name = 'ComposeOutputRejectedError';
     this.rule = rule;
     this.detail = detail;

@@ -82,6 +82,8 @@ pub struct FocusStateMachine {
     /// Most recent foreground observed while Idle/Cooldown. SpeakStarted
     /// promotes this into SpeakingLocked. None until the first ForegroundChanged.
     last_foreground: Option<(u64, String, String)>,
+    /// How many utterances have locked a window so far ([`Self::lock_serial`]).
+    locks: u64,
 }
 
 impl FocusStateMachine {
@@ -90,7 +92,15 @@ impl FocusStateMachine {
             state: FocusState::Idle,
             cooldown_ms,
             last_foreground: None,
+            locks: 0,
         }
+    }
+
+    /// Which utterance's lock this is. A text waits for its turn (`socket/inject_queue.rs`), and
+    /// the next utterance may have locked its own window meanwhile: that lock is not the
+    /// waiting text's to carry or to release.
+    pub fn lock_serial(&self) -> u64 {
+        self.locks
     }
 
     pub fn state(&self) -> &FocusState {
@@ -250,6 +260,7 @@ impl FocusStateMachine {
     /// the ring sidecar and is a no-op while already SpeakingLocked); the live
     /// target is the caller's truth, so it is written straight in.
     pub fn force_lock(&mut self, target_hwnd: u64, app_name: String, window_title: String) {
+        self.locks += 1;
         self.last_foreground = Some((target_hwnd, app_name.clone(), window_title.clone()));
         self.state = FocusState::SpeakingLocked {
             target_hwnd,

@@ -58,6 +58,7 @@ import { inventedNumbers } from './output-guard-numbers';
 import { HAN_SOURCE_FRACTION } from './output-guard-volume';
 import { sentenceLanguage } from '../stt/stt-polish-guard-lang';
 import { changedLanguageClause } from './output-guard-request-lang';
+import type { LogFacts } from '../obs/no-text';
 
 /** The one reply the organize request template (prompt.ts
  *  `organizeRequestTemplate`) tells the model to give when the request does not
@@ -76,7 +77,9 @@ export type RequestGuardRule =
   | 'invented_names'
   | 'volume_runaway';
 
-export type RequestGuardVerdict = { ok: true } | { ok: false; rule: RequestGuardRule; detail: string };
+/** `detail` quotes the text; `guardComposeOutput` seals it (obs/no-text.ts) before
+ *  anything else sees it. `log` is what a log may say. */
+export type RequestGuardVerdict = { ok: true } | { ok: false; rule: RequestGuardRule; detail: string; log: LogFacts };
 
 // ─── what the request asks for (deterministic word lists) ───────────────────
 //
@@ -281,7 +284,7 @@ const LATIN_WORD_RE = /[A-Za-z]{2,}/gu;
  * result would tell it to. One answer for one question: refused, text untouched.
  */
 export function guardRequestOutput(text: string, request: string, output: string): RequestGuardVerdict {
-  const no = (rule: RequestGuardRule, detail: string): RequestGuardVerdict => ({ ok: false, rule, detail });
+  const no = (rule: RequestGuardRule, detail: string, facts: LogFacts = {}): RequestGuardVerdict => ({ ok: false, rule, detail, log: facts });
   if (output.trim() === '') return no('empty_output', 'the model returned nothing');
   if (output.includes(REQUEST_NOT_A_REWRITE_TOKEN) && !text.includes(REQUEST_NOT_A_REWRITE_TOKEN)) {
     return no('request_not_a_rewrite', 'the model answered that the request does not ask for a change to this text');
@@ -289,7 +292,7 @@ export function guardRequestOutput(text: string, request: string, output: string
   if (text.trim() === '') return no('request_not_a_rewrite', 'there is no text to rewrite');
 
   const frame = assistantFrame(text, output);
-  if (frame !== null) return no('assistant_frame', `output opens with an assistant frame: ${JSON.stringify(frame)}`);
+  if (frame !== null) return no('assistant_frame', `output opens with an assistant frame: ${JSON.stringify(frame)}`, { frame_chars: frame.length });
 
   const outN = normalizeForEcho(output);
   const reqN = normalizeForEcho(request);
@@ -304,34 +307,34 @@ export function guardRequestOutput(text: string, request: string, output: string
     // (output-guard-request-lang.ts header: why the share of letters is wrong).
     const changed = changedLanguageClause(text, request, output);
     if (changed !== null) {
-      return no('language_changed', `an output clause is in ${changed.lang}, a language the text does not use, and the request did not ask for another language: ${JSON.stringify(changed.clause.slice(0, 60))}`);
+      return no('language_changed', `an output clause is in ${changed.lang}, a language the text does not use, and the request did not ask for another language: ${JSON.stringify(changed.clause.slice(0, 60))}`, { clause_chars: changed.clause.length });
     }
   }
 
   const given = `${text}\n${request}`;
   const numbers = inventedNumbers(given, blankInlineEnumeration(output), textLang ?? undefined);
   if (numbers.length > 0) {
-    return no('invented_numerals', `numbers in neither the text nor the request: ${JSON.stringify(numbers)}`);
+    return no('invented_numerals', `numbers in neither the text nor the request: ${JSON.stringify(numbers)}`, { invented: numbers.length });
   }
   const links = inventedLinks(given, output);
-  if (links.length > 0) return no('invented_links', `links in neither the text nor the request: ${JSON.stringify(links)}`);
+  if (links.length > 0) return no('invented_links', `links in neither the text nor the request: ${JSON.stringify(links)}`, { invented: links.length });
 
   const letters = letterCount(text);
   if (!languageAsked && letters > 0 && countMatching(text, HAN_RE) / letters >= HAN_SOURCE_FRACTION) {
     const lowerGiven = given.toLowerCase();
     const novelLatin = [...new Set((output.match(LATIN_WORD_RE) ?? []).map((w) => w.toLowerCase()))].filter((w) => !lowerGiven.includes(w));
     if (novelLatin.length > 0) {
-      return no('invented_latin_tokens', `latin tokens in neither the Han text nor the request: ${JSON.stringify(novelLatin)}`);
+      return no('invented_latin_tokens', `latin tokens in neither the Han text nor the request: ${JSON.stringify(novelLatin)}`, { invented: novelLatin.length });
     }
   } else {
     const names = inventedNames(text, request, output, textLang);
-    if (names.length > 0) return no('invented_names', `names in neither the text nor the request: ${JSON.stringify(names)}`);
+    if (names.length > 0) return no('invented_names', `names in neither the text nor the request: ${JSON.stringify(names)}`, { invented: names.length });
   }
 
   const budget = requestVolumeBudget(text, request);
   const outLen = cpLen(output);
   if (outLen > budget) {
-    return no('volume_runaway', `output ${outLen} chars against a ${cpLen(text)}-char text (budget ${budget}${requestAsksToExpand(request) ? ', the request asks to expand' : ''})`);
+    return no('volume_runaway', `output ${outLen} chars against a ${cpLen(text)}-char text (budget ${budget}${requestAsksToExpand(request) ? ', the request asks to expand' : ''})`, { budget });
   }
   return { ok: true };
 }

@@ -188,6 +188,10 @@ jobs:
           FLOWMIC_CI_TEST_TIMEOUT_MS: '20000'
           FLOWMIC_CI_TEST_MAX_WORKERS: '2'
 
+      # Prints a SKIP here: the production relays are linux-x64. It runs in verify-linux.yml.
+      - name: Server tests on the Node of the production relays
+        run: pnpm verify:server-tests:production-node
+
       - name: Desktop tests
         run: pnpm verify:desktop-tests
 

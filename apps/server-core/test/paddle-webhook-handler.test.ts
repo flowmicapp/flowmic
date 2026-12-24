@@ -49,6 +49,7 @@ function world(over: Partial<PaddleWebhookDeps> = {}) {
   const deps: PaddleWebhookDeps = {
     adapter: paddleAdapter,
     repo: db.billing,
+    transact: db.transact,
     users: db.users,
     secret: SECRET,
     toleranceSec: 5,

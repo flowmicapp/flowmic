@@ -10,7 +10,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { log } from '../src/log';
-import { __resetPolishCacheForTest, POLISH_SYSTEM_PROMPT } from '../src/stt/stt-polish';
+import { POLISH_SYSTEM_PROMPT } from '../src/stt/stt-polish';
 import { contextSystemPrompt, seamEcho, UNIT_CONTEXT_RULE, UNIT_DICTATED_PUNCT_RULE, UNIT_OPEN_END_RULE } from '../src/stt/stt-polish-piece';
 import { contextForUnit, UNIT_CONTEXT_MAX, UnitPolish, unitPolishFor } from '../src/engine/stt-session-units';
 import { keepOpenEnd } from '../src/stt/seam-artifact';
@@ -31,7 +31,7 @@ const TAIL = 'so we ship on friday';
 describe('card POL-3 — unit polish with read-only context', () => {
   const infos: { msg: string; fields: Record<string, unknown> }[] = [];
   beforeEach(() => {
-    __resetPolishCacheForTest(); infos.splice(0);
+    infos.splice(0);
     vi.spyOn(log, 'info').mockImplementation((msg: string, fields?: Record<string, unknown>) => { infos.push({ msg, fields: fields ?? {} }); });
   });
   afterEach(() => vi.restoreAllMocks());
@@ -66,19 +66,14 @@ describe('card POL-3 — unit polish with read-only context', () => {
   it('🔴 T2 an uncut press, and the first row of a cut press, send today\'s request byte for byte (reverse: frame every request with the unit rule)', async () => {
     const legacyUncut = scriptedLlm(capitalise);
     await (await press(legacyUncut.streamerFor)).release(TAIL);
-    __resetPolishCacheForTest();
     const contextUncut = scriptedLlm(capitalise);
     await (await press(contextUncut.streamerFor, CONTEXT)).release(TAIL);
     expect(contextUncut.calls).toHaveLength(1);
-    // Same model + same system + same user ⇒ the same cache key: stt-polish.ts
-    // `cacheKey(cfg.model, system, piece.user)` reads nothing else.
     expect(contextUncut.calls.map((c) => [c.system, c.user])).toEqual(legacyUncut.calls.map((c) => [c.system, c.user]));
     expect(contextUncut.calls[0]!.system).toBe(POLISH_SYSTEM_PROMPT);
     expect(contextUncut.calls[0]!.user).toBe(TAIL);
 
-    __resetPolishCacheForTest();
     const { llm: legacyCut } = await cutPress();
-    __resetPolishCacheForTest();
     const { llm: contextCut } = await cutPress(CONTEXT);
     expect([contextCut.calls[0]!.system, contextCut.calls[0]!.user]).toEqual([legacyCut.calls[0]!.system, legacyCut.calls[0]!.user]);
   });
@@ -92,7 +87,6 @@ describe('card POL-3 — unit polish with read-only context', () => {
     expect(contextOf(llm.calls[1]!.user)).not.toBe(S0);
 
     // Row 0 refused by the guard ⇒ its frame carries the raw text, and so does the next context.
-    __resetPolishCacheForTest();
     const refuseFirst = (u: string, n: number): Reply => (n === 0 ? { full: 'Totally different words about lunch instead of numbers', usage: { tokens_in: 9, tokens_out: 9 } } : capitalise(u));
     const second = await cutPress(CONTEXT, refuseFirst);
     const f2 = second.rig.finals();
@@ -217,7 +211,6 @@ describe('card POL-3 — unit polish with read-only context', () => {
       expect(rig.finals().map((f) => [f.text, f.polish, f.polish_reason ?? null])).toEqual([
         [CTX_ROW, 'applied', null], ['harbour and it was quiet', 'skipped', 'guard_reject'],
       ]);
-      __resetPolishCacheForTest();
       const ok = scriptedLlm(reply);
       const rig2 = await press(ok.streamerFor, CONTEXT, { strength: 'smooth' });
       rig2.segment(0, CTX_ROW); await sleep(40);
@@ -254,7 +247,7 @@ describe('card POL-3 — unit polish with read-only context', () => {
       it(`🔴 ${name} under context: the same requests and the same polish records as legacy (reverse: drop the SEG-1 contract test from unitPolishFor)`, async () => {
         const { llm: legacy } = await cutPress(extra);
         const legacyFinals = polishFinals().map((r) => Object.keys(r).sort());
-        infos.splice(0); __resetPolishCacheForTest();
+        infos.splice(0);
         const { llm: ctx } = await cutPress({ ...CONTEXT, ...extra });
         expect(shape(ctx.calls)).toEqual(shape(legacy.calls));
         expect(polishFinals().map((r) => Object.keys(r).sort())).toEqual(legacyFinals);
@@ -278,7 +271,6 @@ describe('card POL-3 — unit polish with read-only context', () => {
   it('🔴 T14 no internal field reaches a frame: every stt:final carries exactly the legacy keys (reverse: put ctx_chars into the frame rest)', async () => {
     const { rig: legacy } = await cutPress();
     const legacyKeys = legacy.finals().map((f) => Object.keys(f).sort());
-    __resetPolishCacheForTest();
     const { rig } = await cutPress(CONTEXT);
     expect(rig.finals().map((f) => Object.keys(f).sort())).toEqual(legacyKeys);
     for (const f of rig.frames) {
@@ -335,7 +327,7 @@ describe('card POL-3 — contextForUnit (pure)', () => {
 });
 
 describe('card POL-3 × SEAM-2 — context-mode rows feed the delivered-seam reader the same way', () => {
-  beforeEach(() => { __resetPolishCacheForTest(); vi.spyOn(log, 'info').mockImplementation(() => undefined); });
+  beforeEach(() => { vi.spyOn(log, 'info').mockImplementation(() => undefined); });
   afterEach(() => vi.restoreAllMocks());
 
   it('🔴 a context-mode row delivered without a final mark lets the next row continue in lower case (reverse: emit the row outside the bridge exit)', async () => {
@@ -351,7 +343,6 @@ describe('card POL-3 × SEAM-2 — context-mode rows feed the delivered-seam rea
 
 describe('card POL-3 — UnitPolish throw resilience', () => {
   beforeEach(() => {
-    __resetPolishCacheForTest();
     for (const level of ['info', 'warn', 'error'] as const) vi.spyOn(log, level).mockImplementation(() => {});
   });
   afterEach(() => vi.restoreAllMocks());

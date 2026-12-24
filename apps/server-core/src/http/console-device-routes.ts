@@ -45,6 +45,7 @@ import { EMAIL_NOT_VERIFIED, isEmailVerified, type EmailVerifiedReader } from '.
 import { readJsonBody, sendJson, str } from './console-http';
 import { log } from '../log';
 import { pcPresence } from '../room/pc-presence';
+import { answering } from './answer';
 
 /**
  * A socket, as far as this file is concerned: something that can be told one
@@ -193,7 +194,7 @@ export function tryHandleConsoleDeviceRoutes(
     }
     if (refuseRestricted(res, deps, who.userId)) return true;
     if (refuseUnverified(res, deps, who.userId)) return true;
-    void (async (): Promise<void> => {
+    answering(res, async (): Promise<void> => {
       const body = await readJsonBody(req);
       const pairingId = str(body.pairing_id);
       if (pairingId === '') {
@@ -212,7 +213,7 @@ export function tryHandleConsoleDeviceRoutes(
       }
       log.info('console: devices/revoke', { user_id: who.userId, revoked: owned, evicted });
       sendJson(res, 200, { ok: true, revoked: owned, evicted });
-    })();
+    });
     return true;
   }
 
@@ -249,7 +250,7 @@ export function tryHandleConsoleDeviceRoutes(
     }
     if (refuseRestricted(res, deps, who.userId)) return true;
     if (refuseUnverified(res, deps, who.userId)) return true;
-    void (async (): Promise<void> => {
+    answering(res, async (): Promise<void> => {
       const body = await readJsonBody(req);
       const pcId = str(body.pc_id);
       if (pcId === '') {
@@ -305,7 +306,7 @@ export function tryHandleConsoleDeviceRoutes(
       // own computer is not an operator action. account-lifecycle.ts reached the
       // same conclusion for self-service account deletion.
       sendJson(res, 200, { ok: true, removed: true, released: pairings.length, evicted });
-    })();
+    });
     return true;
   }
 

@@ -23,6 +23,7 @@ import type { PcRepo } from '../../db/repos/pc.repo';
 import type { MobileRepo } from '../../db/repos/mobile.repo';
 import { RateGate, type GuardLogger } from '../../error-handling';
 import { log } from '../../log';
+import { errorPlace } from '../../obs/no-text';
 import { getAuth, safeAck } from '../wire';
 
 /** D4: one log line per window for a failing last_seen_at write. Beats arrive
@@ -118,7 +119,7 @@ export function registerHeartbeatHandler(socket: Socket, deps: HeartbeatHandlerD
       if (suppressed !== null) {
         logger.error('heartbeat: last_seen_at write failed — presence stays in-memory, stamp skipped', {
           kind: auth.kind,
-          error: e.message,
+          error: errorPlace(e),
           suppressedSinceLastLine: suppressed,
         });
       }

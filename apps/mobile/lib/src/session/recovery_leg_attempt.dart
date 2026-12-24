@@ -44,7 +44,7 @@ extension _RecoveryLegAttempt on RecoveryJournalLeg {
       // do not guess a boundary.
       diag('audio.recovery.range_unaligned', <String, Object?>{
         'recording_id': c.scan.recordingId,
-        'error': '$e',
+        'error': diagFault(e),
       });
       return _StepOutcome.completed;
     }

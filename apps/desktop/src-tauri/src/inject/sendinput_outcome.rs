@@ -47,6 +47,8 @@ use crate::inject::sendinput::InjectError;
 ///   Ok(n)   → the keys were accepted into the input queue of a focus we had
 ///             already established was in an input state → `injected`.
 ///   Err(e)  → the call itself failed → `failed` + `INJECT_SENDINPUT_FAIL`.
+///   Err(SubmissionUncertain) → keys went out and the text is not known to be whole →
+///             INJECT_SUBMISSION_UNCERTAIN (NR-396, `typed_text.rs`).
 ///
 /// There is deliberately no `cached` branch here. `cached` means 「没有投递，留着
 /// 可以补投」 ("not delivered, kept so it can be re-delivered later") and by the time this runs a delivery has been attempted at a real
@@ -60,12 +62,22 @@ pub(crate) fn map_sendinput_outcome(
     app_id: Option<&str>,
     store: &AppLearningStore,
 ) -> InjectOutcome {
+    // NR-396: part of the text may be there. Not the app's refusal, so nothing is learned from it.
+    if let Err(InjectError::SubmissionUncertain(detail)) = result {
+        return InjectOutcome { mode: InjectMode::SendInput, ..crate::inject::clipboard_outcome::submission_uncertain(detail) };
+    }
+    if let Err(InjectError::TargetChanged(detail)) = result {
+        return crate::inject::clipboard_outcome::target_changed(detail);
+    }
     // Per-app learning: only a HARD call failure steers an app to the clipboard
     // next time. Previously this was fed by the read-back verdict, which meant an
     // app we merely could not READ got moved off the path that was working for it
     // — a self-inflicted downgrade on top of a false negative.
     if let Some(id) = app_id {
-        store.record_outcome(id, InjectMode::SendInput, result.is_ok());
+        // 「No time for it」 (`typed_text.rs`) is no refusal of the app's either.
+        if !matches!(result, Err(InjectError::Native(_))) {
+            store.record_outcome(id, InjectMode::SendInput, result.is_ok());
+        }
     }
     match result {
         Ok(_queued) => InjectOutcome {

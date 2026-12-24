@@ -2,7 +2,6 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { refineFinalText } from '../src/stt/stt-refine-llm';
 import { kickRefine } from '../src/engine/stt-session-refine';
 import { runDetachedPolish } from '../src/engine/stt-session-detached-polish';
-import { __resetPolishCacheForTest } from '../src/stt/stt-polish';
 import { log } from '../src/log';
 
 const cfg = { protocol: 'openai-compatible' as const, endpoint: 'http://synthetic.invalid', model: 'synthetic', api_key: 'unused' };
@@ -11,7 +10,6 @@ const cases = [
   { raw: '我从来没有去过那里', polished: '我从来去过那里', word: '没', family: 'closed_class', protectedTerms: [] },
 ];
 beforeEach(() => {
-  __resetPolishCacheForTest();
   for (const level of ['info', 'warn', 'error'] as const) vi.spyOn(log, level).mockImplementation(() => {});
 });
 afterEach(async () => { await new Promise<void>(resolve => setImmediate(resolve)); vi.restoreAllMocks(); });

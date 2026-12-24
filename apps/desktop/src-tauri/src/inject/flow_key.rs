@@ -184,30 +184,7 @@ pub fn send_chords(chords: &[KeyChord], expected_target: u64) -> Result<(), Flow
 /// returns `Win32(0)` so cross-target `cargo check` still compiles.
 #[cfg(target_os = "windows")]
 pub fn send_chords(chords: &[KeyChord], _expected_target: u64) -> Result<(), FlowKeyError> {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{
-        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
-        VIRTUAL_KEY,
-    };
-
-    fn key_event(vk: u16, key_up: bool) -> INPUT {
-        let flags = if key_up {
-            KEYEVENTF_KEYUP
-        } else {
-            KEYBD_EVENT_FLAGS(0)
-        };
-        INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: VIRTUAL_KEY(vk),
-                    wScan: 0,
-                    dwFlags: flags,
-                    time: 0,
-                    dwExtraInfo: 0,
-                },
-            },
-        }
-    }
+    use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT};
 
     if chords.is_empty() {
         return Ok(());
@@ -216,22 +193,23 @@ pub fn send_chords(chords: &[KeyChord], _expected_target: u64) -> Result<(), Flo
     // For each chord: press modifiers (in order), press+release the primary
     // key, release modifiers (reverse). One SendInput call keeps the modifier
     // window atomic so e.g. Ctrl is guaranteed held across Z.
-    let mut inputs: Vec<INPUT> = Vec::new();
+    let mut plan: Vec<(u16, bool)> = Vec::new();
     for chord in chords {
         for &m in &chord.modifiers {
-            inputs.push(key_event(m, false));
+            plan.push((m, false));
         }
-        inputs.push(key_event(chord.vk, false));
-        inputs.push(key_event(chord.vk, true));
+        plan.push((chord.vk, false));
+        plan.push((chord.vk, true));
         for &m in chord.modifiers.iter().rev() {
-            inputs.push(key_event(m, true));
+            plan.push((m, true));
         }
     }
+    let inputs = crate::inject::key_input::key_inputs(&plan);
 
     let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
 
     // D3 (2026-09-02 audit §3-D): this comparison was already right — it is the
-    // one `sendinput.rs`'s two wrappers and `clipboard_confirm.rs`'s Ctrl+V
+    // one `sendinput.rs`'s two wrappers and `clipboard_deliver.rs`'s Ctrl+V
     // sender were fixed to match. Routed through the shared predicate now so
     // all three call sites use the SAME rule instead of three copies that can
     // drift again later.

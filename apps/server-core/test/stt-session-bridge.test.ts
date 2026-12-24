@@ -5,7 +5,7 @@
 // SttConfigMissingError synchronously (#16 fail-loud).
 
 import { EventEmitter } from 'node:events';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 // 🔴 THE DELIVERY JOIN reads the mode production selects instead of naming one.
 // The census that pins that same literal lives in polish-delivery-census.test.ts;
 // both sides share the scan so they cannot drift apart. See that module's header
@@ -16,7 +16,6 @@ import { SttEngineOrchestrator } from '../src/stt/orchestrator-core';
 import { SttConfigMissingError } from '../src/stt/engine-router';
 import { makeFinalTextPipeline } from '../src/stt/final-text-pipeline';
 import { buildDictionaryReplacer } from '../src/compose/dictionary-replace';
-import { __resetPolishCacheForTest } from '../src/stt/stt-polish';
 import { AudioSessionRegistry } from '../src/engine/audio-registry';
 import type { Socket } from 'socket.io';
 import type { AudioSession } from '../src/stt/audio/session';
@@ -226,7 +225,6 @@ describe('SttSessionBridge', () => {
 // arrives ON stt:final with an honest applied|skipped signal. The detached shape
 // is exercised in its own blocks below, via `polishDelivery: 'detached'`.
 describe('SttSessionBridge — WP-R4-6 polish, delivered synchronously (production)', () => {
-  beforeEach(() => __resetPolishCacheForTest());
 
   it('polish OFF: stt:final has NO polish field (byte-identical to today)', async () => {
     const { bridge, eng, emitted } = makeBridge();
@@ -357,7 +355,7 @@ describe('SttSessionBridge — WP-R4-6 polish, delivered synchronously (producti
         llm: { cfg: CFG, source: 'managed-default' },
         deps: { streamerFor: fakeStreamerFor([{ kind: 'done', full: '打开FlowMic', usage: { tokens_in: 1, tokens_out: 1 } }]) },
       },
-      onPolishUsage: () => { throw new Error('SQLITE_BUSY: database is locked'); },
+      onPolishUsage: () => { throw Object.assign(new Error('database is locked'), { code: 'ERR_SQLITE_ERROR', errcode: 5 }); },
     });
     await tick();
     bridge.pushChunk(0, b64(sine(200)), 0); // card HANGUP-3: the leg must be handed audio to be asked for words
@@ -419,7 +417,6 @@ describe('SttSessionBridge — WP-R4-6 polish, delivered synchronously (producti
 // That is not boilerplate — it is the reason these tests exist: the mechanism is
 // complete and proven, and production still does not select it.
 describe("SttSessionBridge — RT-1 'detached' timing: the final does not wait on the LLM", () => {
-  beforeEach(() => __resetPolishCacheForTest());
   const SLOW_MS = 400;
 
   it('🔴 the final is on the wire before the LLM answers, and finish() does not contain the LLM time', async () => {
@@ -522,7 +519,6 @@ describe("SttSessionBridge — RT-1 'detached' timing: the final does not wait o
 // These tests therefore pin the CARRIER BAN, and they are written to go red the
 // moment someone wires `stt:refined` back up without fixing the phone.
 describe('SttSessionBridge — RT-1: the detached pass never delivers on stt:refined', () => {
-  beforeEach(() => __resetPolishCacheForTest());
 
   const refineCfg: SttRefine = { enabled: true, min_utterance_ms: 1 };
   // 🔴 The polish output has to be one the meaning-preservation guard ACCEPTS, or
@@ -753,7 +749,6 @@ describe('SttSessionBridge — RT-1 polishUnavailable', () => {
 // platform's own polish tokens were waived and no usage_records row was written.
 
 describe('SttSessionBridge — M4 polish metering judges BYOK by provenance', () => {
-  beforeEach(() => __resetPolishCacheForTest());
 
   const DONE_WITH_USAGE: LlmEvent[] = [{ kind: 'done', full: '打开FlowMic', usage: { tokens_in: 120, tokens_out: 30 } }];
   /** A key that is indistinguishable from a user's BY SHAPE. */
@@ -870,7 +865,6 @@ describe('SttSessionBridge — M4 polish metering judges BYOK by provenance', ()
 // shipped sync path (one meterPolish seam, not two), and its sync half is pinned
 // by the R11 case in the WP-R4-6 block above.
 describe("SttSessionBridge — RT-1 D-4: the 'detached' task cannot take the process down", () => {
-  beforeEach(() => __resetPolishCacheForTest());
 
   /** Count real `unhandledRejection` events for the duration of one run. */
   async function withRejectionWatch<T>(fn: () => Promise<T>): Promise<{ result: T; rejections: unknown[] }> {
@@ -915,7 +909,7 @@ describe("SttSessionBridge — RT-1 D-4: the 'detached' task cannot take the pro
             llm: { cfg: CFG, source: 'managed-default' },
             deps: { streamerFor: fakeStreamerFor([{ kind: 'done', full: '打开FlowMic', usage: { tokens_in: 1, tokens_out: 1 } }]) },
           },
-          onPolishUsage: () => { throw new Error('SQLITE_BUSY: database is locked'); },
+          onPolishUsage: () => { throw Object.assign(new Error('database is locked'), { code: 'ERR_SQLITE_ERROR', errcode: 5 }); },
         });
         await tick();
         bridge.pushChunk(0, b64(sine(200)), 0); // card HANGUP-3: the leg must be handed audio to be asked for words
@@ -928,7 +922,7 @@ describe("SttSessionBridge — RT-1 D-4: the 'detached' task cannot take the pro
       expect(rejections).toEqual([]);
       const loss = written.filter((l) => l.includes('llm usage NOT recorded'));
       expect(loss).toHaveLength(1);
-      expect(loss[0]).toContain('SQLITE_BUSY');
+      expect(loss[0]).toContain('ERR_SQLITE_ERROR errcode=5');
       expect(loss[0]).toContain('"user_id":"u"');
       // …and NOT the generic line, which would mean the guard was bypassed.
       expect(written.filter((l) => l.includes('detached pass failed unexpectedly'))).toEqual([]);

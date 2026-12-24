@@ -16,6 +16,8 @@
 //
 // Never here: the address, the token, the JWT, an email.
 
+import { EVENT_NAME_SET } from '@flowmic/protocol';
+
 /** The handshake fields this file reads. Structural, like `HandshakeLike`. */
 export interface ClientHandshakeLike {
   auth?: Record<string, unknown>;
@@ -65,8 +67,12 @@ export function handshakeClientFacts(handshake: ClientHandshakeLike | undefined)
 /** How many event names an unidentified socket's refusal line keeps. */
 export const EVENT_NAMES_KEPT = 4;
 
-/** An event name as a log value: our event names are short `a:b-c` words;
- *  anything else is a caller-chosen string and is logged as '(other)'. */
+/** What a log says instead of an event name that is not one of ours. */
+export const UNKNOWN_EVENT = 'unknown event';
+
+/** An event name as a log value: a name the protocol knows, or that it is not
+ *  one. The caller chooses the string, so its shape proves nothing: a word that
+ *  looks like an event name can be anything. */
 export function eventNameForLog(name: unknown): string {
-  return typeof name === 'string' && /^[a-z][a-z0-9:_-]{0,39}$/i.test(name) ? name : '(other)';
+  return typeof name === 'string' && (EVENT_NAME_SET as ReadonlySet<string>).has(name) ? name : UNKNOWN_EVENT;
 }

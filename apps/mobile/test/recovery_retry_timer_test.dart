@@ -201,8 +201,19 @@ void main() {
         ],
       });
       final TimelineStore timeline = newTestStore();
-      int skew = 0;
-      int now() => DateTime.now().millisecondsSinceEpoch + skew;
+      int clockMs = 1788400000000;
+      // NR-385 — the runner's whole clock. It moves when the runner sleeps and
+      // when this test moves it, never because the machine was slow: reading
+      // the wall clock here gave 58807 ms on a loaded machine, that is, the
+      // 60 s of the product minus a stall of the test.
+      int now() => clockMs;
+      // The relay never answers, so each attempt ends on `noProgress` (400 ms
+      // below). Nothing sleeps through that wait: it polls the clock on a real
+      // timer. So the clock goes past it once, when the upload is over.
+      final StreamSubscription<FlowmicStateSnapshot> uploads =
+          session.fsm.changes.listen((FlowmicStateSnapshot s) {
+        if (s.session == SessionState.processing) clockMs += 500;
+      });
       final List<(Duration, void Function())> armed = <(Duration, void Function())>[];
       final BackfillRunner runner = BackfillRunner(
         session: session,
@@ -216,7 +227,7 @@ void main() {
         ),
         clock: now,
         sleep: (Duration d) async {
-          skew += d.inMilliseconds;
+          clockMs += d.inMilliseconds;
           await Future<void>.delayed(const Duration(milliseconds: 1));
         },
         // Captured, not slept: the test fires it after moving the clock.
@@ -231,6 +242,7 @@ void main() {
         }
         runner.dispose();
         timeline.dispose();
+        await uploads.cancel();
         await session.dispose();
         await spill.dispose();
         await store.dispose();
@@ -268,7 +280,7 @@ void main() {
 
       // A press holds the session when it fires: not ours to interrupt.
       session.fsm.onPttDown();
-      skew += wait.inMilliseconds;
+      clockMs += wait.inMilliseconds;
       fire();
       await Future<void>.delayed(const Duration(milliseconds: 50));
       expect(transport.recoveryStarts, 1, reason: 'no attempt into a live press');
@@ -277,8 +289,12 @@ void main() {
       // Idle, link up: the retry runs.
       armed.clear();
       fire();
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-      while (runner.isBusy) {
+      // Until the attempt it starts has run and armed the next one. The limit
+      // only ends a run in which that never happens; the asserts below say what
+      // is missing then.
+      final Stopwatch waited = Stopwatch()..start();
+      while ((armed.isEmpty || runner.isBusy) &&
+          waited.elapsed < const Duration(seconds: 30)) {
         await Future<void>.delayed(const Duration(milliseconds: 5));
       }
       expect(transport.recoveryStarts, 2,

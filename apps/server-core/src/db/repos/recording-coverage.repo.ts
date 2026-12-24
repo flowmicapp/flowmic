@@ -21,6 +21,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { RECOVERY_CLAIM_RETENTION_MS } from '../schema-recovery';
 import { REPLAY_FREE_LIMIT, replayToleranceMs } from './usage-effects.repo';
 import { log } from '../../log';
+import { errorPlace } from '../../obs/no-text';
 import type {
   CoverageSettlement, CoverageSegment, CoverageState, RecordingCoverageRef, RecordingCoverageRow, RecordingCoverageStore,
 } from './recording-coverage-types';
@@ -192,7 +193,7 @@ export function makeRecordingCoverageStore(db: DatabaseSync): RecordingCoverageS
   const failed = (err: unknown, user_id: string, recording_id: string, fallback: number): number => {
     if (isRollbackClassSqliteError(err)) throw err;
     log.error('usage: recording coverage unreadable or unwritable — charged in full, coverage unchanged', {
-      user_id, recording_id, reason: err instanceof Error ? err.message : String(err),
+      user_id, recording_id, reason: errorPlace(err),
     });
     return Math.max(0, Math.round(fallback));
   };

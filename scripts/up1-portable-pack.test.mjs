@@ -24,7 +24,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
   DEFAULT_PORTABLE_PLATFORM,
@@ -314,6 +314,12 @@ section('§5 manifest classifier — build-update-manifest.mjs on a fixture tree
     for (const f of ['build-update-manifest.mjs', 'pack-portable.mjs', 'linux-portable-modes.mjs', 'verify-remote-artifact.mjs', 'update-manifest-lib.mjs', 'module-entrypoint-guard.mjs']) {
       writeFileSync(join(root, 'scripts', f), readFileSync(join(ROOT, 'scripts', f)));
     }
+    // The relay's own check bundles server-core's source, which this tree does not
+    // have, so the copy here is a door to the real one in this repository.
+    writeFileSync(
+      join(root, 'scripts', 'update-manifest-relay-check.mjs'),
+      `export * from ${JSON.stringify(pathToFileURL(join(ROOT, 'scripts', 'update-manifest-relay-check.mjs')).href)};\n`,
+    );
     const out = join(root, 'publish');
     mkdirSync(out, { recursive: true });
     const put = (name, body, withSidecar = true) => {

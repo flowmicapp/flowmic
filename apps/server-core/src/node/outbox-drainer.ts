@@ -18,6 +18,7 @@
 
 import type { ReplicaOutbox } from '../db/replica-outbox';
 import type { WriterClient } from './writer-client';
+import { errorPlace } from '../obs/no-text';
 
 export interface OutboxDrainerDeps {
   outbox: ReplicaOutbox;
@@ -98,7 +99,7 @@ export function startOutboxDrainer(deps: OutboxDrainerDeps): OutboxDrainer {
     // over a network blip. drainBatch already swallows send failures; this is
     // the belt for anything else.
     void tick().catch((err) => deps.log.warn('node.outbox drain cycle threw', {
-      reason: err instanceof Error ? err.message : String(err),
+      reason: errorPlace(err),
     }));
   }, intervalMs);
   if (typeof (handle as { unref?: () => void })?.unref === 'function') {

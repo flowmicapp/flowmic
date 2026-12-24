@@ -34,6 +34,10 @@
 // `docs/decisions/2026-07-30-a11y-tree-cannot-back-an-injection-refusal.md`
 // already ruled on, and the shape `msaa_focus.rs` (IJ-05) is built around.
 //
+// 2026-12-23: with one exception that is not this module's to make. A box in which a text of
+// ours WAS seen (`boxes_seen.rs`) is no blind one, and there `in_box` answers 「not there」 while
+// it reads as it did before the key. What that is worth is decided in `paste_rules.rs`.
+//
 // ── WHY A BASELINE ──────────────────────────────────────────────────────────
 // "The box ends with our text" is NOT evidence on its own: a re-injection, or a
 // user who typed the same words, satisfies it without anything having landed. So
@@ -48,8 +52,11 @@
 // confirms, the same UIA element must answer both reads, and the change must add
 // a copy of the text (`evaluate`, `evaluate_readings`, tests `nr254_*`).
 
+use crate::inject::boxes_seen;
+use crate::inject::paste_rules::{InBox, PAGE_GAVE_UP, SOON};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 // P2 (2026-09-02): no longer Windows-only — `BoundedReuseWorker::call_bounded`
 // is portable (its tests, below, use it directly with a fake `work()`).
 //
@@ -178,6 +185,9 @@ fn normalise(s: &str) -> String {
 pub struct FocusReading {
     pub element: Vec<i32>,
     pub value: String,
+    /// What sort of box it is, when it says so: the same box of the same program again after
+    /// the element was made anew (`boxes_seen.rs`).
+    pub kind: Option<String>,
 }
 
 /// [`evaluate`] over two whole readings, plus the one question `evaluate` cannot
@@ -209,12 +219,47 @@ pub fn evaluate_readings(
 /// paste spends asleep before Ctrl+V anyway (`clipboard_confirm.rs`).
 pub const BASELINE_WAIT_MS: u64 = READBACK_BUDGET_MS + 50;
 
+/// What one try to read the box gave.
+pub enum Read {
+    Is(FocusReading),
+    /// It answered, and has no value to read.
+    Nothing,
+    /// It has not answered yet. A page or a PC that is this busy may be late with the paste as well.
+    Late,
+}
+
+impl From<Option<FocusReading>> for Read {
+    fn from(r: Option<FocusReading>) -> Self {
+        r.map_or(Read::Nothing, Read::Is)
+    }
+}
+
 /// A running read-back watch. Created BEFORE the keystroke (so it can take its
 /// baseline), polled by the paste's hold loop, and dropped when the paste ends.
 pub struct LandingWatch {
     confirmed: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
-    last: Arc<Mutex<LandingEvidence>>,
+    last: Arc<Mutex<Latest>>,
+}
+
+/// What the watch knows by now.
+#[derive(Debug, Clone, Default)]
+struct Latest {
+    evidence: LandingEvidence,
+    /// The last reading was of the box of the baseline, and it holds what it held before the key.
+    unchanged: bool,
+    /// The box of the baseline.
+    of: Option<FocusReading>,
+    /// The baseline is of another element than the one that is read now, and the text is not in
+    /// that one: right after a program started the first reading can be of the page around the box.
+    without_it: Option<FocusReading>,
+    /// Since when the box has owed us an answer. The rest is then what it said before.
+    late_since: Option<Instant>,
+    /// The longest it has taken to answer.
+    slowest: std::time::Duration,
+    answered: bool,
+    /// So late after the key that the text should be there, the box still did not show it.
+    still_without: bool,
 }
 
 impl LandingWatch {
@@ -225,7 +270,64 @@ impl LandingWatch {
 
     /// The most recent reading, for the forensic line.
     pub fn evidence(&self) -> LandingEvidence {
-        *self.last.lock().unwrap_or_else(|p| p.into_inner())
+        self.latest().evidence
+    }
+
+    fn latest(&self) -> Latest {
+        self.last.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// For the paste rules. 「Not there」 only of a box that has shown a text of ours before
+    /// (`boxes_seen.rs`); every other box that does not show it says nothing, as ever.
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub(crate) fn in_box(&self) -> InBox {
+        let l = self.latest();
+        if self.confirmed() {
+            InBox::Seen
+        } else if l.unchanged && l.of.is_some_and(|b| boxes_seen::shows_our_texts(&b)) {
+            InBox::NotThere
+        } else if l.late_since.is_some() || l.slowest >= PAGE_GAVE_UP {
+            InBox::Late
+        } else {
+            InBox::CannotTell
+        }
+    }
+
+    /// The text is not in the box, and the box may well be one that would show it: the next text
+    /// waits. A box that has kept silent about a text for a whole hold is not waited for again.
+    /// A box that has not answered at all yet is waited for too (Edge on a PC that is busy, three
+    /// texts in a row, 2026-12-23: the first one was replaced on the clipboard and lost).
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub(crate) fn may_still_show_it(&self) -> bool {
+        let l = self.latest();
+        let believed = |b: &FocusReading| !boxes_seen::is_silent(b);
+        !self.confirmed()
+            && (l.unchanged && l.of.as_ref().is_some_and(believed) || l.late_since.is_some() && l.of.as_ref().is_none_or(believed))
+    }
+
+    /// `Some(true)` = the box has not answered a single question of this watch, `None` = none was asked.
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub(crate) fn is_mute(&self) -> Option<bool> {
+        let l = self.latest();
+        (l.answered || l.late_since.is_some()).then_some(!l.answered)
+    }
+
+    /// The same of a box that is not the one of the baseline. The reading is of whatever is focused now, so this
+    /// is worth something only while the target is in front.
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub(crate) fn may_show_it_in_front(&self) -> bool {
+        !self.confirmed() && self.latest().without_it.is_some_and(|b| !boxes_seen::is_silent(&b))
+    }
+
+    /// The hold is over and the text was not seen: remembered, if the box could be read to the end.
+    /// `in_front` = the target still is.
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub(crate) fn never_seen(&self, in_front: bool) {
+        let l = self.latest();
+        let of = l.of.filter(|_| l.unchanged).or(l.without_it.filter(|_| in_front));
+        if let Some(b) = of.filter(|_| (l.late_since.is_none() || l.still_without) && !self.confirmed()) {
+            boxes_seen::missed(&b);
+        }
     }
 
     /// A watch that never answers — the seam every non-Windows host and every
@@ -236,7 +338,7 @@ impl LandingWatch {
         Self {
             confirmed: Arc::new(AtomicBool::new(false)),
             stop: Arc::new(AtomicBool::new(true)),
-            last: Arc::new(Mutex::new(LandingEvidence::Unavailable)),
+            last: Arc::default(),
         }
     }
 }
@@ -250,7 +352,7 @@ impl Drop for LandingWatch {
 // ── P2 (2026-09-02 audit): reuse the reader thread across polls ────────────
 //
 // Before this, EVERY poll tick (every `POLL_INTERVAL` = 40ms, for as long as
-// the paste hold lasts — up to ~35 ticks over `PASTE_HOLD`'s 1.5s) spawned a
+// the watch lasts: ~35 ticks over 1.5s then, up to 8s since 0.5.11) spawned a
 // brand-new OS thread that ran a fresh `CoInitializeEx` before doing its one
 // UIA read. The per-read spawn itself is NOT the defect — it is what makes an
 // individual read abandonable (see the module header: a cross-process UIA
@@ -274,6 +376,17 @@ impl Drop for LandingWatch {
 struct BoundedReuseWorker<T: Send + 'static> {
     req_tx: std::sync::mpsc::Sender<()>,
     resp_rx: std::sync::mpsc::Receiver<T>,
+    /// A question that was not answered in time is still being worked on.
+    asked: std::cell::Cell<bool>,
+}
+
+/// Why [`BoundedReuseWorker::call_bounded`] has no answer.
+#[cfg(any(test, target_os = "windows"))]
+#[derive(Debug, PartialEq, Eq)]
+enum NoAnswer {
+    Late,
+    /// The worker is gone (a read that panicked).
+    Gone,
 }
 
 #[cfg(any(test, target_os = "windows"))]
@@ -298,19 +411,26 @@ impl<T: Send + 'static> BoundedReuseWorker<T> {
                 }
             }
         });
-        Self { req_tx, resp_rx }
+        Self { req_tx, resp_rx, asked: std::cell::Cell::new(false) }
     }
 
-    /// One bounded call. `Err(())` means "no answer arrived in time" — the
-    /// caller MUST treat this worker as unusable from here on (drop it and
-    /// spawn a fresh one for the next call), because the underlying `work()`
-    /// may still be blocked and would otherwise serve a stale answer to a
-    /// LATER, unrelated call.
-    fn call_bounded(&self, budget: Duration) -> Result<T, ()> {
-        if self.req_tx.send(()).is_err() {
-            return Err(()); // worker already exited
+    /// One bounded call. After [`NoAnswer::Late`] the next call waits for the answer to the
+    /// SAME question instead of asking again.
+    ///
+    /// CORRECTED 2026-12-23: a late worker used to be thrown away and a new thread started for
+    /// the next poll, one every 190 ms. With a paste that is held for 8 s in front of a stuck
+    /// window that would leave forty threads behind. The late answer is no stale one here: it is
+    /// a reading of the same watch, later than the baseline, which is all that a poll has to be.
+    fn call_bounded(&self, budget: Duration) -> Result<T, NoAnswer> {
+        if !self.asked.get() {
+            self.req_tx.send(()).map_err(|_| NoAnswer::Gone)?;
         }
-        self.resp_rx.recv_timeout(budget).map_err(|_| ())
+        let r = self.resp_rx.recv_timeout(budget);
+        self.asked.set(matches!(r, Err(std::sync::mpsc::RecvTimeoutError::Timeout)));
+        r.map_err(|e| match e {
+            std::sync::mpsc::RecvTimeoutError::Timeout => NoAnswer::Late,
+            std::sync::mpsc::RecvTimeoutError::Disconnected => NoAnswer::Gone,
+        })
     }
 }
 
@@ -331,34 +451,90 @@ pub fn watch(expected: &str) -> LandingWatch {
     )
 }
 
+/// The box that has the focus, read when asked (`typed_text.rs`).
+pub fn box_reader() -> Box<dyn FnMut() -> Option<FocusReading>> {
+    #[cfg(target_os = "windows")]
+    {
+        let mut reader = None;
+        return Box::new(move || match uia_reader::read_bounded(reader.get_or_insert_with(uia_reader::spawn_uia_reader)) {
+            Read::Is(r) => Some(r),
+            Read::Nothing | Read::Late => None,
+        });
+    }
+    #[allow(unreachable_code)]
+    Box::new(|| None)
+}
+
 /// The watch itself, over any reader — `watch` hands it the UIA one; the tests
 /// hand it scripted reading sequences.
-pub fn watch_with(
+pub fn watch_with<R: Into<Read>>(
     expected: &str,
     poll: std::time::Duration,
     baseline_wait: std::time::Duration,
-    mut read: impl FnMut() -> Option<FocusReading> + Send + 'static,
+    mut read: impl FnMut() -> R + Send + 'static,
 ) -> LandingWatch {
     let confirmed = Arc::new(AtomicBool::new(false));
     let stop = Arc::new(AtomicBool::new(false));
-    let last = Arc::new(Mutex::new(LandingEvidence::Unavailable));
+    let last = Arc::new(Mutex::new(Latest::default()));
     let (c, s, l) = (confirmed.clone(), stop.clone(), last.clone());
     let expected = expected.to_string();
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || {
-        let baseline = read();
+        let mut asked = Instant::now();
+        let first = read().into();
+        let mut owed = matches!(first, Read::Late);
+        l.lock().unwrap_or_else(|p| p.into_inner()).answered = !owed;
+        let mut baseline = match first {
+            Read::Is(r) => Some(r),
+            Read::Nothing | Read::Late => None,
+        };
         let _ = ready_tx.send(());
+        let began = Instant::now();
         while !s.load(Ordering::Relaxed) {
-            let current = read();
+            if !std::mem::take(&mut owed) {
+                asked = Instant::now();
+            }
+            let current = match read().into() {
+                Read::Is(r) => Some(r),
+                Read::Nothing => None,
+                Read::Late => {
+                    owed = true;
+                    let mut g = l.lock().unwrap_or_else(|p| p.into_inner());
+                    g.late_since = Some(asked);
+                    g.of = g.of.take().or_else(|| baseline.clone());
+                    drop(g);
+                    std::thread::sleep(poll);
+                    continue;
+                }
+            };
+            let without_it = |n: &FocusReading| !normalise(&n.value).contains(&normalise(&expected));
+            // The first reading was not there in time (seen with Edge just started, and once with
+            // Edge that was not, 2026-12-22). A later one that does not have the text yet serves
+            // as well; one that has it says nothing.
+            if baseline.is_none() {
+                baseline = current.clone().filter(without_it);
+            }
             let verdict = evaluate_readings(baseline.as_ref(), current.as_ref(), &expected);
             if let Ok(mut g) = l.lock() {
-                *g = verdict;
+                let same = |b: &FocusReading, n: &FocusReading| {
+                    !b.element.is_empty() && b.element == n.element && normalise(&b.value) == normalise(&n.value)
+                };
+                let unchanged = matches!((&baseline, &current), (Some(b), Some(n)) if same(b, n));
+                let another = |n: &FocusReading| baseline.as_ref().is_some_and(|b| b.element != n.element);
+                let without_it = current.filter(|n| another(n) && without_it(n));
+                let still_without = began.elapsed() >= SOON && (unchanged || without_it.is_some());
+                let slowest = g.slowest.max(asked.elapsed());
+                *g = Latest { evidence: verdict, unchanged, of: baseline.clone(), without_it, late_since: None, slowest, answered: true, still_without };
             }
             if verdict == LandingEvidence::Confirmed {
+                if let Some(b) = &baseline {
+                    boxes_seen::shown(b);
+                }
                 c.store(true, Ordering::Relaxed);
                 return;
             }
-            std::thread::sleep(poll);
+            // A target that is this late is not looked at 25 times a second.
+            std::thread::sleep(if began.elapsed() < std::time::Duration::from_secs(2) { poll } else { poll * 3 });
         }
     });
     // NR-254: the baseline must PREDATE the keystroke. This used to return at
@@ -389,17 +565,17 @@ mod uia_reader {
         BoundedReuseWorker::spawn(ensure_com_initialized, read_focus_value)
     }
 
-    /// One bounded read, replacing `reader` (abandoning whatever it may still
-    /// be blocked on) the moment a call times out — see
-    /// `BoundedReuseWorker::call_bounded`.
+    /// One bounded read. A reader that is late is asked again next time; one that is gone is
+    /// replaced (`BoundedReuseWorker::call_bounded`).
     pub(super) fn read_bounded(
         reader: &mut BoundedReuseWorker<Option<FocusReading>>,
-    ) -> Option<FocusReading> {
+    ) -> Read {
         match reader.call_bounded(Duration::from_millis(READBACK_BUDGET_MS)) {
-            Ok(v) => v,
-            Err(()) => {
+            Ok(v) => v.into(),
+            Err(NoAnswer::Late) => Read::Late,
+            Err(NoAnswer::Gone) => {
                 *reader = spawn_uia_reader();
-                None
+                Read::Nothing
             }
         }
     }
@@ -465,11 +641,36 @@ fn read_focus_value() -> Option<FocusReading> {
                 let _ = SafeArrayDestroy(ids);
             }
         }
-        Some(FocusReading {
-            element,
-            value: value.to_string(),
-        })
+        let kind = kind_of(&focused, &element);
+        Some(FocusReading { element, value: value.to_string(), kind })
     }
+}
+
+/// Control type, class, own id, framework and process of a box that HAS an id of its own; a box
+/// without one is known by its element only. Asked once for each element.
+#[cfg(target_os = "windows")]
+fn kind_of(e: &windows::Win32::UI::Accessibility::IUIAutomationElement, element: &[i32]) -> Option<String> {
+    thread_local! {
+        static LAST: std::cell::RefCell<(Vec<i32>, Option<String>)> = const { std::cell::RefCell::new((Vec::new(), None)) };
+    }
+    if let Some(kind) = LAST.with(|l| (!element.is_empty() && l.borrow().0 == element).then(|| l.borrow().1.clone())) {
+        return kind;
+    }
+    // SAFETY: reads through a COM pointer the caller owns.
+    let kind = unsafe {
+        let id = e.CurrentAutomationId().map(|s| s.to_string()).unwrap_or_default();
+        (!id.trim().is_empty()).then(|| {
+            format!(
+                "{}|{}|{id}|{}|{}",
+                e.CurrentControlType().map_or(0, |t| t.0),
+                e.CurrentClassName().map(|s| s.to_string()).unwrap_or_default(),
+                e.CurrentFrameworkId().map(|s| s.to_string()).unwrap_or_default(),
+                e.CurrentProcessId().unwrap_or(0),
+            )
+        })
+    };
+    LAST.with(|l| *l.borrow_mut() = (element.to_vec(), kind.clone()));
+    kind
 }
 
 // Split out for the 800-line src cap (NR-254 pushed this file over it).

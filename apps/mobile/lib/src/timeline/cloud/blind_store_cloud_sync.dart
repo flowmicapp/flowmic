@@ -137,7 +137,12 @@ class BlindStoreSyncReport {
     'tombstones_applied': tombstonesApplied,
     'undecryptable': undecryptable,
     'deferred': deferred,
-    if (failure != null) 'failure': failure,
+    // `unreachable:` is followed by words of our own (`_describe`), which the
+    // trail takes without spaces.
+    if (failure != null)
+      'failure': failure!.startsWith('unreachable:')
+          ? failure!.replaceAll(' ', '_')
+          : failure,
   };
 }
 

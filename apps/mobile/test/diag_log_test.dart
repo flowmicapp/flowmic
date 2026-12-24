@@ -43,7 +43,7 @@ void main() {
 
   test('a field containing a newline cannot break the line format', () {
     diag('emit.inject', <String, Object?>{'detail': 'line1\nline2'});
-    expect(DiagLog.instance.snapshot().single, contains(r'detail=line1\nline2'));
+    expect(DiagLog.instance.snapshot().single, endsWith('detail=withheld(11)'));
     expect(DiagLog.instance.snapshot().single.contains('\n'), isFalse);
   });
 

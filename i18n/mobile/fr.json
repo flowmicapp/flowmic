@@ -610,6 +610,7 @@
     "pairError__16": "'Appairage expiré — vérifiez l\\'adresse'",
     "pairError__17": "'Échec de l\\'appairage — vérifiez le réseau et réessayez$diag'",
     "pairError__18": "'Ce serveur ne gère pas l’appairage — reconnectez-vous et réessayez'",
+    "pairError__19": "'L’essai gratuit est épuisé pour le moment. Réessayez plus tard ou appairez votre propre ordinateur.'",
     "pairError__2": "'Code expiré — actualisez-le sur votre ordinateur'",
     "pairError__3": "'L\\'appairage via le relais cloud exige le PCID de l\\'ordinateur. Scannez le code QR sur votre ordinateur, ou saisissez le PCID à 9 chiffres affiché là.'",
     "pairError__4": "'Aucun ordinateur ne correspond à ce PCID — vérifiez le PCID affiché sur votre ordinateur.'",

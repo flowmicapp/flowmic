@@ -2,8 +2,8 @@
 // with a read-only context (src/stt/stt-polish-piece.ts; design §3.2, §3.5,
 // §7.1 T11/T12, §9 items 3-4).
 
-import { beforeEach, describe, expect, it } from 'vitest';
-import { __resetPolishCacheForTest, polishFinalText, POLISH_SMOOTH_SYSTEM_PROMPT, POLISH_SYSTEM_PROMPT, RULE_DATA_BOUNDARY } from '../src/stt/stt-polish';
+import { describe, expect, it } from 'vitest';
+import { polishFinalText, POLISH_SMOOTH_SYSTEM_PROMPT, POLISH_SYSTEM_PROMPT, RULE_DATA_BOUNDARY } from '../src/stt/stt-polish';
 import { CONTEXT_CLOSE, CONTEXT_OPEN, PIECE_CONTEXT_RULE, pieceSystemPrompt } from '../src/stt/stt-polish-piece';
 import type { LlmConfig, LlmProtocol } from '@flowmic/protocol';
 import type { LlmEvent, LlmStreamer, LlmStreamOpts } from '../src/compose/llm';
@@ -29,7 +29,6 @@ function recorder(answer: (o: LlmStreamOpts) => string, delayMs = 0): { seen: Ll
 }
 
 describe('card INC-1e — the piece request', () => {
-  beforeEach(() => __resetPolishCacheForTest());
 
   it('🔴 T12 an empty context is the legacy request byte for byte (template object, user message)', async () => {
     const r = recorder(() => FIXED);
@@ -76,12 +75,12 @@ describe('card INC-1e — the piece request', () => {
     expect(out.skipReason).toBe('guard_reject');
   });
 
-  it('the cache key covers the context: the same piece after a different context is a new request', async () => {
+  it('the context reaches the model: the same piece after a different context is a different request', async () => {
     const r = recorder(() => FIXED);
-    await polishFinalText(PIECE, CFG, { streamerFor: r.streamerFor, context: CTX });
     await polishFinalText(PIECE, CFG, { streamerFor: r.streamerFor, context: CTX });
     await polishFinalText(PIECE, CFG, { streamerFor: r.streamerFor, context: 'Something else entirely was said.' });
     expect(r.seen).toHaveLength(2);
+    expect(r.seen[0]!.user).not.toBe(r.seen[1]!.user);
   });
 
   it('the caller can cancel: the request is aborted and the result says cancelled', async () => {

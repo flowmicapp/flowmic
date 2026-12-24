@@ -175,9 +175,7 @@ export function polishSystemPrompt(strength: PolishStrength, lineBreaks = false)
  * `verify/eval/eval-prod-bundle.mjs` re-exports it so the resident evaluation
  * measures the prompt production actually sends. Both stay true only while the
  * no-scenario path resolves to the SAME object, so the block is composed around
- * it rather than folded into it: absent block ⇒ byte-identical to before,
- * including the LRU cache key (which digests this string — see promptDigest,
- * whose own comment already anticipated "a scenario block" arriving here).
+ * it rather than folded into it: absent block ⇒ byte-identical to before.
  *
  * Shape is deliberately the SAME as compose/prompt.ts renderSystemPrompt: the
  * block goes FIRST (a stable prefix across a session, so a prefix cache can hit)

@@ -11,7 +11,6 @@ import type { LlmStreamer } from '../src/compose/llm/types';
 import { ComposeTiming } from '../src/obs/compose-timing';
 import { observedPolishFinalText } from '../src/obs/terminal-polish-timing';
 import { registerComposeHandlers } from '../src/socket/handlers/compose.handler';
-import { __resetPolishCacheForTest } from '../src/stt/stt-polish';
 import { markAudioStartMeta, markAudioStop, markInjectRequest, markInjectResult, __resetLatencyState } from '../src/obs/latency';
 import { log } from '../src/log';
 
@@ -19,7 +18,7 @@ const marker = 'NR118_PRIVATE_SYNTHETIC_SENTINEL';
 const cfg: LlmConfig = { protocol: 'openai-compatible', endpoint: 'https://private.invalid', model: marker, api_key: marker };
 let lines: { msg: string; fields: Record<string, unknown> }[];
 beforeEach(() => {
-  __resetPolishCacheForTest(); __resetLatencyState(); lines = [];
+  __resetLatencyState(); lines = [];
   for (const level of ['info', 'warn', 'error'] as const) vi.spyOn(log, level).mockImplementation((msg: string, fields?: Record<string, unknown>) => { lines.push({ msg, fields: fields ?? {} }); });
 });
 afterEach(() => vi.restoreAllMocks());
@@ -33,7 +32,7 @@ const keys: Record<string, string[]> = {
   'compose.timing': 'task outcome error_code elapsed_ms ttfb_ms chars_in chars_out llm_source model finish_reason'.split(' '),
 };
 const enums: Record<string, string[]> = {
-  outcome: ['applied', 'cache_hit', 'guard_reject', 'timeout', 'llm_error', 'model_rejected', 'empty_input', 'empty_output', 'exception', 'done', 'rejected', 'error'],
+  outcome: ['applied', 'guard_reject', 'timeout', 'llm_error', 'model_rejected', 'empty_input', 'empty_output', 'exception', 'done', 'rejected', 'error'],
   verdict: ['ok', 'reject'], family: ['closed_class', 'dict', 'edit', 'length', 'han', 'open_class', 'none'],
   first_category: ['numeral', 'digit', 'modal', 'negation', 'quantifier'], strength: ['strict', 'smooth'],
   llm_source: ['managed', 'user', 'seed'], mode: ['realtime', 'translate', 'organize'], task: ['translate', 'organize', 'draft_polish'],

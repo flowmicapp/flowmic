@@ -193,6 +193,7 @@ try {
       'no other store row appears',
     );
     assertTrue(written?.manifest_version === 1 && written?.generated_at !== live.generated_at, 'manifest_version stays 1, generated_at is new');
+    assertTrue(/the relay accepts this list/.test(r.stdout), "gate ④ asked the relay's own check and it accepted the list");
     assertTrue(/remote verify passed: 4 artifacts/.test(r.stdout), 'gate ② re-verified all 4 carried artifacts at their published URLs');
   }
 
@@ -236,6 +237,23 @@ try {
     out = newOut();
     r = await runBuilder(STORE_ARGS, out);
     assertTrue(r.status === 1 && !existsSync(manifestIn(out)), 'a carried row whose bytes no longer match at its URL → gate ② refuses the whole manifest');
+  }
+
+  // ── §3b a list the relay would refuse is never written ────────────────────
+  // Each value passes every other gate of the builder; only the relay's check
+  // (gate ④) refuses it.
+  section('§3b gate ④ — a list the relay would answer 503 to is not written');
+  for (const [what, args, reason] of [
+    ['a `#` in the store link', ['--store-only', '--ios', IOS_NEW, '--ios-store-url', `${STORE_URL}#reviews`], 'bad_store_url:ios'],
+    ['a version part above what the desktop can hold', ['--store-only', '--ios', '4294967296.0.0', '--ios-store-url', STORE_URL], 'bad_store_version:ios'],
+  ]) {
+    state.live = freshLive();
+    const out = newOut();
+    const r = await runBuilder(args, out);
+    assertTrue(r.status === 1 && r.stderr.includes(`the relay would refuse this list (${reason})`), `${what} → refused, reason ${reason} (status ${r.status})`);
+    assertTrue(!existsSync(manifestIn(out)), 'and nothing written');
+    const check = await runBuilder([...args, '--check'], newOut());
+    assertTrue(check.status === 1, `--check does not call it generable either (status ${check.status})`);
   }
 
   // ── §4 the lib behaviour the builder's comment relies on ──────────────────

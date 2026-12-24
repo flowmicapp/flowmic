@@ -93,6 +93,7 @@
 // options weighed, and what it deliberately does NOT change.
 
 import { VadGate } from '../vad-gate';
+import { errorPlace } from '../../obs/no-text';
 
 const SAMPLE_RATE = 16_000;
 const BYTES_PER_MS = (SAMPLE_RATE * 2) / 1000; // s16le mono
@@ -388,7 +389,7 @@ export class SherpaPreviewDecoder {
       // A preview decode that throws must not surface as an engine error: the
       // utterance is fine and its final has not been attempted yet. Stand down
       // and record why.
-      this.disable('decode_failed', { detail: err instanceof Error ? err.message : String(err) });
+      this.disable('decode_failed', { detail: errorPlace(err) });
       return null;
     }
     const tookMs = this.now() - startedAt;

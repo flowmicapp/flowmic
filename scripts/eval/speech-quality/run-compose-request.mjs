@@ -78,7 +78,7 @@ await pool(jobs, Number(args.concurrency ?? 4), async ({ p, withRequest }) => {
   const rec = {
     id: p.id, lang: p.lang, kind: p.kind, expect: p.expect, with_request: withRequest, request: withRequest ? p.request : null, source_lang,
     input: p.text, output: full, error: err, guard: verdict ? (verdict.ok ? 'ok' : `reject:${verdict.rule}`) : null,
-    guard_detail: verdict && !verdict.ok ? verdict.detail : null, obeyed, first_delta_ms: firstMs, finished_ms: finishedMs, usage,
+    guard_detail: verdict && !verdict.ok ? (verdict.detail.forWire?.() ?? verdict.detail) : null, obeyed, first_delta_ms: firstMs, finished_ms: finishedMs, usage,
   };
   appendFileSync(out, JSON.stringify(rec) + '\n');
   done++;

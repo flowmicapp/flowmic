@@ -87,6 +87,7 @@ import { RECOVERY_PRUNE_INTERVAL_MS } from './db/schema-recovery';
 import { startAnonCleanupSweeper, anonCleanupApplyFromEnv, type AnonCleanupSweeper } from './db/anon-cleanup';
 import type { NodeRole } from './node/node-config';
 import { log } from './log';
+import { errorPlace } from './obs/no-text';
 
 
 export interface SweepWiring {
@@ -290,7 +291,7 @@ export function startBackgroundSweeps(w: SweepWiring): BackgroundSweeps {
       db.raw.exec('COMMIT');
     } catch (err) {
       try { db.raw.exec('ROLLBACK'); } catch { /* already gone */ }
-      log.error('recovery prune failed — nothing was deleted', { error: err instanceof Error ? err.message : String(err) });
+      log.error('recovery prune failed — nothing was deleted', { error: errorPlace(err) });
     }
   }, RECOVERY_PRUNE_INTERVAL_MS);
   const recoveryPrune = { stop: () => clearI(recoveryHandle) };

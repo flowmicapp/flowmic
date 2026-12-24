@@ -27,7 +27,7 @@
 // place to look for the answer to a question `output-guard.ts` owns.
 //
 // The public surface of the guard is unchanged and still lives in
-// `output-guard.ts` (`guardComposeOutput`, `describeGuardRejection`,
+// `output-guard.ts` (`guardComposeOutput`,
 // `COMPOSE_OUTPUT_REJECTED_CODE`, `ComposeOutputRejectedError`); no caller,
 // test, or `verify/eval/run-eval.mjs` import path moves.
 

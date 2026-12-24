@@ -13,6 +13,7 @@ import { EventEmitter } from 'node:events';
 import WebSocket, { type RawData } from 'ws';
 import type { EngineState, FinalResult, InterimResult, SttEngine, SttEngineConfig } from './base';
 import { SttEngineError, unexpectedCloseError } from './base';
+import { errorPlace } from '../../obs/no-text';
 
 export const DEEPGRAM_WS_BASE = 'wss://api.deepgram.com/v1/listen';
 const DEFAULT_MODEL = 'nova-3';
@@ -134,7 +135,7 @@ export class DeepgramEngine extends EventEmitter implements SttEngine {
   async close(): Promise<void> {
     this.intentionalClose = true;
     if (this.ws && this._state === 'open') {
-      try { this.ws.send(JSON.stringify({ type: 'CloseStream' })); } catch (err) { console.error('[DeepgramEngine] close CloseStream send error:', err); }
+      try { this.ws.send(JSON.stringify({ type: 'CloseStream' })); } catch (err) { console.error('[DeepgramEngine] close CloseStream send error:', errorPlace(err)); }
     }
     this.ws?.close();
     this.ws = null;

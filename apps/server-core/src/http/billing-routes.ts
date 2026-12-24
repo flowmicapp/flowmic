@@ -56,6 +56,8 @@ import type { SubscriptionMailer } from '../mail/subscription-mailer';
 import { accountUserFromBearer } from './account-auth';
 import { sendJson } from './console-http';
 import { log } from '../log';
+import { errorPlace } from '../obs/no-text';
+import { answering } from './answer';
 
 /** Refusal codes. HTTP-LOCAL strings and NOT protocol `ErrorCode`s, the same
  *  choice `PADDLE_SIGNATURE_INVALID` and `PRESENCE_AUTH_REQUIRED` made: the only
@@ -386,7 +388,7 @@ async function handleWithdraw(
       log.error('billing: WITHDRAWAL ACKNOWLEDGEMENT NOT SENT — art. 11(3) duty outstanding, send it by hand', {
         user_id: ctx.userId,
         refund_record_id: record.id,
-        error: e instanceof Error ? e.name : String(e),
+        error: errorPlace(e),
       });
     });
 
@@ -453,7 +455,7 @@ export function tryHandleBillingRoutes(req: IncomingMessage, res: ServerResponse
   // with the reason rather than letting it land quietly.
   const user = who.user;
 
-  void (async (): Promise<void> => {
+  answering(res, async (): Promise<void> => {
     const view = deps.billing.getPlan(user.id);
     const subId = view.paddle_subscription_id;
     if (subId === null) {
@@ -526,7 +528,7 @@ export function tryHandleBillingRoutes(req: IncomingMessage, res: ServerResponse
           .catch((e: unknown) => {
             log.warn('billing: cancellation confirmed at paddle but the email did not go out', {
               user_id: user.id,
-              error: e instanceof Error ? e.name : String(e),
+              error: errorPlace(e),
             });
           });
         log.info('billing: cancellation scheduled', {
@@ -585,18 +587,18 @@ export function tryHandleBillingRoutes(req: IncomingMessage, res: ServerResponse
         // outbound path masquerade as a vendor having a bad day.
         log.error('billing: a subscription control was used while provider writes are OFF', {
           user_id: user.id,
-          message: e.message,
+          message: errorPlace(e),
         });
         sendJson(res, 503, { error: BILLING_WRITE_DISABLED });
         return;
       }
       log.warn('billing: subscription control failed', {
         user_id: user.id,
-        error: e instanceof Error ? e.message : String(e),
+        error: errorPlace(e),
       });
       sendJson(res, 500, { error: BILLING_NOT_CANCELLABLE });
     }
-  })();
+  });
 
   return true;
 }

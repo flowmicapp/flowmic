@@ -68,6 +68,8 @@ import type { AccountVerifier } from './account-auth';
 import { adminGate, type OpsAuditSink } from './ops-audit-trail';
 import { readJsonBody, sendJson, str } from './console-http';
 import { log } from '../log';
+import { errorPlace } from '../obs/no-text';
+import { answering } from './answer';
 
 /** The one route literal this module serves. Written out here AND inline in the
  *  `if` condition below: the coverage guard (test/console-admin-gate-coverage
@@ -201,7 +203,7 @@ export function tryHandleAccountRestrictionRoutes(
       return true;
     }
     const actor = who.userId;
-    void (async (): Promise<void> => {
+    answering(res, async (): Promise<void> => {
       const body = await readJsonBody(req);
       const targetId = str(body.user_id).trim();
       if (targetId === '') return refuseBadRequest(res, 'user_id required');
@@ -333,7 +335,7 @@ export function tryHandleAccountRestrictionRoutes(
           actor,
           target: target.id,
           intent: restricted ? RESTRICT_ACTION : UNRESTRICT_ACTION,
-          reason: err instanceof Error ? err.message : String(err),
+          reason: errorPlace(err),
         });
         sendJson(res, 503, {
           error: RESTRICT_NOT_RECORDED,
@@ -365,7 +367,7 @@ export function tryHandleAccountRestrictionRoutes(
         restriction_reason: reasonCode,
         changed: true,
       });
-    })();
+    });
     return true;
   }
 

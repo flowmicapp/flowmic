@@ -13,9 +13,9 @@
 // fully configured; every other combination is exactly today's behaviour.
 //
 // 🔴 TURNING IT ON IS THE OWNER'S ACT, NOT AN OPERATOR'S. It adds a company that
-// user text is sent to. The privacy policy's processor table
-// (docs/legal/privacy-policy.md, the DeepSeek row: "This leg has one destination
-// and no automatic failover") must change the same day the switch is set to 1.
+// user text is sent to. The privacy policy (docs/legal/privacy-policy.md, under
+// "Who else sees your data": "If DeepSeek does not answer, we do not send your
+// text to anyone else") must change the same day the switch is set to 1.
 //
 // 🔴 ONLY THE MANAGED DEFAULT FALLS BACK ([llmRouteFor]). A model the user set up
 // themselves is never swapped for ours: that would send their text to a company
@@ -217,7 +217,7 @@ export function chooseLeg(route: LlmRoute | undefined, pinned?: { leg: LlmLeg; c
   return { leg: 'main', probe: grant === 'probe', pinned: false };
 }
 
-/** Free a probe slot a request acquired and never used (a polish cache hit). */
+/** Free a probe slot a request acquired and never used (a polish that threw before its request started). */
 export function releaseUnusedChoice(route: LlmRoute | undefined, choice: LegChoice): void {
   if (route !== undefined && choice.probe) route.breaker.record('probe', 'neutral');
 }

@@ -1,10 +1,9 @@
 import { EventEmitter } from 'node:events';
 import { performance } from 'node:perf_hooks';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SttSessionBridge } from '../src/engine/stt-session';
 import { SttEngineOrchestrator } from '../src/stt/orchestrator-core';
 import type { SttEngine } from '../src/stt/engines/base';
-import { __resetPolishCacheForTest } from '../src/stt/stt-polish';
 import * as shadow from '../src/stt/stt-polish-guard-v2';
 import { logPolishGuard } from '../src/obs/polish-telemetry';
 import * as telemetry from '../src/obs/polish-telemetry';
@@ -15,7 +14,6 @@ import { log } from '../src/log';
 const drain = () => new Promise<void>(resolve => setImmediate(resolve));
 const cfg = { protocol: 'openai-compatible' as const, endpoint: 'http://synthetic.invalid', model: 'synthetic', api_key: 'unused' };
 beforeEach(() => {
-  __resetPolishCacheForTest();
   for (const level of ['info', 'warn', 'error'] as const) vi.spyOn(log, level).mockImplementation(() => {});
 });
 afterEach(async () => { await drain(); vi.restoreAllMocks(); });
@@ -84,7 +82,6 @@ it.each([['我去。', '我去。'], ['我们三点开会', '我们两点开会'
   vi.spyOn(Date, 'now').mockReturnValue(1000);
   const baseline = (await deliver(raw, polished)).find(f => f.event === 'stt:final')!.payload;
   await drain();
-  __resetPolishCacheForTest();
   vi.spyOn(telemetry, 'logPolishGuard').mockImplementation(() => { throw new Error('synthetic observation failure'); });
   const actual = (await deliver(raw, polished)).find(f => f.event === 'stt:final')!.payload;
   const { utterance_id: _baseId, ...base } = baseline;
@@ -123,4 +120,48 @@ it('contains failure to schedule an observation', () => {
   const schedule = vi.spyOn(globalThis, 'setImmediate').mockImplementation(() => { throw new Error('synthetic'); });
   try { expect(() => logPolishGuard('甲', '甲', { ok: true }, {})).not.toThrow(); }
   finally { schedule.mockRestore(); }
+});
+
+// NR-371 (2026-12-23). `setImmediate` callbacks that are already queued all run
+// in ONE turn of the event loop, so ten recordings ending together used to run
+// ten second passes back to back while every other client waited.
+describe('observations of recordings that end together', () => {
+  const guardLines = () => vi.mocked(log.info).mock.calls.filter(([name]) => name === 'stt.polish.guard').map(([, f]) => f as Record<string, unknown>);
+  /** Counts turns of the event loop until `lines` observations were written. */
+  async function turnsUntil(lines: number, turn: { n: number }): Promise<void> {
+    while (guardLines().length < lines && turn.n < 500) { await drain(); turn.n += 1; }
+  }
+
+  it('runs one second pass per turn of the event loop, in order, and loses none', async () => {
+    const turn = { n: 0 }, ran: { turn: number; raw: string }[] = [];
+    vi.spyOn(shadow, 'checkMeaningPreservedV2').mockImplementation(raw => { ran.push({ turn: turn.n, raw }); return { ok: true, explained: { r1: 0, r2: 0, r3: 0 } }; });
+    const said = Array.from({ length: 10 }, (_, i) => `sentence ${i}`);
+    for (const text of said) logPolishGuard(text, text, { ok: true }, {});
+    expect(ran).toEqual([]); // never inside the call that delivers the text
+    await turnsUntil(10, turn);
+    expect(ran.map(r => r.raw)).toEqual(said);
+    expect(new Set(ran.map(r => r.turn)).size, 'turns used').toBe(10);
+    expect(guardLines().every(f => f.v2_verdict === 'ok')).toBe(true);
+  });
+
+  it('one observation that throws does not stop the ones behind it', async () => {
+    let calls = 0;
+    vi.mocked(log.info).mockImplementation(() => { calls += 1; if (calls === 1) throw new Error('synthetic logger failure'); });
+    for (let i = 0; i < 3; i += 1) logPolishGuard('a b', 'a b', { ok: true }, {});
+    for (let i = 0; i < 6; i += 1) await drain();
+    expect(calls).toBe(3);
+    logPolishGuard('a b', 'a b', { ok: true }, {}); // and the line is free again
+    await drain();
+    expect(calls).toBe(4);
+  });
+
+  it('beyond 50 waiting, a line is still written but its text is not kept for a second pass', async () => {
+    const second = vi.spyOn(shadow, 'checkMeaningPreservedV2').mockReturnValue({ ok: true, explained: { r1: 0, r2: 0, r3: 0 } });
+    for (let i = 0; i < 53; i += 1) logPolishGuard(`sentence ${i}`, `sentence ${i}`, { ok: false, reason: 'edit-distance-exceeded' }, { strength: 'smooth', language: 'en' });
+    await turnsUntil(53, { n: 0 });
+    expect(second).toHaveBeenCalledTimes(50);
+    const busy = guardLines().filter(f => f.v2_family === 'skipped_busy');
+    expect(busy).toHaveLength(3);
+    for (const f of busy) expect(f).toMatchObject({ verdict: 'reject', family: 'edit', strength: 'smooth', lang: 'en', v2_verdict: null, distance: null, d_digit: null });
+  });
 });

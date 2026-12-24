@@ -503,7 +503,7 @@ Future<void> _settleThenApplyRow(
     diag('outbox.settle_failed_row_withheld', <String, Object?>{
       'correlation': correlation,
       'code': r.error,
-      'error': e.toString(),
+      'error': diagFault(e),
     });
     return;
   }

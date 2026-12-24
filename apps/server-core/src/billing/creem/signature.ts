@@ -33,9 +33,11 @@
 //
 // 🔴 WHAT ACTUALLY STOPS A REPLAY IS THE IDEMPOTENCY LEDGER, and for Creem that
 // stops being hygiene and becomes the security control: `billing_events` has
-// `event_id` as its PRIMARY KEY, so the second arrival of any event — honest
-// retry or hostile replay — loses the `claimEvent` race and is answered
-// 「duplicate」 before a single state write happens. Two consequences that must
+// `event_id` as its PRIMARY KEY, so the second arrival of an event that was
+// handled — honest retry or hostile replay — finds its row finished and is
+// answered 「duplicate」 before a single state write happens. (An event whose
+// handling failed took no effect, so handling it when it comes again is not a
+// second time: webhook-handler.ts, NR-383.) Two consequences that must
 // not be traded away by a later change:
 //   ① `claimEvent` must stay BEFORE every state write in the pipeline. At
 //      Paddle that ordering buys correctness under retries; here it also buys

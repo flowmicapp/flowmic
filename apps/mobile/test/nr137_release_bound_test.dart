@@ -47,6 +47,7 @@ import 'package:flowmic/src/timeline/timeline_entry.dart';
 import 'package:flowmic/src/timeline/timeline_persistence.dart';
 import 'package:flowmic/src/timeline/timeline_sqlite.dart';
 import 'package:flowmic/src/timeline/timeline_verified_reads.dart';
+import 'package:flowmic/src/timeline/timeline_write_gate.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -123,9 +124,34 @@ Future<int> _finalCensus(_Backend backend) async {
   return before!;
 }
 
-/// Does [write] land within [within]?
-Future<bool> _landsWithin(Future<void> write, Duration within) =>
-    write.then((_) => true).timeout(within, onTimeout: () => false);
+/// Wait until the stalled proof has been reached. A press that ends without
+/// getting there says so, instead of leaving a bare timeout: 20 s of it was one
+/// red run at load 88 (NR-385), with nothing to tell slow from wrong.
+Future<void> _proofHeld(_CensusSlot slot, Future<Object?> press) => Future.any(
+        <Future<void>>[
+          slot.reached.future,
+          press.then<void>((Object? out) {
+            if (!slot.reached.isCompleted) {
+              fail('the press ended ($out) before the final proof was reached');
+            }
+          }),
+        ]).timeout(const Duration(seconds: 60));
+
+/// Does [write] land while what it might have waited on is still held?
+///
+/// NR-385 — THE ORDER IS THE CLAIM, NOT A DURATION. Every caller holds the
+/// proof (or the seal's commit) with a completer it completes only AFTER this
+/// answers, so a write that waits on it cannot land first, however fast or slow
+/// the machine is. The limit only ends a run on a broken build. It used to be
+/// the assertion itself (1000 ms and 1500 ms against a stall of 1500 ms), and a
+/// machine at load 40-50 took 1001 ms to write a row nothing was holding.
+///
+/// ⚠️ It must stay below [TimelineWriteGate.kProofBudget] (10 s): past that the
+/// product lets a held proof go by itself, and a write that HAD waited on it
+/// would land and be counted as one that had not.
+Future<bool> _landsWhileHeld(Future<void> write) => write
+    .then((_) => true)
+    .timeout(TimelineWriteGate.kProofBudget ~/ 2, onTimeout: () => false);
 
 TimelineEntry _dictated(String id) =>
     testRow(id: id, text: 'Dictated while a re-transcription runs.');
@@ -141,16 +167,18 @@ void main() {
       final _CensusSlot slot =
           _CensusSlot(await _backend(backend, await nr137EmptyPrefs()));
       slot.stallAt = last;
-      slot.stall = Future<void>.delayed(const Duration(milliseconds: 1500));
+      final Completer<void> proofReads = Completer<void>();
+      addTearDown(() { if (!proofReads.isCompleted) proofReads.complete(); });
+      slot.stall = proofReads.future;
       final Rc3Rig r = await nr137Article(slot);
 
       final Future<PendingRetryOutcome> press = nr137Press(r);
-      await slot.reached.future.timeout(const Duration(seconds: 20));
+      await _proofHeld(slot, press);
       final Stopwatch took = Stopwatch()..start();
-      final bool landed = await _landsWithin(
-          slot.upsert(_dictated('dictated-slow-${backend.name}')),
-          const Duration(milliseconds: 1000));
+      final bool landed = await _landsWhileHeld(
+          slot.upsert(_dictated('dictated-slow-${backend.name}')));
       final int ms = took.elapsedMilliseconds;
+      proofReads.complete(); // the slow proof goes on only now
       final PendingRetryOutcome out = await press;
 
       // ignore: avoid_print
@@ -178,8 +206,8 @@ void main() {
         if (sealStarted || !_settledTemp(path, bytes)) return;
         sealStarted = true;
         // Started inside the seal: it waits for the hold to end.
-        write = _landsWithin(slot.upsert(_dictated('dictated-seal-${backend.name}')),
-            const Duration(milliseconds: 1500));
+        write = _landsWhileHeld(
+            slot.upsert(_dictated('dictated-seal-${backend.name}')));
       };
       r.fs.onRename = (String from, String to) async {
         if (sealStarted && !unstick.isCompleted &&
@@ -194,11 +222,11 @@ void main() {
       await Future.doWhile(() async {
         await Future<void>.delayed(const Duration(milliseconds: 10));
         return write == null;
-      }).timeout(const Duration(seconds: 20));
+      }).timeout(const Duration(seconds: 60));
       final bool landed = await write!;
       unstick.complete(); // the late commit publishes now; the put-back after it
       final PendingRetryOutcome out =
-          await press.timeout(const Duration(seconds: 20));
+          await press.timeout(const Duration(seconds: 60));
       final RecordingManifest m = (await r.manifest())!;
       final List<String> trail = DiagLog.instance.snapshot();
 
@@ -208,6 +236,11 @@ void main() {
           'aborted=${trail.where((String l) => l.contains('release_aborted')).toList()}');
       expect(landed, isTrue,
           reason: 'a write waits on a seal for the hold budget at most');
+      // The commit was still stuck when the write landed, so the budget let it
+      // go. How long that budget is stays pinned here, where the 1500 ms limit
+      // on the write used to pin it.
+      expect(TimelineWriteGate.kHoldBudget,
+          lessThanOrEqualTo(const Duration(milliseconds: 500)));
       expect(out, PendingRetryOutcome.failed);
       expect(m.recoveryState, RecoveryQueueState.settledUnverified,
           reason: 'the late settling commit was put back');
@@ -225,12 +258,14 @@ void main() {
       final _CensusSlot slot = _CensusSlot(await _backend(backend, prefs));
       slot.stallAt = last;
       slot.afterRead = true;
-      slot.stall = Future<void>.delayed(const Duration(milliseconds: 300));
+      final Completer<void> proofReads = Completer<void>();
+      addTearDown(() { if (!proofReads.isCompleted) proofReads.complete(); });
+      slot.stall = proofReads.future;
       final Rc3Rig r = await nr137Article(slot);
       final TimelineEntry old = r.rows.first;
 
       final Future<PendingRetryOutcome> press = nr137Press(r);
-      await slot.reached.future.timeout(const Duration(seconds: 20));
+      await _proofHeld(slot, press);
       // The final proof's census has read every store; only keyed reads of
       // timeline rows follow. A cloud merge now saves a pulled copy of a
       // replaced member: nothing left in this proof reads the retry store.
@@ -239,6 +274,7 @@ void main() {
           BlindStoreRemoteBlob(
               id: old.id, seq: 1, ciphertext: 'opaque-envelope', createdAtMs: 0,
               schemaVer: kBlindStoreBlobSchemaVer + 1, deleted: false));
+      proofReads.complete(); // …and only then does the proof go on
       final PendingRetryOutcome out = await press;
 
       // ignore: avoid_print
@@ -263,15 +299,16 @@ void main() {
       final Rc3Rig r = await nr137Article(slot);
       DiagLog.instance.clear();
 
+      final Future<PendingRetryOutcome> pressed = nr137Press(r);
+      await _proofHeld(slot, pressed);
       final Stopwatch spent = Stopwatch()..start();
-      final Future<PendingRetryOutcome?> press = nr137Press(r)
+      final Future<PendingRetryOutcome?> press = pressed
           .then<PendingRetryOutcome?>((PendingRetryOutcome o) => o)
-          // The proof budget is 10 s (`TimelineWriteGate.kProofBudget`).
+          // The proof budget is 10 s (`TimelineWriteGate.kProofBudget`), counted
+          // from the hang: getting there is the machine's time, not the product's.
           .timeout(const Duration(seconds: 25), onTimeout: () => null);
-      await slot.reached.future.timeout(const Duration(seconds: 20));
-      final bool landed = await _landsWithin(
-          slot.upsert(_dictated('dictated-hung-${backend.name}')),
-          const Duration(milliseconds: 1000));
+      final bool landed = await _landsWhileHeld(
+          slot.upsert(_dictated('dictated-hung-${backend.name}')));
       final PendingRetryOutcome? out = await press;
       final int ms = spent.elapsedMilliseconds;
       final List<String> trail = DiagLog.instance.snapshot();

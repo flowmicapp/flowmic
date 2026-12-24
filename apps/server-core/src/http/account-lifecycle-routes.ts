@@ -45,8 +45,10 @@ import {
 import { accountUserFromBearer, type AccountUserVerdict } from './account-auth';
 import { readJsonBody, sendJson } from './console-http';
 import { log } from '../log';
+import { errorPlace } from '../obs/no-text';
 import { errorPayload } from '../errors';
 import type { SessionCloser } from '../socket/session-close';
+import { answering } from './answer';
 
 /**
  * What these two routes need — a STRUCTURAL SUBSET of `ConsoleRoutesDeps`, in
@@ -152,7 +154,7 @@ export function tryHandleAccountLifecycleRoutes(
     } catch (err) {
       log.error('console: GET /api/account/export failed — a settings field could not be decrypted', {
         user_id: who.user.id,
-        message: err instanceof Error ? err.message : String(err),
+        message: errorPlace(err),
       });
       sendJson(res, 500, errorPayload(err));
     }
@@ -196,7 +198,7 @@ export function tryHandleAccountLifecycleRoutes(
     // itself is a person
     // held in a product they were just told they may not use.
     const user = who.user;
-    void (async (): Promise<void> => {
+    answering(res, async (): Promise<void> => {
       const body = await readJsonBody(req);
       const confirmed = checkDeleteConfirmation(body, user);
       if (!confirmed.ok) {
@@ -218,7 +220,7 @@ export function tryHandleAccountLifecycleRoutes(
         retained: result.retained.join(','),
       });
       sendJson(res, 200, result);
-    })();
+    });
     return true;
   }
 

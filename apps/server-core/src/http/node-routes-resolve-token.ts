@@ -31,6 +31,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { isValidTokenShape } from '../auth/token';
 import type { TokenResolution } from '../node/token-rows';
+import { answering } from './answer';
 
 /** The three module-private helpers this route needs from node-routes.ts,
  *  passed in rather than exported and re-imported — same reasoning as
@@ -66,7 +67,7 @@ export function handleResolveTokenRoute(
     sendJson(res, 403, { ok: false, error: 'forbidden' });
     return;
   }
-  void (async (): Promise<void> => {
+  answering(res, async (): Promise<void> => {
     try {
       const body = await readJsonBody(req);
       // Shape-checked HERE as well as on the replica, and the duplication is
@@ -102,5 +103,5 @@ export function handleResolveTokenRoute(
         detail: err instanceof Error ? err.message : String(err),
       });
     }
-  })();
+  });
 }

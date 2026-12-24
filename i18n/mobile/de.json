@@ -604,6 +604,7 @@
     "pairError__16": "'Kopplung abgelaufen — Adresse prüfen'",
     "pairError__17": "'Kopplung fehlgeschlagen — Netz prüfen und erneut versuchen$diag'",
     "pairError__18": "'Dieser Server übernimmt keine Kopplung – neu verbinden und erneut versuchen'",
+    "pairError__19": "'Die kostenlose Testzeit ist im Moment aufgebraucht. Später erneut versuchen oder mit dem eigenen Computer koppeln.'",
     "pairError__2": "'Code abgelaufen — auf dem Computer erneuern'",
     "pairError__3": "'Kopplung über das Cloud-Relais braucht die PCID des Computers. QR-Code auf dem Computer scannen oder die dort gezeigte 9-stellige PCID eingeben.'",
     "pairError__4": "'Kein Computer passt zu dieser PCID — die PCID auf deinem Computer prüfen.'",

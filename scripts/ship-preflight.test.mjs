@@ -76,7 +76,7 @@ import {
 let failures = 0;
 let sectionsRun = 0;
 let skipReason = null;
-const TOTAL_SECTIONS = 11;
+const TOTAL_SECTIONS = 12;
 const section = (title) => { sectionsRun += 1; console.log(`\n=== ${title} ===`); };
 function assertTrue(cond, label) {
   if (cond) console.log(`  PASS  ${label}`);
@@ -422,7 +422,7 @@ try {
 
   // ── §8 ssh credentials come from the deploy env files, not from defaults ──
   //
-  // 2026-09-17, measured: this check reported NY (root@140.82.42.165) as
+  // 2026-09-17, measured: this check reported NY (root@<its address>) as
   // "unreachable or auth refused" while the box was up and about to be deployed
   // to. NY accepts key auth only, with a key named by `FLOWMIC_VPS_SSH_KEY` in
   // the web repo's `deploy/vps.env`; the probe dialled with whatever default
@@ -482,6 +482,58 @@ try {
     assertTrue(r.detail.includes('FLOWMIC_VPS_SSH_KEY'), `the WARN names the variable to go fix (got: ${r.detail})`);
     assertTrue(r.detail.includes('never dialled'), 'the WARN says the host was never contacted, so nobody reads it as a verdict on the host');
     assertTrue(r.detail.includes(ny.keyRaw), 'the WARN quotes the raw spelling, which is the string a human greps for in the env file');
+  }
+
+  // ── §9 NR-395: a child's output can arrive AFTER its `exit` event ──────────
+  section('§9 NR-395: output that arrives after the child exits is still read; a pipe held open for ever is "could not ask", never "clean"; in a checked-out repo that is a FAIL');
+  {
+    // The stand-in child: a node process that leaves a grandchild on the SAME
+    // stdout/stderr and exits at once, so `exit` reaches us before the output
+    // does, every time. `detached` because on Windows a non-detached grandchild
+    // dies with its parent. The grandchild ends itself; nothing is left over.
+    const lateChild = ({ stream = 'stdout', text = '', afterMs = 800, code = 0, first = '' }) => () => {
+      const grandchild = `setTimeout(() => process.${stream}.write(${JSON.stringify(text)}), ${afterMs})`;
+      const parent = `require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(grandchild)}], { stdio: ['ignore', 'inherit', 'inherit'], detached: true, windowsHide: true }).unref(); process.stdout.write(${JSON.stringify(first)}); process.exitCode = ${code};`;
+      return spawn(process.execPath, ['-e', parent], { windowsHide: true });
+    };
+    const holder = (code = 0) => lateChild({ afterMs: 6000, code });
+
+    const dir = makeTempDir('flowmic-nr395-repo-');
+    mkdirSync(join(dir, '.git')); // only the existence check reads it; the "git" is the stand-in
+
+    const late = await checkRepoClean({ name: 'late', dir }, { spawnFn: lateChild({ text: '?? uncommitted.txt\n' }) });
+    assertTrue(late.level === 'FAIL', `dirty paths that arrive after exit ⇒ FAIL (got ${late.level}: ${late.detail})`);
+    assertTrue(late.detail.includes('uncommitted.txt'), 'and the late path is named');
+
+    const t0 = Date.now();
+    const held = await checkRepoClean({ name: 'held', dir }, { spawnFn: holder(), timeoutMs: 1500 });
+    const heldMs = Date.now() - t0;
+    assertTrue(held.level === 'FAIL', `stdout never closes ⇒ FAIL "could not be asked", not PASS and not WARN (got ${held.level}: ${held.detail})`);
+    assertTrue(held.detail.includes('no complete answer within 1500ms'), `and it says why (got: ${held.detail})`);
+    assertTrue(heldMs < 5000, `and it gives up at the limit instead of waiting for the holder (${heldMs}ms)`);
+    assertTrue(held.detail.includes('git status --porcelain') && held.detail.includes('re-run'), `and it says what to do (got: ${held.detail})`);
+
+    const printed = await checkRepoClean({ name: 'printed', dir }, { spawnFn: lateChild({ first: '?? early.txt\n', afterMs: 9000 }), timeoutMs: 3000 });
+    assertTrue(printed.level === 'FAIL' && printed.detail.includes('1 dirty path(s): ?? early.txt'), `dirty paths printed before the limit ⇒ the dirty FAIL with those paths (got ${printed.level}: ${printed.detail})`);
+
+    const broken = await checkRepoClean({ name: 'broken', dir }, { spawnFn: lateChild({ stream: 'stderr', text: 'fatal: drill-reason\n', code: 128 }) });
+    assertTrue(broken.level === 'FAIL' && broken.detail.includes('drill-reason'), `git exits non-zero ⇒ FAIL with its reason (got ${broken.level}: ${broken.detail})`);
+    const silent = await checkRepoClean({ name: 'silent', dir }, { spawnFn: lateChild({ afterMs: 100, code: 3 }) });
+    assertTrue(silent.level === 'FAIL' && silent.detail.includes('exit 3'), `non-zero with nothing on stderr ⇒ FAIL naming the exit code (got ${silent.level}: ${silent.detail})`);
+    const absent = await checkRepoClean({ name: 'absent', dir }, { spawnFn: () => spawn(join(dir, 'no-such-git'), []) });
+    assertTrue(absent.level === 'FAIL' && absent.detail.includes('ENOENT'), `git cannot be started ⇒ FAIL with the error (got ${absent.level}: ${absent.detail})`);
+
+    const target = { label: 'late', host: 'drill.invalid', user: null, keyRaw: null, key: null, hostKey: null };
+    const refused = await probeSsh(target, { spawnFn: lateChild({ stream: 'stderr', text: 'late-reason\n', code: 255 }) });
+    assertTrue(refused.level === 'WARN' && refused.detail.includes('late-reason'), `ssh's late stderr reaches the WARN detail (got: ${refused.detail})`);
+    const reached = await probeSsh(target, { spawnFn: holder(0), timeoutMs: 1500 });
+    assertTrue(reached.level === 'PASS', `ssh exited 0 with its stderr still held ⇒ still judged by the exit code (got ${reached.level}: ${reached.detail})`);
+
+    const table = '[{"ProcessId":7,"ParentProcessId":1,"Name":"a","CommandLine":"a"}]';
+    const procs = await listProcesses({ platform: 'win32', spawnFn: lateChild({ text: table }) });
+    assertTrue(Array.isArray(procs) && procs.length === 1 && procs[0].ProcessId === 7, `the Windows process table that arrives after exit is read (got ${JSON.stringify(procs)})`);
+    const noTable = await listProcesses({ platform: 'win32', spawnFn: holder(), timeoutMs: 1500 });
+    assertTrue(noTable === null, 'a process table that never completes ⇒ null ("could not check"), never an empty list');
   }
 
   // ── formatLine / summarize: pure output-decision helpers ───────────────────

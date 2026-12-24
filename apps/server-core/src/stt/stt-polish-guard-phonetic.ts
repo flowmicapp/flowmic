@@ -44,6 +44,7 @@
 // recording, never as a licence on its own.
 
 import { HAN_PINYIN_TABLE } from './stt-polish-guard-pinyin-data';
+import { TurnMemo } from './turn-memo';
 
 /** The largest normalised distance that still counts as "sounds like".
  *  Measured 2026-12-16 (R1): the 32 distinct mishearings of declared terms in
@@ -122,16 +123,14 @@ const HAN = /\p{Script=Han}/u;
 
 /** Each alternative sound string of `text`, or null when a character is unknown. */
 /** soundKeys is pure and asked for the same words again and again (every
- *  sub-stretch of every term occurrence, every recording): remembered, up to
- *  KEY_CACHE_MAX strings, then forgotten all at once. */
-const KEY_CACHE = new Map<string, readonly string[] | null>();
-const KEY_CACHE_MAX = 20_000;
+ *  sub-stretch of every term occurrence): remembered for one synchronous run
+ *  and no longer, because the words are the speaker's (turn-memo.ts). */
+const KEY_CACHE = new TurnMemo<readonly string[] | null>(20_000);
 
 export function soundKeys(text: string): string[] | null {
   const hit = KEY_CACHE.get(text);
   if (hit !== undefined) return hit === null ? null : [...hit];
   const keys = computeSoundKeys(text);
-  if (KEY_CACHE.size >= KEY_CACHE_MAX) KEY_CACHE.clear();
   KEY_CACHE.set(text, keys);
   return keys === null ? null : [...keys];
 }

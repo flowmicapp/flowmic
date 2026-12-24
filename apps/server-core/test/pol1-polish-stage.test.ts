@@ -13,7 +13,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { log } from '../src/log';
 import { SttSessionBridge } from '../src/engine/stt-session';
 import { SttEngineOrchestrator } from '../src/stt/orchestrator-core';
-import { __resetPolishCacheForTest } from '../src/stt/stt-polish';
 import { PolishTimingTally } from '../src/engine/stt-session-polish-timing';
 import type { AudioSession } from '../src/stt/audio/session';
 import type { SttEngineId, LlmConfig, LlmProtocol } from '@flowmic/protocol';
@@ -62,7 +61,7 @@ const UNMEASURED = ['ctx_chars', 'ctx_pending', 'hold_cap_hit'] as const;
 describe('card POL-1 — the unit a polished final measured, and absent-not-0', () => {
   const infos: { msg: string; fields: Record<string, unknown> }[] = [];
   beforeEach(() => {
-    __resetPolishCacheForTest(); infos.splice(0);
+    infos.splice(0);
     vi.spyOn(log, 'info').mockImplementation((msg: string, fields?: Record<string, unknown>) => { infos.push({ msg, fields: fields ?? {} }); });
   });
   afterEach(() => vi.restoreAllMocks());

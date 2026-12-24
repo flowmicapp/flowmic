@@ -40,6 +40,7 @@ import { stopRecording, handleAutoStop, emitTerminalFinal, type TerminalHost } f
 import { silentEmptyFinalError, vendorNoAudioIsOurSilence } from './empty-final-verdicts';
 import { coldOpenErrorVerdict } from './cold-open-verdict';
 import { segmentDurationMs as segmentDurationAccountMs } from './segment-duration-account';
+import { errorPlace } from '../obs/no-text';
 import { SegmentPauseAccount } from './segment-pause'; import { cutPointFacts, type LastFlushFacts, type CutPointFacts } from './cut-log'; // one line: a mobile test cites a coordinate below
 import { LegFacts } from './leg-facts'; import { ClosedRunTail } from './pause-cut-boundary'; import { OverdueCut, OVERDUE_HOLD_GRACE_MS, type OverdueCandidate } from './overdue-cut'; import { OpenSeamCarry } from './seam-artifact'; // one line: a test cites a coordinate below (coordinate-anchors)
 
@@ -385,7 +386,7 @@ export class SttEngineOrchestrator extends EventEmitter {
     this.voiceBytesCaptured += c.payload.length; this.heard.noteAccepted(c.seq); // RC-Q: the gate's one reading
     const legBytesBefore = this.legFedBytes;
     if (this.engine && this.engine.state === 'open') {
-      try { this.engine.push(c.payload, c.ts_ms); this.engineFedBytes += c.payload.length; this.legFedBytes += c.payload.length; this.sessionFedBytes += c.payload.length; this.heard.noteFed(c.seq, c.payload.length, this.legFedBytes / PCM_BYTES_PER_MS); this.heard.settle(this.engine.ackedAudioMs); this.lastEngineFedSeq = Math.max(this.lastEngineFedSeq, c.seq); this.unheardVoice = false; this.idle.arm(); } catch (err) { console.error('[SttEngineOrchestrator] pushChunk engine.push error (reconnect ladder will handle):', err); }
+      try { this.engine.push(c.payload, c.ts_ms); this.engineFedBytes += c.payload.length; this.legFedBytes += c.payload.length; this.sessionFedBytes += c.payload.length; this.heard.noteFed(c.seq, c.payload.length, this.legFedBytes / PCM_BYTES_PER_MS); this.heard.settle(this.engine.ackedAudioMs); this.lastEngineFedSeq = Math.max(this.lastEngineFedSeq, c.seq); this.unheardVoice = false; this.idle.arm(); } catch (err) { console.error('[SttEngineOrchestrator] pushChunk engine.push error (reconnect ladder will handle):', errorPlace(err)); }
       if (this.legFedBytes > legBytesBefore) this.legFacts.noteLegChunk(c.seq, this.legFedBytes / PCM_BYTES_PER_MS); // RC-4 overdue
       // card NR-60 — AFTER the feed, because the number it reads is「what this
       // leg has been handed」and this chunk is part of it.
@@ -594,7 +595,7 @@ export class SttEngineOrchestrator extends EventEmitter {
       this.boundHandlers = null;
     }
     this.heard.endLeg(engine.ackedAudioMs); this.engine = null; // RC-Q: count what this leg answered; the rest is owed to a replay
-    try { await engine.close(); } catch (err) { console.error('[SttEngineOrchestrator] closeEngine engine.close error:', err); }
+    try { await engine.close(); } catch (err) { console.error('[SttEngineOrchestrator] closeEngine engine.close error:', errorPlace(err)); }
   }
 
   /** flush race. offlineAccum + onlineDraft folded. Streaming default 5s floor

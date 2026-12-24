@@ -13,7 +13,7 @@ import type { GuardOpts } from '../src/stt/stt-polish-guard';
 import { checkMeaningPreserved, diffChars } from '../src/stt/stt-polish-guard';
 import { declaredTermUnits, type UnitHunk } from '../src/stt/stt-polish-guard-termunits';
 import { isOrdinaryWord } from '../src/stt/stt-polish-guard-ordinary';
-import { __resetPolishCacheForTest, polishFinalText } from '../src/stt/stt-polish';
+import { polishFinalText } from '../src/stt/stt-polish';
 import { resolvePolishDep } from '../src/engine/stt-factory';
 import { createDbConnection } from '../src/db/connection';
 import { deriveKey } from '../src/auth/crypto';
@@ -242,7 +242,6 @@ describe('declared wrong forms are wired from the session to the guard', () => {
     yield { kind: 'done' as const, full: OUT, finish_reason: 'stop', usage: { tokens_in: 10, tokens_out: 5 } };
   };
   beforeEach(() => {
-    __resetPolishCacheForTest();
     for (const level of ['info', 'warn', 'error'] as const) vi.spyOn(log, level).mockImplementation(() => {});
   });
   afterEach(() => { vi.restoreAllMocks(); });
@@ -259,7 +258,6 @@ describe('declared wrong forms are wired from the session to the guard', () => {
     expect(armed.deps.declaredForms).toEqual(forms('Certum', ['证书商']));
     const withForms = await polishFinalText(RAW, cfg, { ...armed.deps, streamerFor: model as never });
     expect(withForms.applied).toBe(true);
-    __resetPolishCacheForTest();
     const { declaredForms: _dropped, ...without } = armed.deps;
     const refused = await polishFinalText(RAW, cfg, { ...without, streamerFor: model as never });
     expect(refused.applied).toBe(false);

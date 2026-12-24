@@ -87,7 +87,8 @@ extension PttSessionPair on PttSession {
           entry.payload.shortCode != null &&
           entry.payload.pcid == null &&
           '$e'.contains('CERTIFICATE_VERIFY_FAILED')) {
-        diag('pair.cert_unverified', <String, Object?>{'dial': dial});
+        // The host only: this address was typed by hand and may carry more.
+        diag('pair.cert_unverified', <String, Object?>{'host': Uri.tryParse(dial)?.host});
         return const PairResult(ok: false, error: kConnectFailedCertUnverified);
       }
       // No silent failure: with more than one address in play, 「无法连接到电脑」
@@ -260,7 +261,7 @@ extension PttSessionPair on PttSession {
     // same origin the page itself dials (web-room-routes.ts `relayWsOrigin`),
     // so there is no hop to make. Design §1/§3.
     if (ephemeral) {
-      diag('pair.ephemeral', <String, Object?>{'pc_id': session.pcId, 'pc_name': session.pcName});
+      diag('pair.ephemeral', <String, Object?>{'pc_id': session.pcId});
       return const PairResult(ok: true, session: null);
     }
     reconnect.start();

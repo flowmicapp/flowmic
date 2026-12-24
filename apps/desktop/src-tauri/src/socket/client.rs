@@ -32,7 +32,6 @@ use rust_socketio::client::Client;
 use rust_socketio::{ClientBuilder, Payload, TransportType};
 use serde_json::Value;
 
-use crate::error_codes;
 use crate::events;
 use crate::focus::{self, FocusStateMachine};
 use crate::forensic;
@@ -49,10 +48,9 @@ use crate::socket::refusal::AuthFailureHook;
 use crate::socket::reconcile::Reconciler;
 use crate::socket::session_stop;
 use crate::socket::speak_liveness::SpeakLiveness;
-use crate::socket::inject_ops::{run_inject, TargetIntent};
 use crate::socket::session_stop::Admit;
 use crate::socket::dialed::{Dialed, DialedParts};
-use crate::socket::{control_key, presence, row_transit, wire};
+use crate::socket::{control_key, inject_request, presence, wire};
 
 pub(in crate::socket) type SharedFsm = Arc<Mutex<FocusStateMachine>>;
 pub(in crate::socket) type SharedDeadline = Arc<Mutex<Option<Instant>>>;
@@ -585,126 +583,22 @@ pub fn dial(config: SocketConfig, admit: Option<Admit>) -> Result<Dialed, Box<ru
     builder = fanout::on_capsule_audio_edges(builder, bridge.clone(), gate.clone(), empty_final.clone());
 
     // ── inject:request → dedup → FSM target → pipeline → truthful result ──
-    {
-        let allow = allowlist.clone();
-        let fsm_i = fsm.clone();
-        let dl_i = lock_deadline.clone();
-        let dedup_i = deduper.clone();
-        let br_i = bridge.clone();
-        let g_i = gate.clone();
-        builder = builder.on(events::INJECT_REQUEST, move |payload, socket| {
-            // GA-28/GA-29: only the capsule owner's channel may type into this
-            // machine. A non-primary inject is REFUSED, not silently swallowed —
-            // the truthful `inject:result` below is what the phone acts on, and a
-            // missing result would leave its entry stuck 「投递中」("delivering") forever.
-            if !g_i.open() {
-                if let Payload::Text(vals) = &payload {
-                    if let Some((obj, req)) = wire::first_arg(vals)
-                        .and_then(|o| wire::parse_inject_request(o).map(|r| (o, r)))
-                    {
-                        // `mode` is a required enum of three delivery PATHS and
-                        // none of them describes「什么都没试」("nothing was even
-                        // attempted"). The truth is carried
-                        // by ok:false + the error code; the token only has to keep
-                        // the server's mapping honest — `cached` would be read as
-                        // 「已缓存，可补投」("cached, can be re-delivered") (a lie: nothing was kept), so anything
-                        // NOT `cached` is the correct choice and it maps to
-                        // status='failed' in relay.handler. ⚠️ Correction (card F2, 卡
-                        // F2): the last sentence originally read
-                        // 「the mobile displays none of it」, which grep disproves —
-                        // the mobile once used it to judge
-                        // 「未投递 vs 待投递」("not delivered vs. pending delivery"),
-                        // violating an owner ruling. **A placeholder — downstream must
-                        // not treat it as a criterion.**
-                        // 🔴 IJ-01 — the `FocusObservation::default()` below is a
-                        // RULING, not a gap: an ADMISSION refusal has not looked at a
-                        // single window, so naming one would invent a place (same
-                        // error the RV-83 branch refuses to make in inject_ops.rs).
-                        let refused = wire::build_inject_result(
-                            false,
-                            "sendinput",
-                            Some(error_codes::INJECT_NOT_PRIMARY),
-                            None,
-                            "",
-                            &req,
-                            wire::FocusObservation::default(),
-                        );
-                        forensic::record(
-                            "admission",
-                            &format!(
-                                "inject:request REFUSED — channel not primary (request_id={:?})",
-                                req.request_id
-                            ),
-                        );
-                        // Ruling two (裁定二) — a REFUSAL is still a result, so it is still a row.
-                        // The message reached this PC and was not typed into it, and
-                        // 「时间线＝投递到这台 PC 的所有消息」("timeline = every
-                        // message delivered to this PC") (owner 2026-07-30 ①).
-                        row_transit::mint_row(&br_i, my_channel, obj, &req, Some(refused.clone()));
-                        let _ = socket.emit(events::INJECT_RESULT, refused);
-                    }
-                }
-                return;
-            }
-            // owner 2026-07-29:「其它几次都返回：电脑没有回应」("the other times
-            // it all came back: the computer did not respond"). That message is the
-            // phone's 20 s watchdog, i.e. THIS machine never answered — and until
-            // now nothing recorded whether the frame even arrived, so 「没到桌面」
-            // ("didn't reach the desktop")
-            // and 「到了但被丢掉」("arrived but was dropped") were indistinguishable in the record. Every
-            // arrival is now stamped BEFORE any decision, and each of the two
-            // silent drops below says so.
-            let Payload::Text(vals) = payload else {
-                forensic::record(
-                    "inject",
-                    "inject:request arrived as a NON-TEXT payload — dropped with no result",
-                );
-                return;
-            };
-            let Some(obj) = wire::first_arg(&vals) else {
-                forensic::record("inject", "inject:request arrived EMPTY — dropped with no result");
-                return;
-            };
-            let src = obj.get("source").and_then(Value::as_str).unwrap_or("?");
-            let rid = obj.get("request_id").and_then(Value::as_str).unwrap_or("-");
-            let bytes = obj.get("image_b64").and_then(Value::as_str).map_or(0, str::len);
-            forensic::record(
-                "inject",
-                &format!("inject:request ARRIVED source={src} request_id={rid} image_b64_chars={bytes}"),
-            );
-            let Some(req) = wire::parse_inject_request(obj) else {
-                forensic::record(
-                    "inject",
-                    "inject:request UNPARSEABLE (no `text` field?) — dropped with no result",
-                );
-                return;
-            };
-            // Ruling one (裁定一) — THE ROW IS MINTED HERE, AFTER the pipeline
-            // resolved, so it is
-            // born carrying the true (真) verdict and the 「还没等到判决」
-            // ("hasn't gotten a verdict yet") row is never created
-            // (socket::row_transit, which also records the dedup case). Minting is
-            // wired INTO the expression that produces the result so the two cannot
-            // drift apart; None = an INJ-1 duplicate → no result frame AND no row.
-            let Some(minted) = row_transit::mint_row(
-                &br_i,
-                my_channel,
-                obj,
-                &req,
-                // A FRAME asked for this, so the destination is the program the
-                // user is in RIGHT NOW — and if that is FlowMic there is none.
-                run_inject(&req, &allow, &fsm_i, &dl_i, &dedup_i, TargetIntent::LiveForeground),
-            ) else {
-                return;
-            };
-            // Truth to the frontend (the capsule renders just_injected; the timeline
-            // stamps the row's delivery target — 07 §4/§9) and then to the server
-            // (A-58). The BRIDGE copy carries three client-local stamps that the wire
-            // frame must not; `row_transit::forward_verdict` states why each exists.
-            row_transit::forward_verdict(&br_i, my_channel, &req, &minted);
-            let _ = socket.emit(events::INJECT_RESULT, minted.result);
-        });
-    }
+    // Whole handler moved VERBATIM to socket/inject_request.rs (800-line cap).
+    // The handles are cloned Arcs, not copies of the state (see InjectHandles): a local
+    // re-inject runs on the same four.
+    let inject = InjectHandles {
+        allowlist: allowlist.clone(),
+        fsm: fsm.clone(),
+        lock_deadline: lock_deadline.clone(),
+        deduper: deduper.clone(),
+    };
+    builder = inject_request::on_inject_request(
+        builder,
+        inject.clone(),
+        gate.clone(),
+        bridge.clone(),
+        my_channel,
+    );
 
     // ── control:key → six-key map (unknown → CONTROL_UNKNOWN_KIND) ──
     // Whole handler moved VERBATIM to socket/control_key.rs (800-line cap, the
@@ -758,14 +652,8 @@ pub fn dial(config: SocketConfig, admit: Option<Admit>) -> Result<Dialed, Box<ru
         mobile_count,
         connected,
         pairing,
-        // The SAME four handles the `inject:request` handler closed over above —
-        // cloned Arcs, not copies of the state (see InjectHandles).
-        inject: InjectHandles {
-            allowlist: allowlist.clone(),
-            fsm: fsm.clone(),
-            lock_deadline: lock_deadline.clone(),
-            deduper: deduper.clone(),
-        },
+        // The SAME four handles the `inject:request` handler closed over above.
+        inject,
         fsm,
         lock_deadline,
         session_bridge,

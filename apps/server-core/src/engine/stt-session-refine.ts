@@ -31,6 +31,7 @@ import { shouldRefine } from '../stt/stt-refine';
 import { refineFinalText } from '../stt/stt-refine-llm';
 import { trace, traceEnabled, tracedText } from '../trace/pipeline-trace';
 import { log } from '../log';
+import { errorPlace } from '../obs/no-text';
 import { guardFamily } from '../obs/polish-telemetry';
 
 /** What one second pass needs from the bridge — parameters rather than `this.`
@@ -143,6 +144,6 @@ export function kickRefine(
     // → onFatal → graceful close → exit, so a rejection escaping this detached
     // task would take the relay down for every online user.
     .catch((err) => log.error('stt.refine delivery failed unexpectedly — the delivered text stands', {
-      error: err instanceof Error ? err.message : String(err),
+      error: errorPlace(err),
     }));
 }

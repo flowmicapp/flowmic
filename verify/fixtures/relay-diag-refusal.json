@@ -1,0 +1,10 @@
+{
+  "what": "The answer of the cloud relay to POST /api/diag/mobile (NR-375, 2026-12-22). The relay takes no phone diagnostics. Status 503 is the only one that makes the PUBLISHED phone apps (0.3.122 to 0.5.6) say so in words; any other status is shown as 'the computer refused it' with the raw answer.",
+  "readers": [
+    "apps/server-core/test/http-access-control.test.ts (the relay really answers this)",
+    "apps/server-core/test/health-db-probe-wiring.test.ts (a real server on a real socket)",
+    "apps/mobile/test/diag_relay_refusal_sheet_test.dart (the phone's own code and screen, given this)"
+  ],
+  "status": 503,
+  "body": { "ok": false, "error": "DIAG_NO_SINK" }
+}

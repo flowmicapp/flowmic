@@ -19,9 +19,22 @@
 
 pub mod app_learning;
 pub mod clipboard_confirm;
-/// ONE RULE: may the paste hand the user's clipboard back yet? Split from
-/// `clipboard_confirm` because 2026-08-22 was one answer serving two questions.
-pub mod clipboard_hold;
+/// The paste on Windows (0.5.11): the two rules, the boxes that have shown a text of ours, the
+/// window it goes to, the thread that owns the clipboard, and the paste itself.
+pub(crate) mod paste_rules;
+pub(crate) mod boxes_seen;
+#[cfg(target_os = "windows")]
+mod target_window;
+/// Tested on every platform; only Windows asks.
+#[cfg(any(target_os = "windows", test))]
+mod person_keys;
+#[cfg(target_os = "windows")]
+mod clipboard_owner;
+/// Before the key, for a program that sends the clipboard to another computer (RustDesk).
+#[cfg(target_os = "windows")]
+mod clipboard_far;
+#[cfg(target_os = "windows")]
+pub(crate) mod clipboard_deliver;
 /// What a PASTE means — `map_clipboard_outcome` / `map_image_outcome` /
 /// `receipt_phrase`, split out of `pipeline.rs` at the 800-line cap. Same cut
 /// `sendinput_outcome.rs` makes for the typing path: the act stays in the
@@ -36,6 +49,8 @@ pub(crate) mod delivery_test_sink;
 pub mod field_check;
 pub mod gate;
 pub mod image;
+/// Key events for `SendInput`, with their scan codes (NR-391).
+pub(crate) mod key_input;
 /// MAC-05 / MAC-06: the macOS implementations behind the platform-neutral seams
 /// (NSPasteboard save/write/restore, the CGEvent ⌘V, and the two OS reads that
 /// decide whether a synthetic keystroke can be delivered at all). No new stage and
@@ -82,6 +97,7 @@ pub mod target_probe;
 /// text predicate and not an app list or an IME probe.
 pub mod text_dispatch;
 pub mod text_route;
+pub mod typed_text;
 pub mod uipi;
 /// D-MKT-2 (2026-11-05): which chord a Linux X11 paste presses — terminal
 /// emulators paste on Ctrl+Shift+V, not Ctrl+V. Pure and compiled everywhere so

@@ -28,6 +28,7 @@ import { defaultEngineFactory, userDialTarget, withUserEndpointDial } from '../s
 import { STT_ROUTINGS_KEY } from '../settings/provenance';
 import { probeStt, type ProbeResult } from './probe-routes';
 import type { RegisterRateLimiter } from '../auth/register-rate-limit';
+import { answering } from './answer';
 
 export interface ByokRoutesDeps {
   auth: AuthService;
@@ -91,7 +92,7 @@ export function tryHandleByokRoutes(
     }
     if (refuseRestricted(res, deps, who.userId)) return true;
     if (refuseUnverified(res, deps, who.userId)) return true;
-    void (async (): Promise<void> => {
+    answering(res, async (): Promise<void> => {
       const body = await readJsonBody(req);
       const routings = body.routings;
       const wellFormed = Array.isArray(routings)
@@ -107,7 +108,7 @@ export function tryHandleByokRoutes(
         deps.settings.write(who.userId, BYOK_ENABLED_KEY, body.enabled);
       }
       sendJson(res, 200, { ok: true, ...editorPayload(deps, who.userId, stamped) });
-    })();
+    });
     return true;
   }
 
@@ -126,7 +127,7 @@ export function tryHandleByokRoutes(
       return true;
     }
     deps.byokTestLimiter.record(who.userId);
-    void (async (): Promise<void> => {
+    answering(res, async (): Promise<void> => {
       const body = await readJsonBody(req);
       const routing = body.routing;
       if (routing === null || typeof routing !== 'object' || Array.isArray(routing)) {
@@ -167,7 +168,7 @@ export function tryHandleByokRoutes(
       // any other failure reads this field, not the English `message`.
       const redirectTo = dial.refusedRedirectTo;
       sendJson(res, 200, !result.ok && redirectTo !== null ? { ...result, redirect_to: redirectTo } : result);
-    })();
+    });
     return true;
   }
 

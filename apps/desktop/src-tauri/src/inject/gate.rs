@@ -14,7 +14,8 @@
 /// StackHash both times, immediately after a re-inject from the phone's history
 /// menu. Two overlapping injections is the condition that makes that reachable:
 ///
-///   · `clipboard_confirm::win::PENDING` is a single process-wide slot holding
+///   · `clipboard_confirm::win::PENDING` was a single process-wide slot holding (until 0.5.11;
+///     the thread in `clipboard_owner.rs` owns the table now and takes one text at a time)
 ///     the format table the WM_RENDERFORMAT handler serves. A second paste
 ///     overwrites it while the first is still armed, so one run's window can be
 ///     asked to render another run's data — and the HGLOBAL ownership handoff to
@@ -37,6 +38,10 @@
 /// Serialising here (rather than at each call site) means no future caller can
 /// reintroduce the race by not knowing about it — and the local re-inject is precisely such
 /// a caller: it inherits the gate without having to know it exists.
+///
+/// Since 0.5.11 the user's clipboard on Windows goes back AFTER this gate is free again
+/// (`clipboard_owner.rs`). The next injection waits for the text before it inside the gate
+/// (`clipboard_deliver::not_yet`), so there is still never a second one half way.
 ///
 /// Held across the whole pipeline including the confirmation waits. That is the
 /// point: an injection is a physical act on one focused window, and doing two at

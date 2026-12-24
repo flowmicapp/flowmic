@@ -390,8 +390,8 @@ const started = [];
 let failed = 0;
 process.on('SIGINT', async () => { for (const r of started) await r.stop(); process.exit(130); });
 
-// 🔴 ONE RELAY PROCESS PER DISTINCT ITEM TEXT. server-core caches polish
-// results in process (stt.polish.timing outcome 'cache_hit', measured on the
+// 🔴 ONE RELAY PROCESS PER DISTINCT ITEM TEXT. server-core kept polish
+// results in process until 2026-12-22, and an older build can still be run here (stt.polish.timing outcome 'cache_hit', measured on the
 // first smoke run: the second scenario of the same item came back in 0 ms
 // without an LLM call). A worker therefore restarts its relay before it would
 // run an item that process has already heard, so every polish in the report

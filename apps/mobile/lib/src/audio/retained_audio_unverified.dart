@@ -38,7 +38,7 @@ Future<bool> _markUnverified(
       'session': session,
       'segment': idx,
       'skipped_in_memory': true,
-      'error': '$e',
+      'error': diagFault(e),
     });
     return false;
   }

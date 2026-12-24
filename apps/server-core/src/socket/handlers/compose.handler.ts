@@ -24,8 +24,10 @@ import { type ComposeStartArgs, composeRequestArg, readComposeUsage, readCompose
 import { errorPayload } from '../../errors';
 import { focusCategoryArg } from '../../compose/app-category';
 import type { VerificationGraceGuard } from '../../auth/verification-grace';
+import type { ComposeTrialGate } from '../../bootstrap-web-room-deps';
 import { ComposeTiming } from '../../obs/compose-timing';
 import { log } from '../../log';
+import { errorPlace } from '../../obs/no-text';
 import { getAuth, getRoomUuid, safeAck, setSessionPrefs } from '../wire';
 import { isIntegratorSession, principalRefOf, type PcRoomReader } from './audio-metering';
 
@@ -50,6 +52,9 @@ export interface ComposeHandlerDeps {
   /** card EMB-15 — the room-kind reader `audio.handler.ts` uses; absent ⇒ no
    *  integrator refusal (pre-EMB-15 behaviour). Production wires the same one. */
   pcRoom?: PcRoomReader;
+  /** What a visitor without an account may send from a trial room. Absent ⇒ no
+   *  limit; bootstrap wires it on every server. */
+  trialGate?: ComposeTrialGate;
 }
 
 /** 🔴 Card F3 defect ③ — the echo for a frame we refused BEFORE parsing it.
@@ -242,6 +247,29 @@ export function registerComposeHandlers(socket: Socket, deps: ComposeHandlerDeps
       return safeAck(ack, e);
     }
 
+    // The limits of a visitor without an account in a trial room (docs/rebuild/22
+    // §4.3); null for everybody else. The last question before the model, because
+    // `refusal: null` means the call has been counted.
+    // No `usage_events` row: that row says whose QUOTA refused, and here none did.
+    // The phone renders the code (compose_strings.dart `aiErrorCode`); the numbers
+    // are for the log.
+    let trial: ReturnType<ComposeTrialGate['admit']> = null;
+    try {
+      trial = deps.trialGate?.admit(auth, parsed.data) ?? null;
+    } catch (err) {
+      // It could not be counted, so the model is not asked; the visitor is answered.
+      const e = errorPayload(err);
+      log.error('trial compose could not be counted', { error: errorPlace(err) });
+      socket.emit('compose:error', { code: e.error, message: e.message ?? 'trial limit could not be read', ...echo });
+      return safeAck(ack, e);
+    }
+    if (trial !== null && trial.refusal !== null) {
+      log.warn('trial compose refused', { ...trial.refusal });
+      const message = `trial limit: ${trial.refusal.rule}`;
+      socket.emit('compose:error', { code: 'QUOTA_EXCEEDED', message, ...echo });
+      return safeAck(ack, { error: 'QUOTA_EXCEEDED', message });
+    }
+
     // AUD-2 P1 — declared outside the try so the catch block can still read it.
     // `undefined` here means "the vendor was never called" (EngineNotWiredError
     // fires before this line), which is exactly the case the usage commit below
@@ -259,7 +287,10 @@ export function registerComposeHandlers(socket: Socket, deps: ComposeHandlerDeps
       // (compose/index.ts `createComposeFactory`, `args.focusCategory`).
       const declared = focusCategoryArg(parsed.data);
       const roomUuid = getRoomUuid(socket);
-      const processName = roomUuid && !declared.focusCategory ? deps.store.getFocusProcess(roomUuid) : undefined;
+      // A trial room's far end is a web page, not a program (it reports 'web'). Its
+      // name is not read there: whoever holds the room could put any text of any
+      // length in it, and each new name may start an inference call nobody counted.
+      const processName = roomUuid && !declared.focusCategory && trial === null ? deps.store.getFocusProcess(roomUuid) : undefined;
       orchestrator = deps.composeFactory({
         userId: auth.userId,
         task: parsed.data.task,
@@ -364,7 +395,7 @@ export function registerComposeHandlers(socket: Socket, deps: ComposeHandlerDeps
         // a send. The rule name is real developer context and is never empty.
         socket.emit('compose:error', {
           code: err.code,
-          message: `${err.rule}: ${err.detail}`,
+          message: `${err.rule}: ${err.detail.forWire()}`,
           ...echo,
         });
         return safeAck(ack, { error: err.code, message: err.rule });

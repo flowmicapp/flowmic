@@ -39,6 +39,8 @@
 import type { Socket } from 'socket.io';
 import { RateGate } from '../error-handling';
 import { log } from '../log';
+import { errorPlace } from '../obs/no-text';
+import { eventNameForLog } from './handshake-client';
 import { getAuth, safeAck } from './wire';
 
 /** The POSITIVE allowlist — docs/rebuild vol. 09 §5 verbatim: the grant handshake's request
@@ -85,11 +87,11 @@ export function installWebAllowlist(socket: Socket): void {
       } else {
         const suppressed = refusalLogGate.tryAcquire();
         if (suppressed !== null) {
-          // Event name + socket id only — NEVER the payload (it could carry
-          // anything a hostile page put there; the privacy rule is
+          // Event name + socket id only — NEVER the payload, and the name only
+          // when it is one of ours: the page chooses both (the privacy rule is
           // error-handling.ts's, applied to the same kind of line).
           log.warn('web allowlist: refused an ack-less event from a web socket', {
-            event: typeof eventName === 'string' ? eventName : typeof eventName,
+            event: eventNameForLog(eventName),
             socketId: socket.id,
             suppressedSinceLastLine: suppressed,
           });
@@ -100,7 +102,7 @@ export function installWebAllowlist(socket: Socket): void {
       // into socket.io's uncaught dispatch path and never fail open.
       log.error('web allowlist: middleware failed — frame refused', {
         socketId: socket.id,
-        error: err instanceof Error ? err.message : String(err),
+        error: errorPlace(err),
       });
     }
   });

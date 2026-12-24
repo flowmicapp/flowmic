@@ -35,7 +35,7 @@ Future<Set<int>?> _coveredSegments(RetainedAudioStore store, String session) asy
     }
   } on Object catch (e) {
     diag('audio.retained.covered_unreadable',
-        <String, Object?>{'session': session, 'error': '$e'});
+        <String, Object?>{'session': session, 'error': diagFault(e)});
     return null;
   }
   diag('audio.retained.covered_unparseable', <String, Object?>{'session': session});
@@ -87,7 +87,7 @@ Future<bool> _recordCoveredNow(
     return true;
   } on Object catch (e) {
     diag('audio.retained.covered_write_failed',
-        <String, Object?>{'session': session, 'error': '$e'});
+        <String, Object?>{'session': session, 'error': diagFault(e)});
     return false;
   }
 }
@@ -102,7 +102,7 @@ Future<void> _clearCoveredNow(RetainedAudioStore store, String session) async {
       if (await x.exists()) await x.delete();
     } on Object catch (e) {
       diag('audio.retained.covered_clear_failed',
-          <String, Object?>{'session': session, 'error': '$e'});
+          <String, Object?>{'session': session, 'error': diagFault(e)});
     }
   }
 }

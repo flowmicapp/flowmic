@@ -483,10 +483,17 @@ describe('mobile:pair rate limit (real server)', () => {
     return reg.short_code;
   }
 
-  /** A code guaranteed NOT to be the active one (so the resolve misses). */
-  function wrongCode(active: string): string {
-    const n = (Number(active) + 1) % 10000;
-    return String(n).padStart(4, '0');
+  /** A code no PC on this server holds, so the resolve certainly misses. It asks
+   *  the table the server resolves against. "This PC's code plus one" was a
+   *  guess: twice in ten thousand it was the live code of a PC an earlier test
+   *  had registered here, the answer was that PC's and not a miss, and the
+   *  budgets below never filled (NR-385). */
+  function wrongCode(): string {
+    for (let n = 0; n < 10_000; n++) {
+      const code = String(n).padStart(4, '0');
+      if (server.db.pcs.listByShortCode(code).length === 0) return code;
+    }
+    throw new Error('every 4-digit code is taken');
   }
 
   beforeAll(async () => {
@@ -512,7 +519,7 @@ describe('mobile:pair rate limit (real server)', () => {
 
   it('locks a single socket after the free budget, then a fresh phone still pairs', async () => {
     const code = await registerPc('PC-backoff', 'inst-backoff-000000000000000');
-    const bad = wrongCode(code);
+    const bad = wrongCode();
     const attacker = await connect();
 
     // The free budget of misses each fail HONESTLY with PAIR_INVALID_CODE.
@@ -535,8 +542,8 @@ describe('mobile:pair rate limit (real server)', () => {
   it('trips the per-IP cap across many sockets from one host', async () => {
     // Fresh code; spread wrong guesses across DISTINCT sockets so the per-socket
     // backoff never fires — only the shared-IP window is exercised.
-    const code = await registerPc('PC-ip', 'inst-ip-cap-00000000000000000');
-    const bad = wrongCode(code);
+    await registerPc('PC-ip', 'inst-ip-cap-00000000000000000');
+    const bad = wrongCode();
     // The prior test already put failures on this IP; keep pushing across new
     // sockets until a fresh socket is IP-blocked before its own free budget.
     let blocked = false;

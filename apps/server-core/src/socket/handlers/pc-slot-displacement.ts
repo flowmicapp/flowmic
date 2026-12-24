@@ -11,6 +11,7 @@
 
 import type { Socket } from 'socket.io';
 import { log } from '../../log';
+import { errorPlace } from '../../obs/no-text';
 
 // F-3 Fix#2 — CONSUME `joinPc`'s `previous`. Both legs below used to throw it
 // away, and that discard IS the defect: `RoomStore.joinPc` REPLACES the room's
@@ -74,6 +75,6 @@ export const dropDisplacedPc = (roomUuid: string, previous: Socket | null, curre
     });
     previous.disconnect(true);
   } catch (err) {
-    log.error('pc slot displacement: disconnect failed', { room_uuid: roomUuid, err: String(err) });
+    log.error('pc slot displacement: disconnect failed', { room_uuid: roomUuid, err: errorPlace(err) });
   }
 };

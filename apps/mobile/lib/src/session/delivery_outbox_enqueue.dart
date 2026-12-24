@@ -285,7 +285,7 @@ Future<OutboxItem?> _admit(
       } on Object catch (e) {
         diag('outbox.first_frame_threw', <String, Object?>{
           'request_id': item.requestId,
-          'error': e.toString(),
+          'error': diagFault(e),
         });
         out = false;
       } finally {

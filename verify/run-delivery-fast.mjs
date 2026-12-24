@@ -258,11 +258,13 @@ export const LANES = [
     name: 'VITEST',
     limitS: 860,
     limitBasis: '4 x 215 s: lane-f fast gate on dev-vm-11, 2026-12-16 (VITEST.log created/last written); that run went red in server-tests, so a full run is longer than this basis',
-    why: 'five vitest projects; each already spawns its own workers, so stacking them would oversubscribe the box',
+    why: 'five vitest projects, server-core a second time on the Node of the production relays; each already spawns its own workers, so stacking them would oversubscribe the box',
     steps: [
       vitest('verify:protocol-tests', '@flowmic/protocol'),
       vitest('verify:i18n-web-tests', '@flowmic/i18n-web'),
       vitest('verify:server-tests', '@flowmic/server-core'),
+      // Re-run whole, never file by file: see the header of the script.
+      { ...pnpm('verify:server-tests:production-node'), rerun: stepRerun },
       vitest('verify:desktop-tests', '@flowmic/desktop'),
       { ...pnpm('verify:linux-copy-render'), rerun: stepRerun },
     ],

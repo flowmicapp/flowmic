@@ -323,6 +323,8 @@ async function seedAccount(email: string): Promise<Seeded> {
      VALUES ('anon-long-gone','2026-08',1.5,0,0,'2026-08-15T00:10:00.000Z',
              '2026-08-17T00:00:00.000Z')`,
   ).run();
+  db.trialComposeCalls.add('anon-long-gone', 'anon-long-gone', '2026-08-15');
+  db.raw.prepare("INSERT OR IGNORE INTO trial_speech_days (day, ms) VALUES ('2026-08-15', 90000)").run();
   // A paid one-time service for THIS account. Unlike site_daily_counts above it
   // does name the user — which is precisely why its survival is worth asserting:
   // the row is attributable, it is retained anyway, and the reason is that money
@@ -412,6 +414,9 @@ function countsFor(userId: string, pcId: string): Record<string, number> {
     // only an ANONYMOUS identity ever has a row here, and this fixture's account
     // is a real one. See the exemption in the census case below.
     trial_ledger: rowsFor('trial_ledger', 'anon_user_id', userId),
+    trial_presses: rowsFor('trial_presses', 'anon_user_id', userId),
+    trial_room_phones: rowsFor('trial_room_phones', 'page_user_id', userId),
+    trial_unchecked: rowsFor('trial_unchecked', 'anon_user_id', userId),
     billing_events: rowsFor('billing_events', 'user_id', userId),
     // Named per-account on purpose, not table-wide: this row CAN be attributed
     // to the deleted user, and the assertion that matters is that it survives
@@ -436,6 +441,12 @@ function countsFor(userId: string, pcId: string): Record<string, number> {
     // account and is asserted in the cascade half of this test.
     usage_records_archive: (
       db.raw.prepare('SELECT COUNT(*) AS n FROM usage_records_archive').get() as { n: number }
+    ).n,
+    trial_speech_days: (
+      db.raw.prepare('SELECT COUNT(*) AS n FROM trial_speech_days').get() as { n: number }
+    ).n,
+    trial_compose_calls: (
+      db.raw.prepare('SELECT COUNT(*) AS n FROM trial_compose_calls').get() as { n: number }
     ).n,
     paddle_subscription_tombstones: (
       db.raw.prepare('SELECT COUNT(*) AS n FROM paddle_subscription_tombstones').get() as { n: number }
@@ -485,7 +496,12 @@ describe('cascade inventory — the constant and the DDL are forced to agree', (
     // EMB-14 adds two indirect-cascade visitor bucket tables, never raw IPs.
     // TWENTY-SEVEN since NR-224 (2026-10-10: recording_coverage, CASCADING — the per-recording 「which audio is
     // already paid for」 store, db/schema-recovery.ts table 17; it goes with the account like the claims beside it).
-    expect(tables.length).toBe(27);
+    // TWENTY-EIGHT since 2026-12-24 (trial_compose_calls, NO user FK: a swept identity's calls stay in their day's total).
+    // TWENTY-NINE the same day (trial_speech_days: a date and a sum, no account at all).
+    // THIRTY the same day (trial_room_phones, CASCADING with the trial page's anonymous identity).
+    // THIRTY-ONE the same day (trial_unchecked, CASCADING; a real account has no row).
+    // THIRTY-TWO the same day (trial_presses, CASCADING with a trial identity).
+    expect(tables.length).toBe(32);
 
     const cascading: string[] = [];
     const noUserFk: string[] = [];
@@ -808,7 +824,7 @@ describe('POST /api/account/delete — the cascade, per table', () => {
       // test/anon-cleanup.test.ts 「takes the ledger row with it, through the
       // foreign key and not by hand」. The zero below is therefore true but
       // vacuous, and this comment is what stops it being read as evidence.
-      if (table === 'trial_ledger') {
+      if (['trial_ledger', 'trial_presses', 'trial_room_phones', 'trial_unchecked'].includes(table)) {
         expect(n, 'a real account somehow held a site-demo grant row').toBe(0);
         continue;
       }

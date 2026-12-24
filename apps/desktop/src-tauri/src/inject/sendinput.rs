@@ -20,6 +20,7 @@
 // testable — the injection path is human-audit-sensitive and must be provable
 // without a live desktop).
 
+use crate::inject::typed_text::Pace;
 
 /// Errors returned by the SendInput-backed injection path.
 #[derive(Debug, thiserror::Error)]
@@ -78,6 +79,11 @@ pub enum InjectError {
     /// typed again: the keys already reached the target.
     #[error("paste not taken: {0}")]
     NotTaken(String),
+    /// The text before is still on its way into a window that does not answer. No key was sent
+    /// for this one, and it is not typed: the window would not take typed keys either. Or its
+    /// time to be answered was over before its turn came.
+    #[error("target not ready: {0}")]
+    TargetNotReady(String),
 }
 
 /// Sender callback: take a slice of UTF-16 code units, push them to the OS,
@@ -129,6 +135,9 @@ pub enum LineBreakKey {
 /// different kind of event, not a different character.
 type Enterer = Box<dyn Fn(LineBreakKey) -> Result<usize, InjectError> + Send + Sync>;
 
+/// Before a piece: the window that has to be in front, and how long to wait first.
+type Pauser = Box<dyn Fn(u64, std::time::Duration) -> Result<(), InjectError> + Send + Sync>;
+
 /// Primary text-injection client. `new()` wires the real Win32 path;
 /// `with_fakes()` swaps both seams for unit tests.
 ///
@@ -139,9 +148,15 @@ type Enterer = Box<dyn Fn(LineBreakKey) -> Result<usize, InjectError> + Send + S
 /// across `apps/desktop/src` and `src-tauri/src`; every hit was the dead
 /// code's own definition or its own tests) — the character-level correction
 /// feature it implemented was never wired into the inject pipeline.
+///
+/// 0.5.11 (NR-396): `pause` is what happens between two pieces of a text ([`Pace`]): it waits, and
+/// it fails when another window has come to the front meanwhile.
 pub struct SendInputClient {
     sender: Sender,
     enter: Enterer,
+    pause: Pauser,
+    /// `None` = the app's own (`Pace::for_app`).
+    pace: Option<Pace>,
 }
 
 impl SendInputClient {
@@ -149,7 +164,19 @@ impl SendInputClient {
         Self {
             sender: Box::new(real_send_unicode),
             enter: Box::new(real_send_line_break),
+            pause: Box::new(real_pause),
+            pace: None,
         }
+    }
+
+    /// The same at a speed of the caller's (`examples/typing_pace_probe.rs`).
+    pub fn with_pace(mut self, pace: Pace) -> Self {
+        self.pace = Some(pace);
+        self
+    }
+
+    pub(crate) fn pace_for(&self, app_id: Option<&str>) -> Pace {
+        self.pace.unwrap_or_else(|| Pace::for_app(app_id))
     }
 
     pub fn with_fakes(
@@ -159,7 +186,15 @@ impl SendInputClient {
         Self {
             sender: Box::new(sender),
             enter: Box::new(enter),
+            pause: Box::new(|_, _| Ok(())),
+            pace: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_pause(mut self, pause: impl Fn(u64, std::time::Duration) -> Result<(), InjectError> + Send + Sync + 'static) -> Self {
+        self.pause = Box::new(pause);
+        self
     }
 
     /// UTF-16 encode `text` and forward to the sender, TRANSLATING EVERY LINE
@@ -206,23 +241,40 @@ impl SendInputClient {
     /// `sendinput_outcome::map_sendinput_outcome` binds it as `Ok(_queued)`
     /// and never reads it.
     pub fn type_text(&self, text: &str, line_break: LineBreakKey) -> Result<usize, InjectError> {
-        if text.is_empty() {
-            return Ok(0);
-        }
+        self.type_paced(text, line_break, 0, self.pace.unwrap_or(Pace::AT_ONCE), &mut |_| Ok(()))
+    }
+
+    /// NR-396: `Err` other than `SubmissionUncertain` = nothing was typed. Once a piece is out,
+    /// whatever goes wrong leaves part of the text in the target, and the caller must not send
+    /// the text again by another road. `front` = the window the text is meant for (0 = the one in
+    /// front now); it is looked for before every piece, the first included. `came` is asked before
+    /// every piece but the first, with what has been typed so far; its `Err` ends it.
+    fn type_paced(
+        &self,
+        text: &str,
+        line_break: LineBreakKey,
+        front: u64,
+        pace: Pace,
+        came: &mut dyn FnMut(&str) -> Result<(), InjectError>,
+    ) -> Result<usize, InjectError> {
+        let front = if front == 0 { crate::focus::current_foreground_hwnd() } else { front };
+        // Twice, because Windows may still be bringing it to the front.
+        let look = |ms| (self.pause)(front, std::time::Duration::from_millis(ms));
+        look(0).or_else(|_| look(200))?;
         let mut accepted = 0usize;
         let mut rest = text;
         while !rest.is_empty() {
-            let Some(brk) = rest.find(['\r', '\n']) else {
-                accepted += self.send_units(rest)?;
-                break;
-            };
+            let brk = rest.find(['\r', '\n']);
             // No empty batch is ever sent: a leading break, or two breaks in a
             // row, must not hand the real sender an empty slice — it answers
             // `Ok(0)` to one, and `Ok(0)` is how the app says it refused.
-            if brk > 0 {
-                accepted += self.send_units(&rest[..brk])?;
+            let mut done = text.len() - rest.len();
+            for piece in pace.pieces(&rest[..brk.unwrap_or(rest.len())]) {
+                accepted += self.one(accepted, front, pace, &mut || came(&text[..done]), || self.send_units(piece))?;
+                done += piece.len();
             }
-            accepted += self.press_line_break(line_break)?;
+            let Some(brk) = brk else { break };
+            accepted += self.one(accepted, front, pace, &mut || came(&text[..done]), || self.press_line_break(line_break))?;
             // "\r\n" is ONE line break, not two. `\r` and `\n` are ASCII, so
             // both slice offsets are on char boundaries.
             let consumed = if rest[brk..].starts_with("\r\n") { 2 } else { 1 };
@@ -231,19 +283,45 @@ impl SendInputClient {
         Ok(accepted)
     }
 
+    fn one(
+        &self,
+        before: usize,
+        front: u64,
+        pace: Pace,
+        came: &mut dyn FnMut() -> Result<(), InjectError>,
+        send: impl FnOnce() -> Result<usize, InjectError>,
+    ) -> Result<usize, InjectError> {
+        if before == 0 {
+            return send();
+        }
+        came().and_then(|()| (self.pause)(front, pace.pause)).and_then(|()| send()).map_err(|e| {
+            InjectError::SubmissionUncertain(format!("{before} unit(s) were typed, and then: {e}; the rest was not typed"))
+        })
+    }
+
     /// [`type_text`](Self::type_text) with the line-break keystroke chosen for
     /// `app_id` by `text_route::line_break_key_for` (NR-253). THE production
     /// entry (`text_dispatch.rs::run_sendinput`) and the real-window probe
     /// (`examples/line_break_probe.rs`) both call this, so the choice lives in
     /// one place that a fake-seam test can see.
     pub fn type_text_for_app(&self, text: &str, app_id: Option<&str>) -> Result<usize, InjectError> {
-        self.type_text(text, crate::inject::text_route::line_break_key_for(app_id))
+        self.type_following(text, app_id, 0, &mut |_| Ok(()))
     }
 
-    /// One run of non-newline text. Never called with an empty slice.
-    fn send_units(&self, chunk: &str) -> Result<usize, InjectError> {
-        debug_assert!(!chunk.is_empty(), "an empty batch would read as a refusal");
-        let units: Vec<u16> = chunk.encode_utf16().collect();
+    pub(crate) fn type_following(
+        &self,
+        text: &str,
+        app_id: Option<&str>,
+        front: u64,
+        came: &mut dyn FnMut(&str) -> Result<(), InjectError>,
+    ) -> Result<usize, InjectError> {
+        self.type_paced(text, crate::inject::text_route::line_break_key_for(app_id), front, self.pace_for(app_id), came)
+    }
+
+    /// One piece of non-newline text. Never called with an empty slice.
+    fn send_units(&self, piece: &str) -> Result<usize, InjectError> {
+        debug_assert!(!piece.is_empty(), "an empty batch would read as a refusal");
+        let units: Vec<u16> = piece.encode_utf16().collect();
         let written = (self.sender)(&units)?;
         if written == 0 {
             return Err(InjectError::AppRejected);
@@ -287,13 +365,13 @@ impl Default for SendInputClient {
 /// SendInput call sites disagreeing about what "sent" means is this repo's #1
 /// bug shape (a value answers two questions) — this function is now the single
 /// answer, called from `real_send_unicode`, `real_send_line_break` below (formerly `real_send_vk_pairs`) and
-/// `clipboard_confirm.rs`'s `send_ctrl_v`.
+/// `clipboard_deliver.rs`'s `send_ctrl_v`.
 ///
 /// ⚠️ CORRECTED IN PLACE (2026-09-02, B2-Z): the Mac-side run (commit
 /// 7d9a775c) reported `cargo clippy --lib --features app -- -D warnings`
 /// flagging this function dead code on macOS — true in a plain build there,
 /// because every production caller named above (`real_send_unicode`,
-/// `real_send_line_break`, `flow_key.rs::send_chords`, `clipboard_confirm.rs`'s
+/// `real_send_line_break`, `flow_key.rs::send_chords`, `clipboard_deliver.rs`'s
 /// `send_ctrl_v`) is Windows-only. `#[cfg(any(test,
 /// target_os = "windows"))]` keeps it reachable for the real Windows build
 /// and for `sendinput_fully_sent_tests` below on every platform, without
@@ -337,6 +415,18 @@ mod sendinput_fully_sent_tests {
         // Callers already special-case `inputs.is_empty()` before reaching
         // SendInput, but the predicate itself should not lie about it either.
         assert!(sendinput_fully_sent(0, 0));
+    }
+}
+
+/// Before every piece. Another window in front would get it.
+fn real_pause(front: u64, pause: std::time::Duration) -> Result<(), InjectError> {
+    std::thread::sleep(pause);
+    // 0 = nothing is in front for the moment (Windows changes over).
+    match crate::focus::current_foreground_hwnd() {
+        now if now == front || now == 0 || front == 0 => Ok(()),
+        #[cfg(target_os = "windows")]
+        now if crate::inject::target_window::same_window(front, now) => Ok(()),
+        now => Err(InjectError::TargetChanged(format!("window {front} was in front, now {now} is"))),
     }
 }
 
@@ -395,7 +485,7 @@ fn real_send_unicode(units: &[u16]) -> Result<usize, InjectError> {
     // that the call failed. `flow_key.rs`'s chord sender already treats
     // `sent != inputs.len()` as the failure condition (07-DESKTOP-SPEC's "one
     // meaning of injected" applies to internal call sites too, not just the
-    // externally-visible verdict) — this wrapper and `clipboard_confirm.rs`'s
+    // externally-visible verdict) — this wrapper and `clipboard_deliver.rs`'s
     // Ctrl+V sender now use the SAME rule.
     if !sendinput_fully_sent(sent, inputs.len()) {
         let err = unsafe { windows::Win32::Foundation::GetLastError() };
@@ -438,30 +528,9 @@ pub(crate) fn line_break_plan(key: LineBreakKey) -> &'static [(u16, bool)] {
 /// [`line_break_plan`] as one `SendInput` batch and answers 1 on success.
 #[cfg(target_os = "windows")]
 fn real_send_line_break(key: LineBreakKey) -> Result<usize, InjectError> {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{
-        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
-        VIRTUAL_KEY,
-    };
+    use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT};
 
-    let inputs: Vec<INPUT> = line_break_plan(key)
-        .iter()
-        .map(|&(vk, key_up)| INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: VIRTUAL_KEY(vk),
-                    wScan: 0,
-                    dwFlags: if key_up {
-                        KEYEVENTF_KEYUP
-                    } else {
-                        KEYBD_EVENT_FLAGS(0)
-                    },
-                    time: 0,
-                    dwExtraInfo: 0,
-                },
-            },
-        })
-        .collect();
+    let inputs = crate::inject::key_input::key_inputs(line_break_plan(key));
 
     // SAFETY: SendInput reads `cbSize` bytes from each INPUT in the slice;
     // `inputs` is a properly-sized Vec<INPUT> and the size_of cast is exact.
@@ -508,32 +577,16 @@ pub(crate) fn keys_left_down(plan: &[(u16, bool)], sent: usize) -> Vec<u16> {
 /// reports its own failure; this only writes what the release did to the
 /// forensic log, because a release that also failed is something only that
 /// log can tell anyone. Callers: `real_send_line_break` above and
-/// `clipboard_confirm.rs`'s `send_ctrl_v`.
+/// `clipboard_deliver.rs`'s `send_ctrl_v`.
 #[cfg(target_os = "windows")]
 pub(crate) fn release_keys_left_down(what: &str, plan: &[(u16, bool)], sent: u32) {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{
-        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY,
-    };
+    use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT};
     let down = keys_left_down(plan, sent as usize);
     if down.is_empty() {
         return;
     }
-    let ups: Vec<INPUT> = down
-        .iter()
-        .rev()
-        .map(|&vk| INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: VIRTUAL_KEY(vk),
-                    wScan: 0,
-                    dwFlags: KEYEVENTF_KEYUP,
-                    time: 0,
-                    dwExtraInfo: 0,
-                },
-            },
-        })
-        .collect();
+    let ups: Vec<(u16, bool)> = down.iter().rev().map(|&vk| (vk, true)).collect();
+    let ups = crate::inject::key_input::key_inputs(&ups);
     // SAFETY: as above — a properly-sized slice of INPUT and its exact size.
     let released = unsafe { SendInput(&ups, std::mem::size_of::<INPUT>() as i32) };
     crate::forensic::record(

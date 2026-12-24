@@ -21,6 +21,7 @@
 // the polish path emitted nothing (session torn down mid-polish).
 
 import { log } from '../log';
+import { errorPlace } from '../obs/no-text';
 
 export class OrderedOutbox {
   private tail: Promise<void> | null = null;
@@ -63,6 +64,6 @@ function runSafely(frame: () => void): void {
     frame();
   } catch (err) {
     // A throwing frame must not wedge every frame behind it.
-    log.error('stt outbox frame threw', { error: err instanceof Error ? err.message : String(err) });
+    log.error('stt outbox frame threw', { error: errorPlace(err) });
   }
 }

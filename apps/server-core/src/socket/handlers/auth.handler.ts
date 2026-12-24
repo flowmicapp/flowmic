@@ -117,7 +117,7 @@ export function registerAuthHandlers(socket: Socket, deps: AuthHandlerDeps): voi
       return safeAck(ack, { ok: true, token: issued.token, user: service.publicUser(user), mode: 'saas' });
     }
     const credential = parsed.data as { email: string; password: string };
-    void (async (): Promise<void> => {
+    return (async (): Promise<void> => {
       const user = await service.verifyCredentials(credential.email, credential.password);
       if (!user) return safeAck(ack, { error: 'AUTH_LOGIN_FAILED' });
       const issued = service.issueToken(user);

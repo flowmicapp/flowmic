@@ -1,9 +1,9 @@
 // WP-R4-6 — the opt-in LLM polish layer (engine face). This file carries the
-// legacy F-3073 adversarial guard vectors + polishFinalText budget/cache/fallback
+// legacy F-3073 adversarial guard vectors + polishFinalText budget/fallback
 // vectors VERBATIM (ported from legacy stt-polish.test.ts), PLUS the two new-line
 // contract points:
 //   • the honest WIRE MAPPING (lead clarification 2026-07-24): a REASON ⇒
-//     skipped + normalized 4-value reason; NO reason (incl. cache hit / LLM echo
+//     skipped + normalized 4-value reason; NO reason (incl. LLM echo
 //     identical to input) ⇒ applied, regardless of the legacy `applied` diff bit;
 //   • the 4 normalized skip reasons (timeout / llm_error / empty_output /
 //     guard_reject) driven through a fake streamer.
@@ -11,7 +11,7 @@
 // accept/reject verdict, polishFinalText's {text, applied, reason, skipReason}
 // shape, and polishWireSignal's {polish, polish_reason?} shape.
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { LlmConfig, LlmProtocol } from '@flowmic/protocol';
 
 const guardMock = vi.hoisted(() => ({ throwNext: false }));
@@ -36,8 +36,6 @@ import {
   polishBudgetMs,
   POLISH_BUDGET_MS,
   POLISH_BUDGET_MAX_MS,
-  __resetPolishCacheForTest,
-  __promptDigestCountForTest,
 } from '../src/stt/stt-polish';
 import type { LlmEvent, LlmStreamer } from '../src/compose/llm';
 
@@ -48,7 +46,6 @@ const CFG: LlmConfig = {
   model: 'test-model',
 };
 
-beforeEach(() => __resetPolishCacheForTest());
 
 // ─── ported §3.3 adversarial matrix — MUST-REJECT ─────────────────────
 describe('checkMeaningPreserved — MUST-REJECT (ported F-3073 vectors)', () => {
@@ -104,7 +101,7 @@ function fakeStreamerFor(events: LlmEvent[]): (protocol: LlmProtocol) => LlmStre
   };
 }
 
-// ─── ported polishFinalText — budget / cache / fallback (fetch-injected) ─
+// ─── ported polishFinalText — budget / fallback (fetch-injected) ─
 function fakeFetchOnce(body: string): typeof fetch {
   return (async () => new Response(
     `data: ${JSON.stringify({ choices: [{ delta: { content: body } }] })}\n\ndata: [DONE]\n\n`,
@@ -120,7 +117,7 @@ function fakeFetchHang(): typeof fetch {
   })) as unknown as typeof fetch;
 }
 
-describe('polishFinalText — ported budget / cache / fallback vectors', () => {
+describe('polishFinalText — ported budget / fallback vectors', () => {
   it('applies a guard-accepted correction (applied=true)', async () => {
     const r = await polishFinalText('打开飞麦克', CFG, { fetch: fakeFetchOnce('打开FlowMic') });
     expect(r.applied).toBe(true);
@@ -194,13 +191,12 @@ describe('polishFinalText — ported budget / cache / fallback vectors', () => {
     expect(polishWireSignal(ok)).toEqual({ polish: 'applied' });
   });
 
-  it('a cache hit is re-checked against THIS session\'s protected terms (cache key excludes them)', async () => {
-    // Session 1 (no dictionary): output accepted and cached.
+  it('the same sentence is judged against THIS session\'s protected terms, whatever an earlier session accepted', async () => {
+    // Session 1 (no dictionary): output accepted.
     const first = await polishFinalText('打开飞麦克', CFG, { fetch: fakeFetchOnce('打开FlowMic') });
     expect(first.applied).toBe(true);
-    // Session 2 (dict protects 飞麦克 → its removal must reject) hits the cache:
-    // the cached output drifts the protected term ⇒ honest guard_reject, pure
-    // text delivered, no silent reuse.
+    // Session 2 (dict protects 飞麦克 → its removal must reject): the same
+    // output drifts the protected term ⇒ honest guard_reject, pure text delivered.
     const second = await polishFinalText('打开飞麦克', CFG, { fetch: fakeFetchOnce('打开FlowMic'), protectedTerms: ['飞麦克'] });
     expect(second.applied).toBe(false);
     expect(second.reason).toBe('dict-term-drift:飞麦克');
@@ -221,7 +217,7 @@ describe('polishFinalText — ported budget / cache / fallback vectors', () => {
     expect(r.text).toBe('你好世界');
   });
 
-  it('is idempotent via the content-hash cache (no second fetch call)', async () => {
+  it('the same sentence twice is two model calls: no answer is kept for the next one', async () => {
     let calls = 0;
     const countingFetch: typeof fetch = (async (...args: Parameters<typeof fetch>) => {
       calls += 1;
@@ -230,7 +226,7 @@ describe('polishFinalText — ported budget / cache / fallback vectors', () => {
     const first = await polishFinalText('打开飞麦克', CFG, { fetch: countingFetch });
     const second = await polishFinalText('打开飞麦克', CFG, { fetch: countingFetch });
     expect(first.text).toBe(second.text);
-    expect(calls).toBe(1);
+    expect(calls).toBe(2);
   });
 
   it('skips empty input without calling the LLM', async () => {
@@ -391,25 +387,7 @@ describe('polish latency budget scales with input length', () => {
   });
 });
 
-describe('cached guard fallback and exception usage accounting', () => {
-  it('if the cached guard throws, falls through to the LLM as a cache miss', async () => {
-    let calls = 0;
-    const streamerFor = (_p: LlmProtocol): LlmStreamer => async function* () {
-      calls += 1;
-      yield { kind: 'done', full: '我们去会议室开会。', usage: { tokens_in: 10, tokens_out: 6 } };
-    };
-    const first = await polishFinalText('我们去会议室开会', CFG, { streamerFor });
-    expect(first.applied).toBe(true);
-    expect(calls).toBe(1);
-
-    guardMock.throwNext = true;
-    const second = await polishFinalText('我们去会议室开会', CFG, { streamerFor });
-    expect(guardMock.throwNext).toBe(false);
-    expect(calls).toBe(2);
-    expect(second.applied).toBe(true);
-    expect(second.usage).toEqual({ tokensIn: 10, tokensOut: 6 });
-  });
-
+describe('exception usage accounting', () => {
   it('outer exception handler preserves already-spent usage for metering', async () => {
     const streamerFor = (_p: LlmProtocol): LlmStreamer => async function* () {
       yield { kind: 'done', full: '我们去会议室开会。', usage: { tokens_in: 15, tokens_out: 9 } };
@@ -424,8 +402,8 @@ describe('cached guard fallback and exception usage accounting', () => {
   });
 });
 
-describe('polish cache isolation and bounded promptDigests', () => {
-  it('isolates cache entries by answering endpoint (BYOK output cannot leak to managed route)', async () => {
+describe('one session\'s answer never reaches another', () => {
+  it('by answering endpoint: a BYOK answer cannot reach the managed route', async () => {
     let calls = 0;
     const streamerFor = (cfg: { endpoint: string }) => {
       const answer = cfg.endpoint.includes('byok') ? 'See you tomorrow!' : 'See you tomorrow.';
@@ -442,18 +420,16 @@ describe('polish cache isolation and bounded promptDigests', () => {
     expect(a.text).toBe('See you tomorrow!');
     const b = await polishFinalText('See you tomorrow', managed, { streamerFor: () => streamerFor(managed) });
     expect(b.text).toBe('See you tomorrow.');
-    expect(b.timing?.cacheHit).toBe(false);
     expect(b.usage).toEqual({ tokensIn: 10, tokensOut: 4 });
     expect(calls).toBe(2);
   });
 
-  it('partitions cache when declaredForms are present without altering sessions with none', async () => {
+  it('by declared wrong forms: a session without them is judged without them', async () => {
     let calls = 0;
     const streamerFor = (): LlmStreamer => async function* () {
       calls += 1;
       yield { kind: 'done', full: '今天用FlowMic录音', usage: { tokens_in: 8, tokens_out: 5 } };
     };
-    // Session with declaredForms gets cached under its declared-forms partition.
     const a = await polishFinalText('今天用飞麦录音', CFG, {
       streamerFor,
       protectedTerms: ['FlowMic'],
@@ -461,7 +437,7 @@ describe('polish cache isolation and bounded promptDigests', () => {
       declaredForms: [{ term: 'FlowMic', aliases: ['飞麦'], heardAs: [] }],
     });
     expect(a.applied).toBe(true);
-    // Session without declaredForms must miss A's entry and call the LLM cleanly.
+    // The same sentence without declaredForms: its own call, and refused.
     const b = await polishFinalText('今天用飞麦录音', CFG, {
       streamerFor,
       protectedTerms: ['FlowMic'],
@@ -469,31 +445,9 @@ describe('polish cache isolation and bounded promptDigests', () => {
     });
     expect(calls).toBe(2);
     expect(b.skipReason).toBe('guard_reject');
-    // Positive control: a second session with NO declaredForms (even empty []) hits B's key? B wasn't cached because guard rejected.
-    // Repeat with an accepted response for C1 (undefined) and C2 (empty []): same key, single LLM call.
-    let okCalls = 0;
-    const okStreamer = (): LlmStreamer => async function* () {
-      okCalls += 1;
-      yield { kind: 'done', full: '你好世界。', usage: { tokens_in: 6, tokens_out: 3 } };
-    };
-    const c1 = await polishFinalText('你好世界', CFG, { streamerFor: okStreamer });
-    const c2 = await polishFinalText('你好世界', CFG, { streamerFor: okStreamer, declaredForms: [] });
-    expect(c1.applied).toBe(true);
-    expect(c2.timing?.cacheHit).toBe(true);
-    expect(okCalls).toBe(1);
   });
 
-  it('caps promptDigests map size so distinct scenario prompts do not leak memory', async () => {
-    const streamerFor = (): LlmStreamer => async function* () {
-      yield { kind: 'done', full: 'Hello.', usage: { tokens_in: 5, tokens_out: 2 } };
-    };
-    for (let i = 0; i < 260; i++) {
-      await polishFinalText('Hello', CFG, { streamerFor, scenarioBlock: `term-${i}` });
-    }
-    expect(__promptDigestCountForTest()).toBeLessThanOrEqual(200);
-  });
-
-  it('declaredFormsTag ignores malformed declaredForms entries (null entry, null aliases, null heardAs) without throwing', async () => {
+  it('malformed declaredForms entries are ignored (null entry, null aliases, null heardAs) without throwing', async () => {
     let calls = 0;
     const streamerFor = (): LlmStreamer => async function* () {
       calls += 1;
@@ -510,11 +464,6 @@ describe('polish cache isolation and bounded promptDigests', () => {
     expect(res.applied).toBe(true);
     expect(res.text).toBe('Hello world.');
     expect(res.reason).toBeUndefined();
-    const cached = await polishFinalText('Hello world', CFG, {
-      streamerFor,
-      declaredForms: [{ term: 'Baz', aliases: ['qux'], heardAs: [] }],
-    });
-    expect(cached.timing?.cacheHit).toBe(true);
     expect(calls).toBe(1);
   });
 });

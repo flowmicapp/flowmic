@@ -22,16 +22,17 @@
 //     did bootstrap hand the route the ONE registry this process has?
 //
 // Standalone is used for both because it is the mode where every dep involved is
-// present at once; the saas-specific half (requireVerified) is pinned at the router
+// present at once; the saas half (NR-375: the relay takes nothing) has its own case
 // level in http-access-control.test.ts, which does not need a real DB.
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startServer, type BootstrapHandle } from '../src/bootstrap';
 import { loadConfig } from '../src/config';
 import { diagLogPathBeside } from '../src/http/diag-routes';
+import { log } from '../src/log';
 
 const SECRET = 'health-db-probe-wiring-secret-32-bytes';
 
@@ -55,7 +56,7 @@ afterEach(async () => {
   }
 });
 
-async function standalone(withLogSink = false): Promise<string> {
+async function boot(mode: 'standalone' | 'saas', withLogSink: boolean): Promise<string> {
   dir = mkdtempSync(join(tmpdir(), 'flowmic-health-wiring-'));
   savedLogPath = process.env.FLOWMIC_LOG_PATH;
   // The diag sink is an env-gated mount (bootstrap.ts) — set BEFORE startServer
@@ -63,10 +64,12 @@ async function standalone(withLogSink = false): Promise<string> {
   // be measuring the wrong refusal.
   if (withLogSink) process.env.FLOWMIC_LOG_PATH = join(dir, 'server.log');
   else delete process.env.FLOWMIC_LOG_PATH;
-  const config = loadConfig({ mode: 'standalone', secret: SECRET, port: 0, dbPath: join(dir, 'flowmic.sqlite') });
+  const config = loadConfig({ mode, secret: SECRET, port: 0, dbPath: join(dir, 'flowmic.sqlite'), ...(mode === 'saas' ? { mockBilling: false, trustedProxies: [] } : {}) });
   server = await startServer(config);
   return `http://127.0.0.1:${server.port}`;
 }
+
+const standalone = (withLogSink = false): Promise<string> => boot('standalone', withLogSink);
 
 describe('D3 — /api/health carries a REAL database verdict on a real server', () => {
   it('a live server answers 200 with db:"ok", every pre-D3 key intact', async () => {
@@ -157,5 +160,31 @@ describe('D6 — the diag upload gets the process’s real pairing registry from
     // 「yes」 to everything.
     const diagPath = diagLogPathBeside(process.env.FLOWMIC_LOG_PATH!);
     expect(readFileSync(diagPath, 'utf8')).toContain('[phone-unverified] edge: connected');
+  });
+});
+
+describe('NR-375 — the relay, booted for real with a log file, takes no phone diagnostics', () => {
+  it('a paired phone with a large trail gets the refusal the published phones have words for; no file, no word in the log', async () => {
+    const url = await boot('saas', true);
+    const spies = (['info', 'warn', 'error'] as const).map((k) => vi.spyOn(log, k));
+    const db = server!.db;
+    db.users.insert({ id: 'u-relay', display_name: 'U', plan: 'free' });
+    db.pcs.insert({ id: 'pc-relay', user_id: 'u-relay', device_name: 'PC', device_token: 'pc-token-relay', room_uuid: 'room-relay', short_code: '4322' });
+    db.mobiles.insert({ id: 'pair-relay', user_id: 'u-relay', pc_device_id: 'pc-relay', mobile_token: 'fm_relay_token' });
+
+    const refusal = JSON.parse(readFileSync(new URL('../../../verify/fixtures/relay-diag-refusal.json', import.meta.url), 'utf8')) as { status: number; body: unknown };
+    for (const lines of [['outbox.persist_degraded error=zorblatt'], Array.from({ length: 6_000 }, (_, i) => `${i} zorblatt outbox.persist_degraded ${'x'.repeat(20)}`)]) {
+      const res = await fetch(`${url}/api/diag/mobile`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer fm_relay_token' },
+        body: JSON.stringify({ device: 'zorblatt-phone', lines }),
+      });
+      expect({ status: res.status, body: await res.json() }).toEqual({ status: refusal.status, body: refusal.body });
+    }
+    expect(existsSync(diagLogPathBeside(process.env.FLOWMIC_LOG_PATH!))).toBe(false);
+    const ops = JSON.stringify(spies.map((x) => x.mock.calls));
+    vi.restoreAllMocks();
+    expect(ops.match(/does not take phone diagnostics/g)).toHaveLength(1);
+    expect(ops).not.toMatch(/zorblatt/);
   });
 });

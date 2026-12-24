@@ -19,6 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { connect as netConnect } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { cloudRelayNode } from './production-node.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT = path.resolve(HERE, '..', '..');
@@ -291,7 +292,14 @@ export async function run(cmd, args, opts = {}) {
     let out = '';
     child.stdout.on('data', (d) => (out += d));
     child.stderr.on('data', (d) => (out += d));
-    child.on('exit', (code) => resolve({ code, out }));
+    // NR-395: `close`, not `exit` — callers read `out`, which may still be in the
+    // pipe at `exit`. A process left holding it is given 10 s, then `out` is as is.
+    let grace;
+    const done = (code) => { clearTimeout(grace); resolve({ code, out }); };
+    child.on('exit', (code) => {
+      grace = setTimeout(() => { child.stdout.destroy(); child.stderr.destroy(); done(code); }, 10_000);
+    });
+    child.on('close', done);
     child.on('error', (e) => resolve({ code: -1, out: String(e) }));
   });
 }
@@ -413,9 +421,13 @@ export async function readLatestMail(dir, toEmail, timeoutMs = 3000) {
 // copy, which is precisely the duplication this file's header exists to refuse:
 // one definition of "how a saas instance is started", or the copy nobody
 // updates is the one running when it matters.
-export function startSaasServer(extraEnv = {}) {
+//
+// It runs on the Node of the production relays (production-node.mjs says why).
+// `--experimental-sqlite` is what production starts it with; newer versions accept it too.
+export async function startSaasServer(extraEnv = {}) {
+  const node = await cloudRelayNode();
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ['dist/index.js'], {
+    const child = spawn(node, ['--experimental-sqlite', 'dist/index.js'], {
       cwd: SERVER_CORE,
       env: {
         ...process.env,

@@ -141,7 +141,7 @@ export function registerMobileHandlers(socket: Socket, deps: MobileHandlerDeps):
       ...(deps.anonymousUser ? { reader: deps.anonymousUser } : {}),
     };
     const trialUserId = deps.webTrial?.resolve({
-      account, client: mobile.client, roomKind, mobile, ip: socketIp(socket), mayMint: opts.mayMint,
+      account, client: mobile.client, roomKind, mobile, ip: socketIp(socket), mayMint: opts.mayMint, pageUserId: pc.user_id,
     }) ?? null;
     // card MP-6 — the browser/device identity travels with the admission so the
     // ledger can say WHO SPOKE when nobody signed in. `mobile_pairings
@@ -343,6 +343,21 @@ export function registerMobileHandlers(socket: Socket, deps: MobileHandlerDeps):
       // restriction check above is: a room nobody can be billed for must not
       // have rows minted against it by a path it is not allowed to complete.
       if (refuseUnbillableRoom(target, 'mobile:pair', ack)) return;
+      // Book 22 §4.3 — a phone without an account in a trial room. Asked before
+      // anything is written, and the code was right, so neither answer is a failed guess.
+      if (farEndKind(target) === 'demo' && !getAccount(socket)) {
+        const spent = deps.trialSpeech?.spent(target.user_id) ?? null;
+        if (spent !== null) {
+          log.warn('trial pairing refused', { ...spent });
+          return safeAck(ack, { error: 'QUOTA_EXCEEDED', message: `trial limit: ${spent.rule}` });
+        }
+        // PAIR_EXPIRED_CODE: opening the page again is what makes room for more.
+        const full = deps.trials?.admitPhone(target.user_id, named.device_uid ?? null) ?? null;
+        if (full !== null) {
+          log.warn('trial pairing refused', { rule: 'phones', count: full.count });
+          return safeAck(ack, { error: 'PAIR_EXPIRED_CODE', message: 'trial limit: phones' });
+        }
+      }
       const { mobile, pc, token } = registry.pairMobile(input);
       pairLimiter.recordSuccess(socket.id);
       deps.sessions.closeRotated({ pairingId: mobile.id }, socket); // NR-233

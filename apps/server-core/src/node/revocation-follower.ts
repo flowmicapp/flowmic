@@ -99,6 +99,7 @@ import type {
 import { REVOCATION_HINT_MAX_WAIT_MS, type RevocationHintState } from './revocation-hint';
 // NR-233 — the close step and the admission keys are shared with the writer.
 import { admissionOf, authOf, closeSessions, pairingKey, pcKey, type LiveSocket } from '../socket/session-close';
+import { errorPlace } from '../obs/no-text';
 
 export type { LiveSocket } from '../socket/session-close';
 
@@ -244,7 +245,7 @@ export function makeRevocationFollower(deps: RevocationFollowerDeps): Revocation
           } catch (err) {
             if (!pullFailing) {
               log.warn('node.revocation: on-demand pull FAILED — the 30-second pull remains the only path', {
-                reason: err instanceof Error ? err.message : String(err),
+                reason: errorPlace(err),
               });
               pullFailing = true;
             }
@@ -373,7 +374,7 @@ export function makeRevocationFollower(deps: RevocationFollowerDeps): Revocation
             last = await sweepOnce(current);
           } catch (err) {
             log.warn('node.revocation: sweep threw — no session was closed by it', {
-              reason: err instanceof Error ? err.message : String(err),
+              reason: errorPlace(err),
             });
           }
           next = pendingMode;
@@ -428,7 +429,7 @@ export function makeRevocationFollower(deps: RevocationFollowerDeps): Revocation
         if (stopped) return;
         if (!down) {
           log.warn('node.revocation hints unavailable — revocations reach this node by the 30-second pull only', {
-            reason: err instanceof Error ? err.message : String(err),
+            reason: errorPlace(err),
           });
           down = true;
         }

@@ -14,7 +14,7 @@
 //   ② stt-session-polish.ts: the `if (!need.needed)` branch removed ⇒
 //      「(2a) a clean line」 and 「(2c) segments」 red (the model is called).
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Socket } from 'socket.io';
 import type { SttEngineId } from '@flowmic/protocol';
 
@@ -61,7 +61,6 @@ import { RoomStore } from '../src/room/store';
 import { makeSttSessionFactory } from '../src/engine/stt-factory';
 import { registerAudioHandlers, type AudioHandlerDeps, type SttStartArgs } from '../src/socket/handlers/audio.handler';
 import { seedDefaultSettings } from '../src/settings/defaults';
-import { __resetPolishCacheForTest } from '../src/stt/stt-polish';
 import type { SttOrchestrator } from '../src/engine/orchestrator';
 import type { QuotaGuard } from '../src/billing/quota-guard';
 import type { UsageTracker } from '../src/billing/usage-tracker';
@@ -113,7 +112,6 @@ function start(extra: Record<string, unknown>, polishOn = true): { ack: Record<s
   return { ack, args, need: polish === undefined ? 'POLISH-NOT-ARMED' : polish.need, speculative: bridgeDeps?.polishSpeculative === true };
 }
 
-beforeEach(() => { __resetPolishCacheForTest(); });
 
 describe('(1) arming: audio:start.polish_when reaches the bridge', () => {
   it('(1a) polish_when needed arms the gate with the session language and vocabulary', () => {

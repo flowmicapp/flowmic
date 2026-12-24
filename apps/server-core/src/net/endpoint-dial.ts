@@ -37,6 +37,7 @@ import WebSocket from 'ws';
 import { readAdditionalPrivateCidrs, type ServerMode } from '@flowmic/protocol';
 import { isLoopbackAddress } from '../http/local-only';
 import { log } from '../log';
+import { errorPlace } from '../obs/no-text';
 
 export type DialRole = 'relay' | 'local';
 
@@ -277,7 +278,7 @@ export class PinnedEndpoint {
     }, (err: unknown) => callback(err as NodeJS.ErrnoException, '', 4))
       // A throw inside `net`'s callback would otherwise be an unhandled
       // rejection, which installProcessGuards (error-handling.ts) turns into a shutdown.
-      .catch((err: unknown) => log.error('endpoint-dial: lookup callback threw', { reason: errorText(err) }));
+      .catch((err: unknown) => log.error('endpoint-dial: lookup callback threw', { reason: errorPlace(err) }));
   };
 
   /** Synchronous guard for the moment of the dial: a literal IP is judged here

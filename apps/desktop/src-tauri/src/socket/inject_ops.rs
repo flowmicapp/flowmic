@@ -224,16 +224,24 @@ pub(super) fn should_remember_cached_refusal(
     }
 }
 
-/// INJ-3/INJ-1 dedup → resolve target from the FSM → three-stage pipeline →
-/// truthful inject:result (A-58 echo). Returns `None` when the frame is an INJ-1
-/// byte-window duplicate that is discarded with no result frame (07 §2), or
-/// (NR-287) when another frame with the same request_id was still running after
-/// `CLAIM_WAIT_BUDGET`; a request_id replay returns the byte-identical first
-/// result WITHOUT re-typing.
-///
-/// `intent` says WHICH foreground question this delivery is asking — see
-/// [`TargetIntent`]. It is a parameter and not a field of [`InjectRequest`] so that
-/// no wire frame can ever select it.
+/// Where a delivery goes, decided when it ARRIVED. It may wait for its turn
+/// (`inject_queue.rs`), and by then another window can be in front or the next utterance can
+/// have locked its own.
+pub(super) struct Aim {
+    target: Option<(u64, String, String)>,
+    /// Whose lock it was ([`FocusStateMachine::lock_serial`]).
+    lock: u64,
+}
+
+impl Aim {
+    pub(super) fn take(fsm: &Mutex<FocusStateMachine>, intent: TargetIntent) -> Aim {
+        let lock = fsm.lock().unwrap().lock_serial();
+        Aim { target: resolve_inject_target(fsm, intent), lock }
+    }
+}
+
+/// [`run_inject_at`] for a delivery that does not wait: its window is looked for when it runs.
+#[cfg(test)]
 pub(super) fn run_inject(
     req: &InjectRequest,
     allowlist: &Option<Vec<String>>,
@@ -241,6 +249,27 @@ pub(super) fn run_inject(
     lock_deadline: &Mutex<Option<Instant>>,
     deduper: &Mutex<InjectDeduper>,
     intent: TargetIntent,
+) -> Option<Value> {
+    run_inject_at(req, allowlist, fsm, lock_deadline, deduper, &Aim::take(fsm, intent))
+}
+
+/// INJ-3/INJ-1 dedup → resolve target from the FSM → three-stage pipeline →
+/// truthful inject:result (A-58 echo). Returns `None` when the frame is an INJ-1
+/// byte-window duplicate that is discarded with no result frame (07 §2), or
+/// (NR-287) when another frame with the same request_id was still running after
+/// `CLAIM_WAIT_BUDGET`; a request_id replay returns the byte-identical first
+/// result WITHOUT re-typing.
+///
+/// `aim` was taken with a [`TargetIntent`], which says WHICH foreground question this delivery
+/// is asking. It is a parameter and not a field of [`InjectRequest`] so that
+/// no wire frame can ever select it.
+pub(super) fn run_inject_at(
+    req: &InjectRequest,
+    allowlist: &Option<Vec<String>>,
+    fsm: &Mutex<FocusStateMachine>,
+    lock_deadline: &Mutex<Option<Instant>>,
+    deduper: &Mutex<InjectDeduper>,
+    aim: &Aim,
 ) -> Option<Value> {
     let now = now_millis().max(0) as u64;
 
@@ -414,7 +443,7 @@ pub(super) fn run_inject(
         // the target falls through to `focus::current_foreground_target()`, which is
         // itself `None` when a FlowMic window is in front. The frame then carries no
         // `focus_window`, which is the truth.
-        let observed = apply_allowlist(resolve_inject_target(fsm, intent), allowlist, "inject(deferred)");
+        let observed = apply_allowlist(aim.target.clone(), allowlist, "inject(deferred)");
         // ⚠️ SELF-EXPOSING LINE. It prints whether the frame STATED its origin, not
         // only what the decision was — because the one failure this feature has is
         // silent: a relay older than 0.2.48 strips `inject_origin` in flight (zod),
@@ -498,7 +527,7 @@ pub(super) fn run_inject(
     }
 
     // ── Resolve target from the FSM (lock wins) + smoke allowlist ─────────
-    let target = apply_allowlist(resolve_inject_target(fsm, intent), allowlist, "inject");
+    let target = apply_allowlist(aim.target.clone(), allowlist, "inject");
     let (locked, app_id) = match &target {
         Some((h, _title, app)) => (Some(*h), Some(app.as_str())),
         None => (None, None),
@@ -508,7 +537,10 @@ pub(super) fn run_inject(
     //    (ruling 2 — never unlock before the keystroke lands) ──────────────
     {
         let n = now_millis().max(0) as u64;
-        let _ = fsm.lock().unwrap().handle(FocusEvent::InjectStarted, n);
+        let mut m = fsm.lock().unwrap();
+        if m.lock_serial() == aim.lock {
+            let _ = m.handle(FocusEvent::InjectStarted, n);
+        }
     }
     // R6 T-4: an image frame takes the PICTURE path — clipboard-only, but the
     // same save → delayed-render-confirm → restore-always contract, and the
@@ -548,8 +580,13 @@ pub(super) fn run_inject(
     let disarm = {
         let mut m = fsm.lock().unwrap();
         let n = now_millis().max(0) as u64;
-        let _ = m.handle(FocusEvent::InjectFinished { now_ms: n }, n);
-        should_disarm_watchdog(m.state())
+        // Another utterance's lock (it began while this text waited, or while it was pasted)
+        // stays, and so does its deadline.
+        let mine = m.lock_serial() == aim.lock;
+        if mine {
+            let _ = m.handle(FocusEvent::InjectFinished { now_ms: n }, n);
+        }
+        mine && should_disarm_watchdog(m.state())
     };
     if disarm {
         *lock_deadline.lock().unwrap() = None; // this inject's lock released → watchdog stands down
@@ -641,7 +678,9 @@ pub(super) fn run_inject(
 // NR-287: the control:key runner lives in inject_ops_control.rs (VERBATIM move, 800-line cap).
 #[path = "inject_ops_control.rs"]
 mod control;
-pub(super) use control::run_control_key;
+pub(super) use control::run_control_key_at;
+#[cfg(test)]
+use control::run_control_key;
 #[cfg(test)]
 use control::run_control_key_with;
 // The tests below were written against this file's pre-split imports (glob `use super::*`).

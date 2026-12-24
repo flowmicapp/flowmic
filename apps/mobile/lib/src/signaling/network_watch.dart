@@ -31,7 +31,7 @@ import 'dart:async';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 
-import '../diag/diag_log.dart' show diag;
+import '../diag/diag_log.dart' show diag, diagFault;
 
 /// 「手机的网络刚回来」 as a stream of bare edges.
 ///
@@ -94,14 +94,14 @@ class ConnectivityNetworkWatch implements NetworkWatch {
         // this is an optimisation, and the ladder's timer is the thing that has
         // to keep working. Recorded rather than swallowed.
         onError: (Object e) =>
-            diag('net.watch.error', <String, Object?>{'err': e.toString()}),
+            diag('net.watch.error', <String, Object?>{'err': diagFault(e)}),
       );
     } on Object catch (e) {
       // No plugin registered (unit tests, and any platform that does not ship
       // one). The port then simply never fires — which degrades to exactly the
       // behaviour this app had before this file existed, and says so out loud
       // instead of pretending it is watching.
-      diag('net.watch.unavailable', <String, Object?>{'err': e.toString()});
+      diag('net.watch.unavailable', <String, Object?>{'err': diagFault(e)});
     }
   }
 

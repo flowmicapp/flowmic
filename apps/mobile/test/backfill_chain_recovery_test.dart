@@ -166,7 +166,8 @@ void main() {
       DiagLog.instance.snapshot().any(
             (String l) =>
                 l.contains('audio.recovery.chain_error') &&
-                l.contains('injected list failure'),
+                // The kind and never the words (NR-378).
+                l.contains('error=FileSystemException'),
           ),
       isTrue,
     );
@@ -209,7 +210,7 @@ void main() {
       DiagLog.instance.snapshot().any(
             (String l) =>
                 l.contains('audio.recovery.chain_error') &&
-                l.contains('exclusive work failed'),
+                l.contains('error=StateError'),
           ),
       isTrue,
     );

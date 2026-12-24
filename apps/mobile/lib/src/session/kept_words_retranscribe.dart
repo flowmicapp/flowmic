@@ -86,7 +86,7 @@ Future<bool> removeRowsDurably(
   } on Object catch (e) {
     diag('audio.recovery.kept_words_remove_failed', <String, Object?>{
       'rows': rows.length,
-      'error': '$e',
+      'error': diagFault(e),
     });
     return false;
   }

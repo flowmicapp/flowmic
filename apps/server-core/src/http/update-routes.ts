@@ -98,6 +98,27 @@ export const UPDATE_MANIFEST_PATH = '/api/updates/latest';
 const SHA256_RE = /^[0-9a-f]{64}$/;
 /** Same shape as bump-version.mjs's 9 version faces (x.y.z, three numeric segments). */
 const VERSION_RE = /^\d+\.\d+\.\d+$/;
+/** The largest number one part of a version may hold: the desktop reads each part
+ *  as a u32 (apps/desktop/src-tauri/src/update/version.rs `parse_segment`), reads
+ *  EVERY row of the list, and refuses the whole list over one bad row. The
+ *  phone's own limit is far higher (a 64-bit int), so the desktop's decides. */
+const VERSION_PART_MAX = 0xffff_ffff;
+/** The desktop stops reading after this many bytes and refuses the list
+ *  (apps/desktop/src-tauri/src/update/fetch.rs `MAX_MANIFEST_BYTES`). */
+const SERVED_BYTES_MAX = 512 * 1024;
+/** A string every reader can take. Half of a surrogate pair is legal in JSON.parse,
+ *  but the desktop's JSON reader refuses the whole body over it. */
+function isText(v: unknown): v is string {
+  return typeof v === 'string' && !/\p{Surrogate}/u.test(v);
+}
+/** Text with something in it. `trim()` alone is not enough: it keeps U+0085, which
+ *  the desktop and the phone both count as blank. */
+function isFilled(v: unknown): v is string {
+  return isText(v) && !/^[\p{White_Space}\uFEFF]*$/u.test(v);
+}
+function isVersion(v: unknown): v is string {
+  return typeof v === 'string' && VERSION_RE.test(v) && v.split('.').every((part) => Number(part) <= VERSION_PART_MAX);
+}
 /** Platform key: lowercase + digits + hyphens. `windows-x64` / `android` / a future `macos-arm64`. */
 const PLATFORM_RE = /^[a-z0-9][a-z0-9-]*$/;
 
@@ -176,7 +197,7 @@ function isObject(v: unknown): v is Record<string, unknown> {
 export function validateUpdateManifest(raw: unknown): ManifestVerdict {
   if (!isObject(raw)) return { ok: false, reason: 'not_an_object' };
   if (raw.manifest_version !== 1) return { ok: false, reason: 'unsupported_manifest_version' };
-  if (typeof raw.generated_at !== 'string' || raw.generated_at.trim() === '') {
+  if (!isFilled(raw.generated_at)) {
     return { ok: false, reason: 'missing_generated_at' };
   }
   if (!isObject(raw.platforms)) return { ok: false, reason: 'missing_platforms' };
@@ -191,11 +212,8 @@ export function validateUpdateManifest(raw: unknown): ManifestVerdict {
     if (!PLATFORM_RE.test(key)) return { ok: false, reason: `bad_platform_key:${key}` };
     const p = (raw.platforms as Record<string, unknown>)[key];
     if (!isObject(p)) return { ok: false, reason: `bad_platform:${key}` };
-    if (typeof p.version !== 'string' || !VERSION_RE.test(p.version)) {
+    if (!isVersion(p.version)) {
       return { ok: false, reason: `bad_version:${key}` };
-    }
-    if (p.notes_url !== null && typeof p.notes_url !== 'string') {
-      return { ok: false, reason: `bad_notes_url:${key}` };
     }
     if (p.notes_url !== null && !isHttpUrl(p.notes_url)) {
       return { ok: false, reason: `bad_notes_url:${key}` };
@@ -206,9 +224,9 @@ export function validateUpdateManifest(raw: unknown): ManifestVerdict {
     const artifacts: UpdateArtifact[] = [];
     for (const a of p.artifacts) {
       if (!isObject(a)) return { ok: false, reason: `bad_artifact:${key}` };
-      if (typeof a.kind !== 'string' || a.kind.trim() === '') return { ok: false, reason: `bad_kind:${key}` };
-      if (a.locale !== null && typeof a.locale !== 'string') return { ok: false, reason: `bad_locale:${key}` };
-      if (typeof a.filename !== 'string' || a.filename.trim() === '') {
+      if (!isFilled(a.kind)) return { ok: false, reason: `bad_kind:${key}` };
+      if (a.locale !== null && !isText(a.locale)) return { ok: false, reason: `bad_locale:${key}` };
+      if (!isFilled(a.filename)) {
         return { ok: false, reason: `bad_filename:${key}` };
       }
       // The client will use this name to write to disk in its own download
@@ -224,10 +242,12 @@ export function validateUpdateManifest(raw: unknown): ManifestVerdict {
       if (typeof a.sha256 !== 'string' || !SHA256_RE.test(a.sha256)) {
         return { ok: false, reason: `bad_sha256:${key}:${a.filename}` };
       }
-      if (typeof a.url !== 'string' || !isHttpUrl(a.url)) {
+      if (!isHttpUrl(a.url)) {
         return { ok: false, reason: `bad_url:${key}:${a.filename}` };
       }
-      if (typeof a.size !== 'number' || !Number.isInteger(a.size) || a.size <= 0) {
+      // Above 2^53-1 a JavaScript number is no longer exact: we would serve a size
+      // nobody wrote, and from 2^64 on the desktop refuses the whole list.
+      if (typeof a.size !== 'number' || !Number.isSafeInteger(a.size) || a.size <= 0) {
         return { ok: false, reason: `bad_size:${key}:${a.filename}` };
       }
       artifacts.push({
@@ -253,37 +273,47 @@ export function validateUpdateManifest(raw: unknown): ManifestVerdict {
       if (!PLATFORM_RE.test(key)) return { ok: false, reason: `bad_store_platform_key:${key}` };
       const p = (raw.store_platforms as Record<string, unknown>)[key];
       if (!isObject(p)) return { ok: false, reason: `bad_store_platform:${key}` };
-      if (typeof p.version !== 'string' || !VERSION_RE.test(p.version)) {
+      if (!isVersion(p.version)) {
         return { ok: false, reason: `bad_store_version:${key}` };
       }
-      if (p.notes_url !== null && (typeof p.notes_url !== 'string' || !isHttpUrl(p.notes_url))) {
+      if (p.notes_url !== null && !isHttpUrl(p.notes_url)) {
         return { ok: false, reason: `bad_store_notes_url:${key}` };
       }
-      if (p.store_url !== null && (typeof p.store_url !== 'string' || !isHttpUrl(p.store_url))) {
+      if (p.store_url !== null && !isHttpUrl(p.store_url)) {
         return { ok: false, reason: `bad_store_url:${key}` };
       }
       storePlatforms[key] = { version: p.version, notes_url: p.notes_url, store_url: p.store_url };
     }
   }
 
-  return {
-    ok: true,
-    manifest: {
-      manifest_version: 1,
-      generated_at: raw.generated_at,
-      platforms,
-      // Only present when the file carries it: JSON.stringify drops an
-      // undefined field, so old manifests keep serving unchanged bytes.
-      ...(storePlatforms !== undefined ? { store_platforms: storePlatforms } : {}),
-    },
+  const manifest: UpdateManifest = {
+    manifest_version: 1,
+    generated_at: raw.generated_at,
+    platforms,
+    // Only present when the file carries it: JSON.stringify drops an
+    // undefined field, so old manifests keep serving unchanged bytes.
+    ...(storePlatforms !== undefined ? { store_platforms: storePlatforms } : {}),
   };
+  if (Buffer.byteLength(JSON.stringify(manifest)) > SERVED_BYTES_MAX) return { ok: false, reason: 'too_large' };
+  return { ok: true, manifest };
 }
 
 /** Absolute http(s) URL, no other scheme accepted.
  *  owner's exact words were "the link may be some other URL" — that means
  *  "possibly on another host", not "possibly anything at all". `file:` would
- *  let a tampered manifest point the client at a local file. */
-function isHttpUrl(v: string): boolean {
+ *  let a tampered manifest point the client at a local file.
+ *
+ *  `new URL` repairs what it reads (it drops a leading space or a line break, and
+ *  adds a missing `//`), but the text is served as it was written, and the desktop
+ *  refuses the whole list unless it starts with `http://` or `https://`.
+ *
+ *  The phone refuses every link with a `#` in it (Dart's `Uri.isAbsolute` is false
+ *  once there is a fragment), and every link with stray `@`, blanks or brackets
+ *  around the host; over such a `notes_url` it refuses the whole list. So: host,
+ *  optional port, then `/`, `?` or the end, and no `#` anywhere. */
+const HTTP_LINK_RE = /^https?:\/\/(?:\[[0-9a-f:.]+\]|[^\p{White_Space}\p{C}@:[\]/?#\\]+)(?::\d+)?(?:[/?][^#]*)?$/iu;
+function isHttpUrl(v: unknown): v is string {
+  if (!isText(v) || !HTTP_LINK_RE.test(v)) return false;
   try {
     const u = new URL(v);
     return u.protocol === 'http:' || u.protocol === 'https:';

@@ -124,6 +124,12 @@ export const USER_CASCADING_TABLES = [
   // here by any account has to be answered for. It is also what the anonymous
   // sweep (db/anon-cleanup.ts) relies on rather than deleting by hand.
   'trial_ledger',
+  // How often a trial identity pressed the button; a real account has none.
+  'trial_presses',
+  // Phones a trial page brought in (db/schema-trial.ts); a real account has none.
+  'trial_room_phones',
+  // Trial identities without a passed human check (same file); same reason.
+  'trial_unchecked',
   // A2-5 / REQ-12-08 (2026-08-12): the per-event usage log. Deleting the account
   // deletes it — a per-utterance record of a person who asked to be erased is the
   // single worst leftover this census could miss, and it is exactly the kind a
@@ -238,6 +244,9 @@ export const USER_RETAINED_TABLES = [
   'ops_audit_log',
   'paddle_subscription_tombstones',
   'site_daily_counts',
+  // Counts of anonymous trial identities only, and no text (db/schema-trial.ts);
+  // a real account never has a row here.
+  'trial_compose_calls',
   // owner 2026-09-17 — the anonymous sweep's archive (db/schema-trial.ts).
   //
   // 🔴 RETAINED IN THIS CENSUS'S SENSE («it has no FK to `users`»), and an
@@ -249,6 +258,8 @@ export const USER_RETAINED_TABLES = [
   // list of a delete response is honest about the FK graph and says nothing
   // about the caller's data, because none of it is ever here.
   'trial_ledger_archive',
+  // A date and a sum, about nobody in particular (db/schema-trial.ts).
+  'trial_speech_days',
   // owner 2026-09-17, second half — the same sweep's METER archive
   // (db/schema-trial.ts USAGE_ARCHIVE_SQL). Retained for the same reason and
   // with the same footnote: its rows name anonymous identities that were

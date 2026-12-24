@@ -88,6 +88,19 @@ class _MutablePicker implements ImagePickerPort, ImageMultiPickerPort {
   }
 }
 
+/// NR-385 — wait for the step itself, not for a number of milliseconds: these
+/// cases used to sleep 20-80 ms and look, and on a loaded machine the send had
+/// not got there yet. The limit is only for a run in which it never does.
+Future<void> _until(bool Function() done, String what) async {
+  final Stopwatch waited = Stopwatch()..start();
+  while (!done()) {
+    if (waited.elapsed > const Duration(seconds: 20)) {
+      fail('never happened: $what');
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 1));
+  }
+}
+
 class _SyncResultTransport extends FakeSocketTransport {
   void Function(_SyncResultTransport self, EventEnvelope env)? onInjectEmit;
 
@@ -179,6 +192,24 @@ class _OutcomeHarness {
       'entry_id': entryId,
       'error': ?error,
     });
+  }
+
+  /// The PC's ok to the next photo sent, one event-loop turn after it leaves.
+  ///
+  /// NR-385 — for the cases whose OTHER photo has to time out, so the timeout is
+  /// short (60 ms): an answer the test body sends has to win a race against it.
+  /// A zero timer set at the moment of sending is due before the 60 ms one
+  /// whatever the machine does.
+  void answerNextSend(_SyncResultTransport t) {
+    t.onInjectEmit = (_SyncResultTransport self, EventEnvelope env) {
+      self.onInjectEmit = null;
+      final Map<String, Object?> req = Map<String, Object?>.from(env.data! as Map);
+      Timer.run(() => pushVerdict(
+            requestId: req['request_id']! as String,
+            entryId: req['entry_id']! as String,
+            ok: true,
+          ));
+    };
   }
 
   Future<void> dispose() async {
@@ -398,7 +429,9 @@ void main() {
     final _SyncResultTransport transport = _SyncResultTransport();
     final _OutcomeHarness h = _OutcomeHarness(
       transport: transport,
-      resultTimeout: const Duration(seconds: 5),
+      // Longer than [_until] waits: #2 can only have started because #1 was
+      // settled, never because #1 timed out.
+      resultTimeout: const Duration(minutes: 1),
     );
     h.connect();
     late final void Function() checkAfterFirst;
@@ -430,9 +463,9 @@ void main() {
     ];
 
     final Future<ImageSendFailure?> run = h.controller.sendImage();
-    await Future<void>.delayed(const Duration(milliseconds: 25));
+    await _until(() => h.injects.length == 2, 'photo #2 leaves');
 
-    // Must already have moved to #2 without waiting 5s AND must not have
+    // Must have moved to #2 without waiting out #1's timeout AND must not have
     // restored waitingSocketAck after #1 already settled synchronously.
     expect(h.injects, hasLength(2));
     expect(stageSeenRightAfterFirstEmit, isNot(ImageSendStage.waitingSocketAck));
@@ -484,7 +517,12 @@ void main() {
     h.picker.nextRefs = <_TrackedRef>[_TrackedRef('0', _kPng), ref2];
 
     final Future<ImageSendFailure?> run = h.controller.sendImage();
-    await Future<void>.delayed(const Duration(milliseconds: 25));
+    await _until(
+        () =>
+            h.controller.imageSend.focusLostPromptOnScreen != null ||
+            ref2.reads > 0,
+        'the batch pauses on the prompt (or wrongly goes on to photo #2)');
+    await pumpEventQueue();
 
     expect(ref2.reads, 0);
     expect(
@@ -553,14 +591,18 @@ void main() {
       'Mismatched non-empty request_id with matching entry_id does NOT clear '
       'waiting progress or settle active waiter', () async {
     final _OutcomeHarness h = _OutcomeHarness(
-      resultTimeout: const Duration(seconds: 2),
+      resultTimeout: const Duration(minutes: 1), // no timeout plays a part here
     );
     h.connect();
     final _TrackedRef ref2 = _TrackedRef('1', _kPng);
     h.picker.nextRefs = <_TrackedRef>[_TrackedRef('0', _kPng), ref2];
 
     final Future<ImageSendFailure?> run = h.controller.sendImage();
-    await Future<void>.delayed(const Duration(milliseconds: 20));
+    await _until(
+        () =>
+            h.controller.imageSend.progressOnScreen?.stage ==
+            ImageSendStage.waitingSocketAck,
+        'photo #1 waits for its verdict');
     expect(h.injects, hasLength(1));
     final Map<String, Object?> p1 =
         Map<String, Object?>.from(h.injects[0].data! as Map);
@@ -589,7 +631,7 @@ void main() {
 
     // Now push the real request_id for #1, then answer #2.
     h.pushVerdict(requestId: req1, entryId: entry1, ok: true);
-    await Future<void>.delayed(const Duration(milliseconds: 20));
+    await _until(() => h.injects.length == 2, 'photo #2 leaves');
     expect(h.injects, hasLength(2));
     final Map<String, Object?> p2 =
         Map<String, Object?>.from(h.injects[1].data! as Map);
@@ -606,24 +648,24 @@ void main() {
   test(
       'Cloud socket timeout on #1 followed by late ok:true mid-batch reconciles '
       'failed -> succeeded with no false summary', () async {
+    final _SyncResultTransport transport = _SyncResultTransport();
     final _OutcomeHarness h = _OutcomeHarness(
+      transport: transport,
       resultTimeout: const Duration(milliseconds: 60),
     );
     h.connect();
     final Completer<void> pauseRef2 = Completer<void>();
-    h.picker.nextRefs = <_TrackedRef>[
-      _TrackedRef('0', _kPng),
-      _TrackedRef('1', _kPng, onRead: () => pauseRef2.future),
-    ];
+    final _TrackedRef ref2 =
+        _TrackedRef('1', _kPng, onRead: () => pauseRef2.future);
+    h.picker.nextRefs = <_TrackedRef>[_TrackedRef('0', _kPng), ref2];
 
     final Future<ImageSendFailure?> run = h.controller.sendImage();
-    await Future<void>.delayed(const Duration(milliseconds: 20));
+    // #1 gets no answer. #2 is read only once #1 has timed out, and then waits
+    // on pauseRef2.
+    await _until(() => ref2.reads == 1, 'photo #1 times out, #2 is read');
     expect(h.injects, hasLength(1));
     final Map<String, Object?> p1 =
         Map<String, Object?>.from(h.injects[0].data! as Map);
-
-    // Wait past #1 timeout so #2 starts reading and waits on pauseRef2.
-    await Future<void>.delayed(const Duration(milliseconds: 80));
 
     // Late ok for #1 arrives while batch is still in progress on #2.
     h.pushVerdict(
@@ -632,17 +674,10 @@ void main() {
       ok: true,
     );
     await pumpEventQueue();
+    h.answerNextSend(transport);
     pauseRef2.complete();
-    await Future<void>.delayed(const Duration(milliseconds: 20));
-    expect(h.injects, hasLength(2));
-    final Map<String, Object?> p2 =
-        Map<String, Object?>.from(h.injects[1].data! as Map);
-    h.pushVerdict(
-      requestId: p2['request_id']! as String,
-      entryId: p2['entry_id']! as String,
-      ok: true,
-    );
     await run;
+    expect(h.injects, hasLength(2));
 
     expect(
       h.store.entries.every((TimelineEntry e) => e.status == EntryStatus.injected),
@@ -710,7 +745,9 @@ void main() {
   test(
       'Cloud socket final-photo timeout shows BannerIds.imageBatchSummary on '
       'top without ComposeSendFailure.noResult shadowing it', () async {
+    final _SyncResultTransport transport = _SyncResultTransport();
     final _OutcomeHarness h = _OutcomeHarness(
+      transport: transport,
       resultTimeout: const Duration(milliseconds: 60),
     );
     h.connect();
@@ -719,18 +756,10 @@ void main() {
       _TrackedRef('1', _kPng),
     ];
 
-    final Future<ImageSendFailure?> run = h.controller.sendImage();
-    await Future<void>.delayed(const Duration(milliseconds: 20));
-    expect(h.injects, hasLength(1));
-    final Map<String, Object?> p1 =
-        Map<String, Object?>.from(h.injects[0].data! as Map);
-    h.pushVerdict(
-      requestId: p1['request_id']! as String,
-      entryId: p1['entry_id']! as String,
-      ok: true,
-    );
+    h.answerNextSend(transport); // #1 only
     // Let #2 time out completely.
-    await run;
+    await h.controller.sendImage();
+    expect(h.injects, hasLength(2));
     await Future<void>.delayed(const Duration(milliseconds: 30));
 
     expect(h.controller.sendFailure, isNull);

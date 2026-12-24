@@ -10,11 +10,11 @@
 // body, only remoteAddress differs.
 
 import { describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { Readable } from 'node:stream';
 import { makeHttpHandler, MOCK_BILLING_IN_SAAS_ERROR } from '../src/http/router';
 import { makeResolveUserId, type AccountVerifier } from '../src/http/account-auth';
-import { MAX_DIAG_BYTES } from '../src/http/diag-routes';
 import { isLoopbackAddress, LOCAL_ONLY_ERROR } from '../src/http/local-only';
 import type { Registry } from '../src/room/registry';
 
@@ -460,72 +460,45 @@ describe('POST /api/diag/mobile — the forensic log records WHO wrote each bloc
   });
 });
 
-// ── D6 — the diag upload is mounted on the CLOUD leg too, guards intact ──────
+// ── NR-375 — the cloud relay takes no phone diagnostics ──────────────────────
 //
-// It was standalone-only, so the cloud leg — the only leg a public user has —
-// answered 404 to "upload diagnostics". The pairing registry the Bearer is judged against
-// is `HttpDeps.pairing`, wired by bootstrap in BOTH modes — the first attempt
-// borrowed it from `presence`, which does not type-check and should not:
-// presence is narrowed to the side-effect-free lookup on purpose. Peer is
-// 127.0.0.1 throughout: behind nginx that is what every public caller looks
-// like, which is exactly why the saas leg REQUIRES the Bearer instead of
-// marking its absence.
-describe('POST /api/diag/mobile — saas mount (D6)', () => {
+// D6 (2026-08-04) had mounted the upload on the cloud leg behind a pairing
+// token; what it stored there was a file about other people. The refusal is
+// decided by router.ts from `config.mode`, so it is asserted here on the real
+// handler, with everything a 200 used to need in place (a live token, a sink).
+// The answer is read from the file the PHONE's own test is fed
+// (apps/mobile/test/diag_relay_refusal_sheet_test.dart), so neither side can
+// change it alone.
+describe('POST /api/diag/mobile — saas (NR-375)', () => {
+  const refusal = JSON.parse(readFileSync(new URL('../../../verify/fixtures/relay-diag-refusal.json', import.meta.url), 'utf8')) as { status: number; body: unknown };
   const registry = {
     reconnectMobile: (token: string) =>
       token === 'good-token' ? { mobile: { id: 'pair-1', user_id: 'u' }, pc: { id: 'pc-1', user_id: 'u', room_uuid: 'r' } } : null,
   } as unknown as Registry;
 
-  function saasHandler(append: ReturnType<typeof vi.fn>): ReturnType<typeof handlerFor> {
-    return handlerFor({
-      mode: 'saas',
-      diag: { logPath: '/var/lib/flowmic/server.log', append },
-      pairing: registry,
-    });
-  }
-
-  function post(h: ReturnType<typeof handlerFor>, token?: string, body?: string): Promise<{ status: number; body: Record<string, unknown> }> {
+  function post(mode: 'saas' | 'standalone', append: ReturnType<typeof vi.fn>, token?: string): Promise<{ status: number; body: Record<string, unknown> }> {
     const { res, done } = response();
-    const req = request('POST', '/api/diag/mobile', '127.0.0.1',
-      body ?? JSON.stringify({ device: 'PLA-AL10', lines: ['cloud edge: connected'] }));
+    const req = request('POST', '/api/diag/mobile', '127.0.0.1', JSON.stringify({ device: 'PLA-AL10', lines: ['cloud edge: connected'] }));
     if (token !== undefined) (req as { headers: Record<string, string> }).headers = { authorization: `Bearer ${token}` };
+    const h = handlerFor({ mode, diag: { logPath: '/var/lib/flowmic/server.log', append }, pairing: registry });
     expect(h(req, res)).toBe(true);
     return done;
   }
 
-  it('a live pairing token ⇒ 200 [phone] — and the router really does thread `deps.pairing`', async () => {
+  it.each([
+    ['a paired phone', 'good-token'],
+    ['nobody we know', undefined],
+  ])('%s ⇒ the answer the published phones have words for; nothing written', async (_name, token) => {
     const append = vi.fn();
-    const out = await post(saasHandler(append), 'good-token');
-    expect(out.status).toBe(200);
-    expect(out.body).toMatchObject({ ok: true, authenticated: true });
-    const text = append.mock.calls[0]![1] as string;
-    expect(text).toContain('origin=pairing:pair-1');
-    expect(text).toContain('[phone] cloud edge: connected');
-  });
-
-  it('no token ⇒ 401 DIAG_UNVERIFIED, nothing written — the public leg never accepts an anonymous write', async () => {
-    const append = vi.fn();
-    const out = await post(saasHandler(append));
-    expect(out.status).toBe(401);
-    expect(out.body).toMatchObject({ ok: false, error: 'DIAG_UNVERIFIED' });
+    const out = await post('saas', append, token);
+    expect(out).toEqual({ status: refusal.status, body: refusal.body });
     expect(append).not.toHaveBeenCalled();
   });
 
-  it('the rate window still binds the VERIFIED uploader (per-pairing bucket, not per-peer)', async () => {
+  it('control: the same request to the owner\'s own computer is stored', async () => {
     const append = vi.fn();
-    const h = saasHandler(append);
-    for (let i = 0; i < 10; i += 1) expect((await post(h, 'good-token')).status).toBe(200);
-    const refused = await post(h, 'good-token');
-    expect(refused.status).toBe(429);
-    expect(refused.body.error).toBe('DIAG_RATE_LIMITED');
-    expect(append).toHaveBeenCalledTimes(10);
-  });
-
-  it('the size cap still binds on the cloud leg', async () => {
-    const append = vi.fn();
-    const out = await post(saasHandler(append), 'good-token', 'x'.repeat(MAX_DIAG_BYTES + 1024));
-    expect(out.status).toBe(413);
-    expect(out.body).toMatchObject({ ok: false, error: 'DIAG_TOO_LARGE' });
-    expect(append).not.toHaveBeenCalled();
+    const out = await post('standalone', append, 'good-token');
+    expect(out).toMatchObject({ status: 200, body: { ok: true, authenticated: true } });
+    expect(append.mock.calls[0]![1]).toContain('[phone] cloud edge: connected');
   });
 });

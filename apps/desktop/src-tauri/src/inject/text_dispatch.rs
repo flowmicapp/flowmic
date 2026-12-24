@@ -62,10 +62,13 @@ use crate::inject::text_route::{self, TextRoute, TypeReason};
 pub(crate) fn type_or_paste(
     text: &str,
     app_id: Option<&str>,
-    _expected_target: u64,
+    expected_target: u64,
     sight: ConsoleSight,
 ) -> InjectOutcome {
-    type_or_paste_routed(
+    use crate::inject::paste_rules::{answer_by, with_answer_by};
+    // One time for the paste and for the typing after it. Without a frame (a control key of the
+    // phone, FlowMic Solo) nobody has set it, and each of the two would take 15 s of its own.
+    with_answer_by(answer_by(), || type_or_paste_routed(
         text,
         app_id,
         ConsoleFlattening {
@@ -80,10 +83,10 @@ pub(crate) fn type_or_paste(
             sight,
         },
         AppLearningStore::global(),
-        &run_sendinput,
-        &run_clipboard,
-        &run_paste,
-    )
+        &|t, id, store| run_sendinput(t, id, store, expected_target),
+        &|t, id, store| run_clipboard(t, id, store, expected_target),
+        &|t, reason| run_paste(t, reason, expected_target),
+    ))
 }
 
 /// Linux has one text mechanism. The Stage-1 target is carried explicitly to
@@ -96,7 +99,7 @@ pub(crate) fn type_or_paste(
     _sight: ConsoleSight,
 ) -> InjectOutcome {
     map_routed_paste_outcome(
-        ClipboardFallbackClient::for_linux_target(expected_target).paste_text(text),
+        ClipboardFallbackClient::for_target(expected_target).paste_text(text),
         PasteReason::DefaultPath,
     )
 }
@@ -154,10 +157,11 @@ pub(crate) fn type_or_paste_with(
 ///
 /// The two fallbacks are NOT symmetric, and the asymmetry is deliberate:
 ///
-///   · a failed PASTE falls back to typing, accepting that the delivery may be
-///     mangled, because a dropped utterance is worse than a damaged one. The
-///     note names the trade so a forensic reader is not left to guess why
-///     typing ran after the route said not to;
+///   · a failed PASTE falls back to typing, on Windows only where what arrives can
+///     be seen or was measured to arrive whole (`typed_text.rs`, NR-396; until 0.5.11
+///     everywhere, 「a dropped utterance is worse than a damaged one」). Nothing typed =
+///     the paste's own failure is the answer. The note names the trade so a forensic
+///     reader is not left to guess why typing ran after the route said not to;
 ///   · a failed TYPE falls back to the clipboard, which also writes per-app
 ///     learning (`map_sendinput_outcome` recorded the hard rejection on the way
 ///     through), so the next sentence into that app skips the broken road.
@@ -221,11 +225,22 @@ pub(crate) fn type_or_paste_routed(
                 let (out, act_completed) = paste_run(text, reason);
                 if out.ok
                     || act_completed
-                    || out.error_code == Some(crate::error_codes::INJECT_SUBMISSION_UNCERTAIN)
+                    || matches!(out.error_code, Some(crate::error_codes::INJECT_SUBMISSION_UNCERTAIN
+                        // Another window is in front by now: it would get the keys.
+                        | crate::error_codes::INJECT_FOCUS_LOST))
                 {
                     return out;
                 }
-                sendinput_run(text, app_id, store).with_note(format!(
+                let typed = sendinput_run(text, app_id, store);
+                if !typed.ok && !matches!(typed.error_code, Some(crate::error_codes::INJECT_SUBMISSION_UNCERTAIN | crate::error_codes::INJECT_FOCUS_LOST)) {
+                    // Nothing was typed either (NR-396: not in a box that cannot be read). What
+                    // kept the text away is what kept the paste away.
+                    return out.with_note(format!(
+                        "and nothing was typed instead ({})",
+                        typed.error_message.as_deref().unwrap_or("no reason given")
+                    ));
+                }
+                typed.with_note(format!(
                     "clipboard route failed ({}), fell back to SendInput typing — a typed delivery \
                      cannot be verified and some targets silently mangle or drop it (the corruption \
                      the route exists to avoid), but a dropped utterance would be worse",
@@ -234,7 +249,7 @@ pub(crate) fn type_or_paste_routed(
             }
             TextRoute::Type(TypeReason::ConsoleTarget) => {
                 let out = sendinput_run(text, app_id, store);
-                if out.ok || out.error_code == Some(crate::error_codes::INJECT_SUBMISSION_UNCERTAIN) {
+                if out.ok || matches!(out.error_code, Some(crate::error_codes::INJECT_SUBMISSION_UNCERTAIN | crate::error_codes::INJECT_FOCUS_LOST)) {
                     return out;
                 }
                 // 2026-07-30: the 「don't paste on top of a possible landing」 guard
@@ -277,33 +292,51 @@ pub(crate) fn type_or_paste_routed(
 /// (Chromium) and produced two P0s in two days. See the note at the top of
 /// `sendinput_outcome.rs`.
 #[cfg(not(target_os = "linux"))]
-fn run_sendinput(text: &str, app_id: Option<&str>, store: &AppLearningStore) -> InjectOutcome {
+fn run_sendinput(text: &str, app_id: Option<&str>, store: &AppLearningStore, target: u64) -> InjectOutcome {
     // NR-253: a typed line break is Shift+Enter unless this target is measured
     // to need plain Enter — this function also runs as the fallback after a
     // failed paste, i.e. into chat boxes where a plain Enter sends. The choice is
     // made inside `type_text_for_app`, where its tests can see it.
-    let sent = SendInputClient::new().type_text_for_app(text, app_id);
+    //
+    // NR-396: at a speed programs can follow, and what is in the box afterwards decides
+    // (`typed_text.rs`).
+    let sent = crate::inject::typed_text::type_and_look(
+        &SendInputClient::new(),
+        text,
+        app_id,
+        (target, crate::inject::typed_text::Kind::of_window(target, app_id)),
+        &mut *crate::inject::readback::box_reader(),
+        Default::default(),
+        crate::inject::paste_rules::answer_by(),
+    );
     crate::inject::sendinput_outcome::map_sendinput_outcome(sent, app_id, store)
 }
 
 /// Stage-3 clipboard paste, reached only after a typed attempt FAILED (the
 /// console exception is the only route that types, so this is the only entry).
 #[cfg(not(target_os = "linux"))]
-fn run_clipboard(text: &str, app_id: Option<&str>, store: &AppLearningStore) -> InjectOutcome {
-    let result = ClipboardFallbackClient::new().paste_text(text);
+fn run_clipboard(text: &str, app_id: Option<&str>, store: &AppLearningStore, target: u64) -> InjectOutcome {
+    let result = ClipboardFallbackClient::for_target(target).paste_text(text);
     map_clipboard_outcome(result, app_id, store)
+}
+
+/// A paste that was done, and one that a window did not take now (`TargetNotReady`): it does not
+/// take letters either.
+#[cfg(any(not(target_os = "linux"), test))]
+fn is_not_typed_after<T>(paste: &Result<T, crate::inject::sendinput::InjectError>) -> bool {
+    matches!(paste, Ok(_) | Err(crate::inject::sendinput::InjectError::TargetNotReady(_)))
 }
 
 /// The routed paste — the default road. Same client as [`run_clipboard`],
 /// different mapper: no per-app learning (a paste says nothing about whether
 /// typing works), and the forensic line carries WHICH rule sent it here.
 ///
-/// The second value is `act_completed` ([`RoutedPasteRun`]): read off the
+/// The second value is `act_completed` ([`RoutedPasteRun`]), 「do not type after it」: read off the
 /// paste's own `Result`, so the verdict stays decided in one place (the mapper).
 #[cfg(not(target_os = "linux"))]
-fn run_paste(text: &str, reason: PasteReason) -> (InjectOutcome, bool) {
-    let result = ClipboardFallbackClient::new().paste_text(text);
-    let act_completed = result.is_ok();
+fn run_paste(text: &str, reason: PasteReason, target: u64) -> (InjectOutcome, bool) {
+    let result = ClipboardFallbackClient::for_target(target).paste_text(text);
+    let act_completed = is_not_typed_after(&result);
     (map_routed_paste_outcome(result, reason), act_completed)
 }
 

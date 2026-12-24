@@ -67,6 +67,11 @@ export const SITE_PATH_ALLOWLIST = Object.freeze([
   '/refunds',
   // NR-190: the English support page (website registry key 'support').
   '/support',
+  // One page per sibling app: FlowMic Solo and FlowMic Cord. Listed before the
+  // website carries them, on purpose: the relay goes live first, so the first
+  // visit is already counted (AHEAD_OF_WEBSITE in the mirror lint says so).
+  '/solo',
+  '/cord',
   // Not registry pages: they are public but not indexable content. `/reset` is
   // an alias handled BEFORE this list is consulted — see sanitizePath — so it
   // deliberately does not appear here.

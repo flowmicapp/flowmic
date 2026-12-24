@@ -50,6 +50,10 @@ pub mod fanout;
 /// The inject/control decision core, split out of client.rs at the 800-line cap
 /// (same move that produced pump.rs) — target resolution, allowlist, the two runners.
 pub mod inject_ops;
+/// The `inject:request` subscription, out of client.rs (800-line cap).
+pub(in crate::socket) mod inject_request;
+/// The one thread on which texts, pictures and keys are delivered (Windows).
+pub(crate) mod inject_queue;
 /// The transport's own "open"/"close" events, split out of client.rs at the
 /// 800-line cap (same move that produced fanout.rs / inject_ops.rs).
 pub mod lifecycle;

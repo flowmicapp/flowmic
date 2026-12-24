@@ -71,6 +71,7 @@ import { CLOUD_INSTANCE_ID } from '../room/registry';
 import { INTEGRATOR_ROOM_KIND } from '../room/registry-shared';
 import { parseUtcStamp } from './utc-stamp';
 import { log } from '../log';
+import { errorPlace } from '../obs/no-text';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -245,7 +246,7 @@ export function startGrowthReaper(deps: GrowthReaperDeps): GrowthReaper {
           // meant — two different investigations.
           sweep: sweepName,
           id: row.id,
-          error: err instanceof Error ? err.message : String(err),
+          error: errorPlace(err),
         });
       }
     }
@@ -261,7 +262,7 @@ export function startGrowthReaper(deps: GrowthReaperDeps): GrowthReaper {
       } catch (err) {
         log.error('reaper: failed to remove a superseded paddle_subscriptions row', {
           subscription_id: row.subscription_id,
-          error: err instanceof Error ? err.message : String(err),
+          error: errorPlace(err),
         });
       }
     }
@@ -280,7 +281,7 @@ export function startGrowthReaper(deps: GrowthReaperDeps): GrowthReaper {
       return deps.visitorDays.prune(Math.floor(now() / DAY_MS), dryRun);
     } catch (err) {
       log.error('reaper: failed to prune per-visitor daily totals', {
-        error: err instanceof Error ? err.message : String(err),
+        error: errorPlace(err),
       });
       return 0;
     }
@@ -310,7 +311,7 @@ export function startGrowthReaper(deps: GrowthReaperDeps): GrowthReaper {
       deps.afterRemoval?.();
     } catch (err) {
       log.error('reaper: closing the swept rows\' live sessions failed', {
-        error: err instanceof Error ? err.message : String(err),
+        error: errorPlace(err),
       });
     }
   }
@@ -329,7 +330,7 @@ export function startGrowthReaper(deps: GrowthReaperDeps): GrowthReaper {
       // fail-loud, never silent (CLAUDE.md red line) — but a failed sweep must NOT
       // kill the daily timer, same argument as retention.ts's runOnce.
       log.error('reaper: sweep aborted', {
-        error: err instanceof Error ? err.message : String(err),
+        error: errorPlace(err),
         dryRun,
       });
       return zero();

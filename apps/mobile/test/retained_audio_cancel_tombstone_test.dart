@@ -126,6 +126,7 @@ class _Rig {
   final RetainedAudioStore store;
   final RetainedAudioSpill spill;
 
+  final FakeAudioRecorder recorder = FakeAudioRecorder();
   late final _ReplyingTransport transport;
   late final PttSession session;
   late final TimelineStore timeline;
@@ -135,7 +136,7 @@ class _Rig {
     transport = _ReplyingTransport();
     session = newTestSession(
       transport: transport,
-      audio: AudioCapture(recorder: FakeAudioRecorder(), spill: spill),
+      audio: AudioCapture(recorder: recorder, spill: spill),
       // 🔴 `sessionDropGrace` IS TAKEN OUT OF THIS FIXTURE ON PURPOSE (card D1
       // / NR-35), for the same reason `justDoneDuration` already was: it is an
       // ambient PRODUCT clock this case does not model, and left at its default
@@ -203,6 +204,15 @@ class _Rig {
       onWarning: () {},
     )!;
     await controller.pttDown();
+    // 🔴 NR-385 — THE MICROPHONE WORKS IN THIS SCENARIO, SO IT SAYS SO. A
+    // recorder that delivers nothing for 1.5 s is a dead one
+    // (`AudioCapture.kDeadCaptureAfter`): the product ends the recording by
+    // itself, and on a loaded machine that came before the swipe — 「Expected
+    // recording, Actual idle」 below. Same reasoning as `sessionDropGrace`
+    // above: an ambient product clock this case does not model. The watchdog
+    // stands down on the first byte; 100 of them make no 200 ms chunk, so
+    // nothing below counts them.
+    recorder.feed(makePcm(100));
     transport.pushStatus(SocketStatus.disconnected);
     // 🔴 WAIT FOR THE FACT, NOT FOR A CADENCE (card D1 / NR-35 — this line was
     // a bare `await pumpEventQueue()`). `_onEvicted` opens with

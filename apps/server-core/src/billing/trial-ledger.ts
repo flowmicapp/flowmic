@@ -43,6 +43,7 @@
 // It never decides whether a request is allowed (that is the route's gate
 // chain), never touches Turnstile, and never reads an Origin.
 
+import { randomUUID } from 'node:crypto';
 import { planLimits, type PlanLimits } from './plans';
 import type { TrialLedgerRepo } from '../db/repos/trial-ledger.repo';
 import type { UserRepo } from '../db/repos/user.repo';
@@ -113,12 +114,41 @@ export interface TrialClaimOutcome {
   reused: boolean;
 }
 
+/** How many different phones without an account one trial page may bring in between
+ *  two passed human checks. Each of them gets its own 120 s (book 22 §4.3). */
+export const TRIAL_PHONES_PER_CHECK = 3;
+
 export interface TrialLedger extends TrialGrantReader {
+  /**
+   * Counts this phone against the page whose room it wants to enter, and answers
+   * how many are counted already when there is no place left. null = come in; a
+   * phone that is counted already always is.
+   */
+  admitPhone(pageUserId: string, deviceUid: string | null): { count: number } | null;
+  /** Has nobody passed the human check for this identity? */
+  isUnchecked(anonUserId: string): boolean;
+  /** Somebody has now; it stays that way. */
+  vouch(anonUserId: string): void;
+  /** Pages without a ticket this bucket has opened today. */
+  uncheckedBucketCountToday(ipBucket: string, nowMs: number): number;
+  /** Live rooms of such pages, leaving out the one of [exceptUserId]. */
+  uncheckedLiveRooms(nowMs: number, exceptUserId: string | null): number;
+  /** The part of `msUsedToday` spoken by unchecked identities. */
+  msUncheckedToday(nowMs: number): number;
+  /** The same since the day [fromDay] ('YYYY-MM-DD', UTC), that day included. */
+  msUncheckedSince(fromDay: string): number;
+  /** The identity this browser has already, without making one. */
+  knownIdentity(deviceUid: string | null): string | null;
+  /** Recordings this identity has started, and one more. */
+  pressesOf(anonUserId: string): number;
+  addPress(anonUserId: string): void;
+  /** The page passed the human check again: its phones are counted from zero. */
+  forgetPhones(pageUserId: string): void;
   /** Identities this bucket has minted today. */
   bucketCountToday(ipBucket: string, nowMs: number): number;
   /** Milliseconds handed out site-wide today. */
   msGrantedToday(nowMs: number): number;
-  /** Milliseconds actually spent site-wide today, off `usage_records`. */
+  /** Milliseconds of trial speech counted today, whole site (`trial_speech_days`). */
   msUsedToday(nowMs: number): number;
   /** Demo rooms that are live at `nowMs` — the ceiling that bounds sockets and
    *  the 4-digit code space, not a money one. */
@@ -153,6 +183,9 @@ export interface TrialLedger extends TrialGrantReader {
     tokenTtlMs: number;
     newId(): string;
     newToken(): string;
+    /** Set when nobody passed the human check for this claim: the page itself
+     *  sent no ticket, or the page that brought this phone in had not. */
+    unchecked?: 'page' | 'phone';
   }): TrialClaimOutcome;
   /** The identity a live token names, or null when the token is unknown OR its
    *  hour is up. The two are one answer ON PURPOSE at this seam: the caller
@@ -181,6 +214,25 @@ export function makeTrialLedger(deps: {
     liveRooms(nowMs): number {
       return deps.rows.countLiveRooms(new Date(nowMs).toISOString());
     },
+    isUnchecked: (anonUserId) => deps.rows.uncheckedKind(anonUserId) !== null,
+    vouch(anonUserId): void { deps.rows.clearUnchecked(anonUserId); },
+    uncheckedBucketCountToday: (ipBucket, nowMs) => deps.rows.countUncheckedForBucket(ipBucket, utcDay(nowMs)),
+    uncheckedLiveRooms: (nowMs, exceptUserId) =>
+      deps.rows.countUncheckedLiveRooms(new Date(nowMs).toISOString(), exceptUserId),
+    msUncheckedToday: (nowMs) => deps.rows.msUncheckedOn(utcDay(nowMs)),
+    msUncheckedSince: (fromDay) => deps.rows.msUncheckedSince(fromDay),
+    knownIdentity: (deviceUid) => deps.rows.findByDeviceUid(deviceUid?.trim() ?? '')?.anon_user_id ?? null,
+    admitPhone(pageUserId, deviceUid): { count: number } | null {
+      const known = deps.rows.phonesOf(pageUserId);
+      const uid = deviceUid?.trim() || `unnamed-${randomUUID()}`;
+      if (known.includes(uid)) return null;
+      if (known.length >= TRIAL_PHONES_PER_CHECK) return { count: known.length };
+      deps.rows.addPhone(pageUserId, uid);
+      return null;
+    },
+    pressesOf: (anonUserId) => deps.rows.pressesOf(anonUserId),
+    addPress(anonUserId): void { deps.rows.addPress(anonUserId); },
+    forgetPhones(pageUserId): void { deps.rows.clearPhones(pageUserId); },
     claim(input): TrialClaimOutcome {
       const uid = typeof input.deviceUid === 'string' ? input.deviceUid.trim() : '';
       const expiresAtMs = input.nowMs + input.tokenTtlMs;
@@ -195,6 +247,7 @@ export function makeTrialLedger(deps: {
         // out, so it is not written here at all.
         const token = input.newToken();
         deps.rows.refreshToken(existing.anon_user_id, token, expiresAtMs);
+        if (input.unchecked === undefined) deps.rows.clearUnchecked(existing.anon_user_id);
         const usedMs = deps.rows.msUsedByUser(existing.anon_user_id);
         return {
           userId: existing.anon_user_id,
@@ -239,6 +292,7 @@ export function makeTrialLedger(deps: {
         created_at: new Date(input.nowMs).toISOString(),
         device_uid: uid === '' ? null : uid,
       });
+      if (input.unchecked !== undefined) deps.rows.markUnchecked(userId, input.unchecked === 'page' ? 1 : 2);
       return {
         userId, token, grantedMs, usedMs: 0, remainingMs: grantedMs,
         grantsUsedToday, expiresAtMs, reused: false,

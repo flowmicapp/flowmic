@@ -19,18 +19,31 @@ test('RIG4 scene selection enables touch, retains gesture and rejects incompatib
   assert.throws(() => config('unknown-cold'));
 });
 
-test('RIG3 actual interception delays entry/runtime/room once; HEAD and unrelated resources stay immediate', async () => {
+test('RIG3 actual interception delays entry/runtime/room once; HEAD and unrelated resources stay immediate', async (t) => {
+  // NR-385 — the clock is ours. The rows are stamped with the wall clock, and
+  // the wall clock is not the one a timer counts on: it is cut to whole
+  // milliseconds and the time service moves it. An 8-10 ms hold with 1 ms of
+  // slack went red once that way. With both mocked the hold is exact.
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_800_000_000_000 });
+  const turn = () => new Promise((r) => setImmediate(r));
   let routeHandler;
   const ctx = { addInitScript: async () => {}, route: async (_pattern, cb) => { routeHandler = cb; } };
   const rows = await instrument(ctx, { ...coldConfig({}), entryMs: 8, runtimeMs: 9, roomMs: 10 });
   for (const [path, method, delay] of [['/go/demo-card/v1.js', 'GET', 8], ['/go/integrator/runtime.hash.js', 'GET', 9], ['/api/web/rooms', 'POST', 10], ['/go/demo-card/v1.js', 'HEAD', null], ['/site.js', 'GET', null]]) {
     let fetched = false, fulfilled = false, continued = false;
-    await routeHandler({ request: () => ({ url: () => `http://127.0.0.1:9000${path}`, method: () => method }),
+    const handled = routeHandler({ request: () => ({ url: () => `http://127.0.0.1:9000${path}`, method: () => method }),
       fetch: async () => { fetched = true; return 'untouched-response'; },
       fulfill: async (data) => { fulfilled = true; assert.equal(data.response, 'untouched-response'); },
       continue: async () => { continued = true; } });
+    if (delay !== null) {
+      await turn(); // the fetch is answered and the hold has begun
+      t.mock.timers.tick(delay - 1); await turn();
+      assert.equal(fetched, true); assert.equal(fulfilled, false, 'delivered before the hold was over');
+      t.mock.timers.tick(1);
+    }
+    await handled;
     assert.equal(fetched, delay !== null); assert.equal(fulfilled, delay !== null); assert.equal(continued, delay === null);
-    if (delay !== null) { assert.equal(rows.at(-1).delayMs, delay); assert.ok(rows.at(-1).delivered - rows.at(-1).requested >= delay - 1); }
+    if (delay !== null) { assert.equal(rows.at(-1).delayMs, delay); assert.equal(rows.at(-1).delivered - rows.at(-1).requested, delay); }
   }
   let body, blocked = false;
   await routeHandler({ request: () => ({ url: () => 'https://challenges.cloudflare.com/turnstile/v0/api.js' }), fulfill: async (r) => { body = r.body; } });

@@ -41,7 +41,7 @@ fn a_call_that_never_returns_times_out_instead_of_blocking_forever() {
         },
     );
     let result = worker.call_bounded(Duration::from_millis(50));
-    assert_eq!(result, Err(()), "a stuck work() must time out, not hang the caller");
+    assert_eq!(result, Err(NoAnswer::Late), "a stuck work() must time out, not hang the caller");
     drop(gate_tx); // let the abandoned thread unblock and exit cleanly
 }
 
@@ -61,49 +61,42 @@ fn reverse_control_a_slow_but_within_budget_call_still_succeeds() {
     assert_eq!(worker.call_bounded(Duration::from_millis(500)), Ok(42));
 }
 
+/// A target that is stuck for a while: every poll comes back empty in time, no second thread is
+/// started and no second question is put behind the first, and when it wakes up its answer counts.
 #[test]
-fn read_bounded_falls_back_to_none_and_keeps_working_after_a_timeout() {
-    // Exercises the actual call-site policy (`read_bounded`'s `Err` arm):
-    // a timed-out reader is replaced, and the NEXT read still gets an
-    // honest answer rather than repeating the stale timeout forever.
-    let attempt = Arc::new(std::sync::atomic::AtomicU32::new(0));
-    let a = attempt.clone();
-    // First call hangs (simulating one stuck target read); second+ calls
-    // answer immediately. Modelled as a worker-generation counter since
-    // `BoundedReuseWorker` is generic over `work`, not swappable in place —
-    // `read_bounded`'s OWN replacement-on-timeout is what is under test,
-    // via a small helper mirroring its exact policy.
-    fn read_bounded_generic<T: Send + 'static + PartialEq>(
-        reader: &mut BoundedReuseWorker<T>,
-        budget: Duration,
-        respawn: impl FnOnce() -> BoundedReuseWorker<T>,
-    ) -> Option<T> {
-        match reader.call_bounded(budget) {
-            Ok(v) => Some(v),
-            Err(()) => {
-                *reader = respawn();
-                None
-            }
-        }
-    }
-    let (gate_tx, gate_rx) = std::sync::mpsc::channel::<()>();
-    let mut reader = BoundedReuseWorker::spawn(
-        || {},
+fn a_late_worker_is_waited_for_and_not_replaced() {
+    use std::sync::atomic::AtomicU32;
+    let asked = Arc::new(AtomicU32::new(0));
+    let (wake, sleep) = std::sync::mpsc::channel::<()>();
+    let worker = BoundedReuseWorker::spawn(|| {}, {
+        let asked = asked.clone();
         move || {
-            a.fetch_add(1, Ordering::SeqCst);
-            let _: Result<(), _> = gate_rx.recv(); // hangs forever
-            0u32
-        },
-    );
-    let first = read_bounded_generic(&mut reader, Duration::from_millis(30), || {
-        BoundedReuseWorker::spawn(|| {}, || 99u32)
+            let n = asked.fetch_add(1, Ordering::SeqCst) + 1;
+            if n == 1 {
+                let _ = sleep.recv();
+            }
+            n
+        }
     });
-    assert_eq!(first, None, "a timed-out first read must fall back to None");
-    let second = read_bounded_generic(&mut reader, Duration::from_millis(200), || {
-        BoundedReuseWorker::spawn(|| {}, || 99u32)
-    });
-    assert_eq!(second, Some(99), "the replacement worker must answer normally");
-    drop(gate_tx);
+    for _ in 0..5 {
+        assert_eq!(worker.call_bounded(Duration::from_millis(10)), Err(NoAnswer::Late));
+    }
+    // On a busy PC the worker may not have got to the question yet.
+    let began = std::time::Instant::now();
+    while asked.load(Ordering::SeqCst) == 0 && began.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(asked.load(Ordering::SeqCst), 1, "one question for five polls");
+    wake.send(()).unwrap();
+    assert_eq!(worker.call_bounded(Duration::from_secs(5)), Ok(1), "the answer that was owed");
+    assert_eq!(worker.call_bounded(Duration::from_secs(5)), Ok(2), "and then a new question");
+}
+
+#[test]
+fn a_worker_that_is_gone_is_said_to_be_gone() {
+    let worker = BoundedReuseWorker::<u32>::spawn(|| {}, || std::panic::resume_unwind(Box::new(())));
+    assert_eq!(worker.call_bounded(Duration::from_secs(5)), Err(NoAnswer::Gone));
+    assert_eq!(worker.call_bounded(Duration::from_secs(5)), Err(NoAnswer::Gone));
 }
 
 #[test]
@@ -179,7 +172,7 @@ fn nr254_text_that_was_already_at_the_end_needs_one_more_copy() {
 }
 
 fn reading(element: &[i32], value: &str) -> FocusReading {
-    FocusReading { element: element.to_vec(), value: value.to_string() }
+    FocusReading { element: element.to_vec(), value: value.to_string(), kind: None }
 }
 
 #[test]
@@ -356,4 +349,124 @@ fn the_evidence_sentence_carries_the_receipt_the_landing_and_the_hold() {
     let unconfirmed = evidence_phrase(true, LandingEvidence::Unavailable, 1500);
     assert_ne!(s, unconfirmed);
     assert!(unconfirmed.contains("unavailable"), "{unconfirmed}");
+}
+
+/// What the next text and the answer may conclude from a box that does not show the text: nothing,
+/// until it has shown one; and nothing any more after it kept silent several times.
+#[test]
+fn a_box_is_believed_after_it_has_shown_a_text() {
+    let id = [77, 1, 9];
+    // Reads the same whatever is pasted, until `shows`.
+    let paste = |text: &str, shows: bool| {
+        let (mut n, text) = (0, text.to_string());
+        let w = watch_with(&text.clone(), Duration::from_millis(1), Duration::from_secs(1), move || {
+            n += 1;
+            Some(reading(&id, if shows && n > 1 { &text } else { "" }))
+        });
+        std::thread::sleep(Duration::from_millis(60));
+        w
+    };
+    let w = paste("one", false);
+    assert_eq!((w.in_box(), w.may_still_show_it()), (InBox::CannotTell, true), "never seen before: waited for once");
+    w.never_seen(true);
+    let w = paste("two", false);
+    assert_eq!((w.in_box(), w.may_still_show_it()), (InBox::CannotTell, false), "a silent box is not waited for");
+    let w = paste("three", true);
+    assert_eq!((w.in_box(), w.may_still_show_it()), (InBox::Seen, false));
+    let w = paste("four", false);
+    assert_eq!((w.in_box(), w.may_still_show_it()), (InBox::NotThere, true), "it has shown one");
+    for _ in 1..boxes_seen::NOT_BELIEVED_AFTER {
+        w.never_seen(true);
+    }
+    assert_eq!(paste("five", false).in_box(), InBox::NotThere, "a page that is stuck for several texts");
+    w.never_seen(true);
+    assert_eq!(paste("six", false).in_box(), InBox::CannotTell, "silent too often: not believed any more");
+}
+
+/// Edge just started, or busy: the first reading is not there in time. The first later one that
+/// does not have the text yet serves as the baseline; one that has it already says nothing.
+#[test]
+fn a_late_baseline_serves_unless_the_text_is_in_it() {
+    let paste = |id: i32, values: &[Option<&str>]| {
+        let mut left: Vec<_> = values.iter().map(|v| v.map(|v| reading(&[78, id], v))).rev().collect();
+        let w = watch_with("one", Duration::from_millis(1), Duration::from_secs(1), move || {
+            if left.len() > 1 { left.pop().unwrap() } else { left[0].clone() }
+        });
+        std::thread::sleep(Duration::from_millis(60));
+        (w.in_box(), w.may_still_show_it())
+    };
+    assert_eq!(paste(1, &[None, Some("")]), (InBox::CannotTell, true), "the next text waits");
+    assert_eq!(paste(1, &[None, Some("before one ")]), (InBox::CannotTell, false), "there, but since when?");
+    assert_eq!(paste(1, &[None, Some("before "), Some("before one ")]), (InBox::Seen, false));
+    assert_eq!(paste(1, &[None, Some("before ")]), (InBox::NotThere, true), "it has shown one: never `injected`");
+}
+
+/// The first reading was of the page around the box: nothing for the answer, but the next text
+/// waits while the target is in front.
+#[test]
+fn a_box_that_is_not_the_one_of_the_baseline_is_waited_for() {
+    let mut n = 0;
+    let w = watch_with("one", Duration::from_millis(1), Duration::from_secs(1), move || {
+        n += 1;
+        Some(if n == 1 { reading(&[79, 0], "the page") } else { reading(&[79, 1], "") })
+    });
+    std::thread::sleep(Duration::from_millis(60));
+    assert_eq!((w.in_box(), w.may_still_show_it(), w.may_show_it_in_front()), (InBox::CannotTell, false, true));
+    w.never_seen(false);
+    assert!(w.may_show_it_in_front(), "another window was in front: that says nothing about this box");
+    w.never_seen(true);
+    assert!(!w.may_show_it_in_front(), "waited for once");
+}
+
+/// A box that does not answer in time has not said that it is empty. The next text waits for it, and
+/// what it said before still counts (Edge on a busy PC, 2026-12-23: with a late answer taken for none,
+/// 3 of 9 texts in a row were replaced on the clipboard before the page got to them).
+#[test]
+fn a_late_answer_is_not_no_answer() {
+    let paste = |id: i32, first: Option<Option<&str>>| {
+        let mut first = first.map(|v| v.map(|v| reading(&[80, id], v)));
+        let w = watch_with("one", Duration::from_millis(1), Duration::from_secs(1), {
+            let mut n = 0;
+            move || {
+                n += 1;
+                match (&mut first, n) {
+                    (Some(r), 1 | 2) => Read::from(r.clone()),
+                    _ => Read::Late,
+                }
+            }
+        });
+        std::thread::sleep(Duration::from_millis(60));
+        w
+    };
+    let w = paste(1, None);
+    assert_eq!((w.in_box(), w.may_still_show_it(), w.is_mute()), (InBox::Late, true, Some(true)), "nothing is known yet");
+    let w = paste(1, Some(Some("")));
+    assert_eq!((w.in_box(), w.may_still_show_it(), w.is_mute()), (InBox::Late, true, Some(false)), "it was empty, and is late now");
+    w.never_seen(true);
+    assert!(paste(1, Some(Some(""))).may_still_show_it(), "a box that is late has not kept silent about a text");
+    boxes_seen::shown(&reading(&[80, 1], ""));
+    assert_eq!(paste(1, Some(Some(""))).in_box(), InBox::NotThere, "a box that shows our texts did not, and is late now");
+    boxes_seen::missed(&reading(&[80, 2], ""));
+    assert!(!paste(2, Some(Some(""))).may_still_show_it(), "a silent box is not waited for, late or not");
+    // One that answers and has nothing to read is not waited for.
+    let w = watch_with("one", Duration::from_millis(1), Duration::from_secs(1), || None);
+    std::thread::sleep(Duration::from_millis(60));
+    assert_eq!((w.in_box(), w.may_still_show_it(), w.is_mute()), (InBox::CannotTell, false, Some(false)));
+    assert_eq!(LandingWatch::inert().is_mute(), None, "a picture: no box was asked");
+}
+
+/// Edge drops a paste when its page is stuck for some 5 s. Afterwards the box answers again, and in one
+/// that never showed a text of ours 「empty」 says nothing: what counts is how long it was silent.
+#[test]
+fn a_box_that_was_silent_too_long_stays_in_doubt() {
+    let after = |silent: Duration| {
+        let began = Instant::now();
+        let w = watch_with("one", Duration::from_millis(1), Duration::from_millis(1), move || {
+            if began.elapsed() < silent { Read::Late } else { Read::Is(reading(&[81, silent.as_millis() as i32], "")) }
+        });
+        std::thread::sleep(silent + Duration::from_millis(100));
+        w.in_box()
+    };
+    assert_eq!(after(Duration::from_millis(300)), InBox::CannotTell);
+    assert_eq!(after(PAGE_GAVE_UP + Duration::from_millis(200)), InBox::Late);
 }

@@ -14,6 +14,7 @@ import WebSocket, { type RawData } from 'ws';
 import type { EngineState, FinalResult, InterimResult, SttEngine, SttEngineConfig } from './base';
 import { SttEngineError, requireEndpoint, unexpectedCloseError } from './base';
 import { funasrChunkFromEnv, funasrItnFromEnv } from '../tuning-env';
+import { errorPlace } from '../../obs/no-text';
 
 interface FunasrFrame {
   /** Probe T1/T5 trailer omits this key (JSON → undefined). Analysis dumps
@@ -125,7 +126,7 @@ export class FunasrEngine extends EventEmitter implements SttEngine {
   async close(): Promise<void> {
     this.intentionalClose = true;
     if (this.ws && this._state === 'open') {
-      try { this.ws.send(JSON.stringify({ is_speaking: false })); } catch (err) { console.error('[FunasrEngine] close flush send error:', err); }
+      try { this.ws.send(JSON.stringify({ is_speaking: false })); } catch (err) { console.error('[FunasrEngine] close flush send error:', errorPlace(err)); }
     }
     this.ws?.close();
     this.ws = null;

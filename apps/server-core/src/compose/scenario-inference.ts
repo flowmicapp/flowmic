@@ -215,9 +215,22 @@ export interface InferenceSignal {
  */
 export function inferenceLogLine(
   processName: string,
-  outcome: 'hit' | 'inferred' | 'rejected' | 'blocked' | 'unknown' | 'error',
-  detail?: DescriptorRejection | InferenceBlockedReason | ErrorCode,
+  outcome: 'hit' | 'inferred' | 'rejected' | 'unknown' | 'error',
+  detail?: DescriptorRejection | ErrorCode,
 ): string {
   const tail = detail === undefined ? '' : ` (${detail})`;
   return `scenario-inference ${processName} ${outcome}${tail}`;
+}
+
+/**
+ * The line for everything that happens WITHOUT consent (NR-374). It takes no
+ * program name: which program was in front is exactly what the person has not
+ * agreed to hand over, and a log is a place it would be kept. That is why
+ * `blocked` is no longer an outcome of [inferenceLogLine].
+ */
+export function unconsentedLogLine(
+  outcome: 'blocked' | 'rejected',
+  detail: InferenceBlockedReason | DescriptorRejection,
+): string {
+  return `scenario-inference ${outcome} (${detail})`;
 }

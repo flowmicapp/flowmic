@@ -184,9 +184,10 @@ fn the_receipt_line_names_its_window_and_disclaims_landing() {
         receipt_phrase(true)
     );
     let none = receipt_phrase(false);
+    let whole = crate::inject::clipboard_outcome::evidence_phrase(false, crate::inject::readback::LandingEvidence::Unavailable, 8_003);
     assert!(
-        none.contains(&format!("{}ms", PASTE_HOLD.as_millis())),
-        "the window we really held for must be in the sentence: {none}"
+        whole.starts_with(&none) && whole.contains("held=8003ms"),
+        "the time we really held for must be in the line: {whole}"
     );
     let served = receipt_phrase(true);
     assert!(
@@ -475,7 +476,9 @@ fn a_refused_synthetic_input_gate_ends_the_text_frame_before_stage_1() {
     // well against a pipeline that never calls the switcher at all — 「zero」 has to
     // be shown to be a zero the gate produced.
     reset_switch_calls();
-    let _ = inject_text("hello", Some(0x1234), Some("notepad"), switch_counting);
+    // The switch is counted and then refused: a granted one went on to press a real
+    // Ctrl+V in whatever window was in front of the machine running the tests.
+    let _ = inject_text("hello", Some(0x1234), Some("notepad"), |h| !switch_counting(h));
     assert!(
         switch_calls() > 0,
         "with a deliverable gate the frame must reach Stage 1 — otherwise the zeros above \

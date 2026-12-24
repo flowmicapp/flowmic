@@ -41,6 +41,7 @@ import { loaderConfigEmbedsLanguage, maxDecodeAudioMsFor, offlineModelConfigFor 
 import { resolveReadyModelForLanguage, type ResolvedModel } from '../sherpa/model-resolve';
 import { SherpaPreviewDecoder, type PreviewDisableReason } from './sherpa-preview';
 import { log } from '../../log';
+import { errorPlace } from '../../obs/no-text';
 
 const SAMPLE_RATE = 16_000;
 const nodeRequire = createRequire(import.meta.url);
@@ -645,7 +646,7 @@ export class SherpaLocalEngine extends EventEmitter implements SttEngine {
     } catch (err) {
       if (this._state !== 'open') {
         log.warn('sherpa-local: terminal decode failed after the leg was closed; nothing to report it to', {
-          audio_ms: durationMs, message: (err as Error).message,
+          audio_ms: durationMs, message: errorPlace(err),
         });
         return;
       }

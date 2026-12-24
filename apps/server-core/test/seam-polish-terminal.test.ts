@@ -7,10 +7,9 @@
 //   docs/strategy/2026-10-14-soft-seam-root-cause.md §3.1 rule 3
 
 import { EventEmitter } from 'node:events';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { SttSessionBridge } from '../src/engine/stt-session';
 import { SttEngineOrchestrator } from '../src/stt/orchestrator-core';
-import { __resetPolishCacheForTest } from '../src/stt/stt-polish';
 import type { AudioSession } from '../src/stt/audio/session';
 import type { VadGate } from '../src/stt/vad-gate';
 import type { LlmConfig, LlmProtocol } from '@flowmic/protocol';
@@ -67,7 +66,6 @@ async function cutPress(segment: string, tail: string, seamOpen: boolean): Promi
 }
 
 describe('card SEAM-2 — the polish may not close an open segment row', () => {
-  beforeEach(() => __resetPolishCacheForTest());
 
   // REVERSE CONTROL (SAW RED, card SEAM-2): the `stripAddedTerminal` line in `runPolishedFinal` removed ⇒
   // the first case red (「And in the afternoon we.」).

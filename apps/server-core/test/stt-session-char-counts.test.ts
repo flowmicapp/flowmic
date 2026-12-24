@@ -21,10 +21,9 @@
 // grows options until neither file's setup is readable.
 
 import { EventEmitter } from 'node:events';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { SttSessionBridge } from '../src/engine/stt-session';
 import { SttEngineOrchestrator } from '../src/stt/orchestrator-core';
-import { __resetPolishCacheForTest } from '../src/stt/stt-polish';
 import type { AudioSession } from '../src/stt/audio/session';
 import type { SttEngineId, LlmConfig, LlmProtocol } from '@flowmic/protocol';
 import type { SttEngine, EngineState } from '../src/stt/engines/base';
@@ -64,14 +63,6 @@ const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 5));
 const settleDetached = async (ms = 30): Promise<void> => { await new Promise((r) => setTimeout(r, ms)); };
 
 describe('SttSessionBridge — A2-5: transcript chars vs delivered chars', () => {
-  // 🔴 MEASURED WHILE WRITING THIS BLOCK, and it cost a wrong conclusion: two
-  // tests here polish the SAME input string, and `stt-polish.ts` caches by that
-  // string — so the second one got the FIRST one's answer instantly, the held
-  // streamer was never entered, and the 「torn down mid-polish」 case reported a
-  // delivered count of 9 for a session that was supposed to have sent nothing.
-  // The bug was in the harness, not in the counter; without this reset the test
-  // would have been 「fixed」 by loosening the assertion it was right about.
-  beforeEach(() => { __resetPolishCacheForTest(); });
 
   interface Settled { d: number; byok: boolean; transcript: number; delivered: number }
   function makeCharBridge(over: { polish?: { llm: SelectedLlmConfig; deps?: PolishDeps } } = {}): {

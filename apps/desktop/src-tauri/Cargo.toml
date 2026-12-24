@@ -1,6 +1,6 @@
 [package]
 name = "flowmic-desktop"
-version = "0.5.6"
+version = "0.5.13"
 description = "FlowMic desktop — Tauri 2 shell + Rust injection layer (SendInput / focus tracking / clipboard fallback / window enum) and the socket.io client to server-core."
 edition = "2021"
 # 🔴 RAISED 1.78 → 1.89 (W3, 2026-08-07). This is a CORRECTION, not a new
@@ -96,6 +96,12 @@ path = "examples/line_break_probe.rs"
 [[example]]
 name = "field_probe"
 path = "examples/field_probe.rs"
+
+# NR-388 / NR-376: what a target that gets to our Ctrl+V late ends up with, and
+# what we say about it (Edge or a plain text box that hangs on purpose).
+[[example]]
+name = "slow_paste_probe"
+path = "examples/slow_paste_probe.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -254,6 +260,11 @@ tauri-plugin-autostart = { version = "2", optional = true }
 # nothing new enters the lockfile's package set) — promoted to a direct dep so
 # our verification layer and the plugin's writes speak one registry dialect.
 winreg = { version = "0.10", optional = true }
+# webview_env.rs (NR-402): the WebView2 environment every window shares. Both are what
+# Tauri links already, at these versions, so the lockfile gains edges and no package; the
+# types have to be Tauri's own (`with_environment`).
+webview2-com = { version = "0.38", optional = true }
+tauri-windows = { package = "windows", version = "0.61", optional = true, features = ["Win32_Foundation"] }
 windows = { version = "0.58", features = [
   "Win32_Foundation",
   "Win32_UI_WindowsAndMessaging",
@@ -315,6 +326,12 @@ windows = { version = "0.58", features = [
   "Win32_NetworkManagement_IpHelper",
   "Win32_NetworkManagement_Ndis",
   "Win32_Networking_WinSock",
+  # inject/clipboard_far.rs: which program reads the clipboard (GetThreadWaitChain, and the
+  # list of threads). Features of the crate above, not a new dependency.
+  "Win32_System_Diagnostics_Debug",
+  "Win32_System_Diagnostics_ToolHelp",
+  # webview_env.rs: the language of the Windows user interface, for WebView2.
+  "Win32_Globalization",
 ] }
 
 # ── macOS: MAC-04 focus tracking / MAC-05 text injection / MAC-06 image ──────
@@ -409,4 +426,4 @@ tungstenite = "0.21"
 default = []
 # `app` pulls in the Tauri window shell (main.rs bin + lib::run). Off by
 # default so tests/examples stay on the lean injection+socket core.
-app = ["dep:tauri", "dep:tauri-plugin-shell", "dep:tauri-plugin-autostart", "dep:winreg", "dep:gtk"]
+app = ["dep:tauri", "dep:tauri-plugin-shell", "dep:tauri-plugin-autostart", "dep:winreg", "dep:webview2-com", "dep:tauri-windows", "dep:gtk"]

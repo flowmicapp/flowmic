@@ -14,7 +14,6 @@ import { EventEmitter } from 'node:events';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { SttSessionBridge } from '../src/engine/stt-session';
 import { SttEngineOrchestrator } from '../src/stt/orchestrator-core';
-import { __resetPolishCacheForTest } from '../src/stt/stt-polish';
 import { __resetLlmRejectLatchForTest, isLlmConfigRejected } from '../src/stt/llm-reject-latch';
 import type { AudioSession } from '../src/stt/audio/session';
 import type { SttEngineId, LlmConfig, LlmProtocol } from '@flowmic/protocol';
@@ -62,7 +61,7 @@ async function speak(events: LlmEvent[], source: LlmConfigSource = 'user'): Prom
   return emitted.find((e) => e.event === 'stt:final')?.payload as { polish?: string; polish_reason?: string };
 }
 
-beforeEach(() => { __resetLlmRejectLatchForTest(); __resetPolishCacheForTest(); });
+beforeEach(() => { __resetLlmRejectLatchForTest(); });
 
 describe('NR-130 — the polish bridge feeds capability.llm.rejected', () => {
   it('remembers a refused config, keeps it through a timeout, forgets it on an applied final', async () => {

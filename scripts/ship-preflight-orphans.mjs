@@ -77,7 +77,7 @@ const ORPHAN_EXCLUDE_SUBSTRINGS = ['language-server', 'tooling-daemon'];
  *  thread while they wait (follow-up #2). Resolves `null` on any failure —
  *  the caller must treat that as "could not check", never as "nothing found"
  *  (same rule publish-disk-space-gate.mjs applies to an unmeasurable statfs). */
-export function listProcesses({ timeoutMs = 5000, platform = process.platform } = {}) {
+export function listProcesses({ timeoutMs = 5000, platform = process.platform, spawnFn = spawn } = {}) {
   if (platform !== 'win32') {
     // Off Windows: the shared /proc (or ps) reader, in the CIM row shape used
     // below, plus the session id, cwd and stdout the orphan verdict needs.
@@ -88,14 +88,20 @@ export function listProcesses({ timeoutMs = 5000, platform = process.platform } 
   }
   return new Promise((resolvePromise) => {
     const cmd = 'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress';
-    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', cmd], { windowsHide: true });
+    const child = spawnFn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', cmd], { windowsHide: true });
     let stdout = '';
     let settled = false;
     const finish = (val) => { if (settled) return; settled = true; resolvePromise(val); };
     child.stdout?.on('data', (d) => { stdout += d; });
     child.on('error', () => finish(null));
-    const killer = setTimeout(() => { try { child.kill(); } catch { /* already gone */ } finish(null); }, timeoutMs);
-    child.on('exit', (code) => {
+    const killer = setTimeout(() => {
+      try { child.kill(); } catch { /* already gone */ }
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      finish(null);
+    }, timeoutMs);
+    // NR-395: `close`, not `exit` — the table may still be unread at `exit`.
+    child.on('close', (code) => {
       clearTimeout(killer);
       if (code !== 0) { finish(null); return; }
       try {

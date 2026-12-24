@@ -26,6 +26,7 @@ import {
   sanitizeUtm,
   utcDay,
 } from '../site/sanitize';
+import { answering, jsonObject } from './answer';
 
 export const SITE_COLLECT_PATH = '/api/site/collect';
 export const SITE_DOWNLOAD_HOP_PATH = '/api/site/go/download';
@@ -58,11 +59,7 @@ function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
     });
     req.on('end', () => {
       if (raw.trim() === '') return resolve({});
-      try {
-        resolve(JSON.parse(raw) as Record<string, unknown>);
-      } catch {
-        resolve({});
-      }
+      resolve(jsonObject(raw));
     });
     req.on('error', () => resolve({}));
   });
@@ -109,7 +106,7 @@ export function tryHandleSiteCollectRoutes(
   const allowLocal = deps.allowLocalhostOrigin ?? false;
 
   if (path === SITE_COLLECT_PATH && method === 'POST') {
-    void (async (): Promise<void> => {
+    answering(res, async (): Promise<void> => {
       const ip = clientIpFromRequest(req);
       if (!deps.limiter.check(ip).allowed) {
         return sendJson(res, 429, { error: 'REGISTER_RATE_LIMITED' });
@@ -141,7 +138,7 @@ export function tryHandleSiteCollectRoutes(
       deps.counts.bump({ day, kind, dim: SITE_TOTAL_DIM, dim_value: SITE_TOTAL_VALUE });
 
       sendEmpty(res, 204);
-    })();
+    });
     return true;
   }
 

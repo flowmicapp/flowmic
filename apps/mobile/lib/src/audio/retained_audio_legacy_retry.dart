@@ -184,7 +184,7 @@ Future<LegacyRetryRead> _readLegacyRetry(
   } on Object catch (e) {
     diag('audio.retained.legacy_retry_unreadable', <String, Object?>{
       'session': session,
-      'error': '$e',
+      'error': diagFault(e),
     });
   }
   return const LegacyRetryRead.unreadable();
@@ -204,7 +204,7 @@ Future<bool> _writeLegacyRetry(
   } on Object catch (e) {
     diag('audio.retained.legacy_retry_write_failed', <String, Object?>{
       'session': session,
-      'error': '$e',
+      'error': diagFault(e),
     });
     return false;
   }
@@ -221,7 +221,7 @@ Future<void> _clearLegacyRetry(RetainedAudioStore store, String session) async {
       // read (nothing lists the session), and session keys are not reused.
       diag('audio.retained.legacy_retry_clear_failed', <String, Object?>{
         'session': session,
-        'error': '$e',
+        'error': diagFault(e),
       });
     }
   }

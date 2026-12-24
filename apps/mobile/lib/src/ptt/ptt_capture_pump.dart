@@ -465,7 +465,7 @@ extension PttSessionCapturePump on PttSession {
       diag('audio.continuous.engine_back_unaccounted', <String, Object?>{
         'article': id,
         'outage_ms': pcmBytesToMs(outageBytes),
-        'reason': 'no replayed_ms on ready (relay older than RC-3b)',
+        'reason': 'no_replayed_ms',
       });
       return;
     }

@@ -499,7 +499,7 @@ class BackfillRunner {
         // failure the red line forbids in the "said nothing" direction.
         diag('audio.recovery.user_retry_threw', <String, Object?>{
           'recording_id': recordingId,
-          'error': '$e',
+          'error': diagFault(e),
         });
         entry.complete(PendingRetryOutcome.failed);
       }
@@ -558,7 +558,7 @@ class BackfillRunner {
         // and retries still start and complete their futures.
         diag('audio.recovery.chain_error', <String, Object?>{
           'op': op,
-          'error': '$e',
+          'error': diagFault(e),
         });
       } finally {
         scope.active = false;
@@ -647,7 +647,7 @@ class BackfillRunner {
       await _publish(store, running: false);
     } on Object catch (e) {
       diag('audio.recovery.publish_idle_failed', <String, Object?>{
-        'error': '$e',
+        'error': diagFault(e),
       });
       if (!_disposed && progress.value.running) {
         final BackfillProgress cur = progress.value;

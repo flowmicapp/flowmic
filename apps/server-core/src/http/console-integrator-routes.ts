@@ -44,6 +44,8 @@ import { accountFromBearer } from './account-auth';
 import { readJsonBody, sendJson, str } from './console-http';
 import { newPublishableKey, normalizeOrigin } from '../billing/integrator-quota';
 import { log } from '../log';
+import { errorPlace } from '../obs/no-text';
+import { answering } from './answer';
 
 const LIST_PATH = '/api/cloud/integrator/keys';
 const REVOKE_PATH = '/api/cloud/integrator/keys/revoke';
@@ -263,7 +265,7 @@ export function tryHandleConsoleIntegratorRoutes(
     return true;
   }
 
-  void (async (): Promise<void> => {
+  answering(res, () => (async (): Promise<void> => {
     const body = await readJsonBody(req);
     if (path === REVOKE_PATH) {
       const id = str(body.id);
@@ -358,8 +360,8 @@ export function tryHandleConsoleIntegratorRoutes(
     // The same reason `web-room-routes.ts` catches its own detached promise: an
     // unanswered request is the silent-failure red line in its worst form — the
     // console spins forever with no status to render.
-    log.error('integrator key route failed', { error: err instanceof Error ? err.message : String(err) });
+    log.error('integrator key route failed', { error: errorPlace(err) });
     sendJson(res, 500, { error: 'SETTINGS_SYNC_FAIL', message: 'internal error' });
-  });
+  }));
   return true;
 }

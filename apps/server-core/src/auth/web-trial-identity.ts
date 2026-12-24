@@ -105,6 +105,7 @@ import type { TrialLedger } from '../billing/trial-ledger';
 import type { MobileRepo } from '../db/repos/mobile.repo';
 import { ipBucketOf } from '../billing/trial-ip-bucket';
 import { log } from '../log';
+import { errorPlace } from '../obs/no-text';
 
 /**
  * Is this pairing row a BROWSER end?
@@ -275,10 +276,12 @@ export interface WebTrialResolveInput extends Omit<WebTrialDecisionInput, 'trial
   /** The client address behind this socket — `clientIpFromHandshake`, the SAME
    *  derivation the pair limiter buckets on. Hashed here, never stored raw. */
   ip: string;
+  /** The account the room belongs to: in a trial room, the page's own identity. */
+  pageUserId?: string;
 }
 
 export interface WebTrialDeps {
-  trials: Pick<TrialLedger, 'claim'>;
+  trials: Pick<TrialLedger, 'claim' | 'isUnchecked' | 'vouch'>;
   mobiles: Pick<MobileRepo, 'setTrialUser'>;
   /** `FLOWMIC_TRIAL_IP_SALT`, resolved once at boot (`resolveIpBucketSalt`). */
   ipSalt: string;
@@ -296,7 +299,15 @@ export function makeWebTrialIdentities(deps: WebTrialDeps): WebTrialIdentities {
     resolve(input): string | null {
       const decision = webTrialDecision({ ...input, trialUserId: input.mobile.trial_user_id });
       if (decision.kind === 'none') return null;
-      if (decision.kind === 'reuse') return decision.userId;
+      const { pageUserId } = input;
+      // A phone goes by the page it enters (book 22 §4.3, visitors without a ticket).
+      const unchecked = pageUserId !== undefined && deps.trials.isUnchecked(pageUserId);
+      if (decision.kind === 'reuse') {
+        if (input.mayMint && pageUserId !== undefined && !unchecked && deps.trials.isUnchecked(decision.userId)) {
+          deps.trials.vouch(decision.userId);
+        }
+        return decision.userId;
+      }
       try {
         // 🔴 THE SAME LEDGER AND THE SAME KEY AS THE MARKETING SITE, ON PURPOSE
         // (owner §10: 「同一套身份」). A visitor who spent 90 seconds on the
@@ -320,6 +331,7 @@ export function makeWebTrialIdentities(deps: WebTrialDeps): WebTrialIdentities {
           tokenTtlMs: deps.tokenTtlMs,
           newId: deps.newId,
           newToken: deps.newToken,
+          ...(unchecked ? { unchecked: 'phone' as const } : {}),
         });
         deps.mobiles.setTrialUser(input.mobile.id, claimed.userId);
         log.info(
@@ -342,7 +354,7 @@ export function makeWebTrialIdentities(deps: WebTrialDeps): WebTrialIdentities {
         // visitor, and this is the one branch nobody would otherwise see.
         log.error('web trial identity could not be minted — this session falls back to the PC owner\'s allowance', {
           pairing_id: input.mobile.id,
-          error: err instanceof Error ? err.message : String(err),
+          error: errorPlace(err),
         });
         return null;
       }

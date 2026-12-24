@@ -12,6 +12,7 @@
 
 import { SttConfigMissingError } from '../stt/engine-router';
 import { log } from '../log';
+import { errorPlace } from '../obs/no-text';
 import type { SttSessionDeps } from './stt-session-deps';
 
 /**
@@ -47,7 +48,7 @@ export function reportColdOpenRejection(deps: Pick<SttSessionDeps, 'userId' | 's
   log.error('stt cold open: no engine configured for this session — the phone was never told', {
     user_id: deps.userId,
     language: deps.sourceLang,
-    error: err.message,
+    error: errorPlace(err),
   });
   // 🔴 card C1 (2026-08-17): the THROWER's code, not a literal. The async arm
   // has to agree with the synchronous one in audio.handler.ts — the same

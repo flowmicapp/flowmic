@@ -8,7 +8,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 import type { PolishStrength, LlmConfig } from '@flowmic/protocol';
 import { checkMeaningPreserved } from '../src/stt/stt-polish-guard';
 import { buildStutterTerms, checkMeaningPreservedV2, STUTTER_TERMS } from '../src/stt/stt-polish-guard-v2';
-import { polishFinalText, __resetPolishCacheForTest } from '../src/stt/stt-polish';
+import { polishFinalText } from '../src/stt/stt-polish';
 import { log } from '../src/log';
 
 /** Pairs v1 and the shadow both refuse that QP-1 now accepts, each with why. */
@@ -57,7 +57,6 @@ describe('NR118 synthetic corpus: shadow rules and unchanged live delivery', () 
     // A refused smooth result gets one strict attempt with the same text (QP-1 fallback).
     const fallback = !liveVerdict.ok && p.strength === 'smooth';
     const delivered = liveVerdict.ok || (fallback && checkMeaningPreserved(p.raw, p.polished, { ...opts, strength: 'strict' }).ok);
-    __resetPolishCacheForTest();
     const cfg: LlmConfig = { protocol: 'openai-compatible', endpoint: 'http://synthetic.invalid', model: 'synthetic', api_key: 'unused' };
     const info = vi.spyOn(log, 'info').mockImplementation(() => {});
     const warn = vi.spyOn(log, 'warn').mockImplementation(() => {});
@@ -65,7 +64,7 @@ describe('NR118 synthetic corpus: shadow rules and unchanged live delivery', () 
       const live = await polishFinalText(p.raw, cfg, { ...opts, streamerFor: () => async function* () { yield { kind: 'done', full: p.polished }; } });
       expect(live.skipReason === 'guard_reject', 'production decides with the live guard').toBe(!delivered);
       expect(live.text).toBe(delivered ? p.polished : p.raw);
-      await new Promise<void>(resolve => setImmediate(resolve));
+      for (let turn = 0; turn < 2; turn += 1) await new Promise<void>(resolve => setImmediate(resolve)); // one guard line per turn (NR-371)
       expect(info.mock.calls.filter(([name]) => name === 'stt.polish.guard')).toHaveLength(fallback ? 2 : 1);
     } finally { info.mockRestore(); warn.mockRestore(); }
   });

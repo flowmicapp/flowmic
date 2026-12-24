@@ -110,6 +110,7 @@ export function billingWebhookDeps(w: BillingWebhookWiring): { paddle?: PaddleRo
           webhook: {
             adapter: paddleAdapter,
             repo,
+            transact: db.transact,
             users: db.users,
             secret: config.paddle.webhookSecret ?? '',
             toleranceSec: config.paddle.toleranceSec,
@@ -123,6 +124,7 @@ export function billingWebhookDeps(w: BillingWebhookWiring): { paddle?: PaddleRo
           creemWebhook: {
             adapter: creemAdapter,
             repo,
+            transact: db.transact,
             users: db.users,
             secret: config.creem.webhookSecret ?? '',
             // ⚠️ ACCEPTED AND IGNORED by the Creem verifier — its signature

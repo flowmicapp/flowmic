@@ -80,6 +80,7 @@ import { modelsInUse, type InUseReason } from '../stt/sherpa/model-in-use';
 import { deleteModelDir, ModelDeleteRefused } from '../stt/sherpa/model-delete';
 import { dropModelController } from '../stt/sherpa/model-downloader';
 import { log } from '../log';
+import { answering } from './answer';
 
 export const STT_MODEL_STATUS_PATH = '/api/stt/model/status';
 export const STT_MODEL_DOWNLOAD_PATH = '/api/stt/model/download';
@@ -233,7 +234,7 @@ export function tryHandleSttModelRoutes(
     return true;
   }
 
-  void (async () => {
+  answering(res, async () => {
     try {
       if (url === STT_MODEL_STATUS_PATH) {
         // `?verify=1` re-hashes instead of trusting the stat-keyed memo — the
@@ -354,7 +355,7 @@ export function tryHandleSttModelRoutes(
         message: err instanceof Error ? err.message : String(err),
       });
     }
-  })();
+  });
   return true;
 }
 

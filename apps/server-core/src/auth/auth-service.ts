@@ -23,6 +23,7 @@ import { checkPasswordPolicy, passwordPolicyMessage } from './password-policy';
 import { signJwt, verifyJwt, JwtError, DEFAULT_TTL_MS } from './jwt';
 import { UserConstraintError, type UserRecord, type UserRepo } from '../db/repos/user.repo';
 import { log } from '../log';
+import { errorPlace } from '../obs/no-text';
 
 // A4-3 (2026-08-12): `MIN_PASSWORD_LENGTH = 8` used to be declared HERE, and
 // http/password-reset-routes.ts hand-wrote its own `8` beside it. The policy now
@@ -417,7 +418,7 @@ export function makeAuthService(deps: AuthServiceDeps): AuthService {
         // "collection is on but nothing is landing" is answerable.
         log.error('login record: failed to stamp last_login_at', {
           user_id: user.id,
-          error: err instanceof Error ? err.message : String(err),
+          error: errorPlace(err),
         });
       }
     },

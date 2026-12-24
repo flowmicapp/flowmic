@@ -7,7 +7,7 @@
 // and the fallback server must never be called.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { observedPolishFinalText } from '../src/obs/terminal-polish-timing';
-import { __resetPolishCacheForTest, polishWireSignal, type PolishResult } from '../src/stt/stt-polish';
+import { polishWireSignal, type PolishResult } from '../src/stt/stt-polish';
 import { createComposeFactory, readComposeOutput, readComposeUsage, type ComposeRun } from '../src/compose';
 import { __resetLlmFallbackForTest } from '../src/compose/llm-fallback';
 import { createDbConnection } from '../src/db/connection';
@@ -57,7 +57,7 @@ function setEnv(fallbackSwitch: 'absent' | string | undefined): void {
 
 function stableResult(r: PolishResult): unknown {
   const { timing, firstCall, ...rest } = r; // wall-clock numbers are not outputs
-  return { ...rest, wire: polishWireSignal(r), cacheHit: timing?.cacheHit, charsOut: timing?.charsOut, finishReason: timing?.finishReason,
+  return { ...rest, wire: polishWireSignal(r), charsOut: timing?.charsOut, finishReason: timing?.finishReason,
     firstCall: firstCall ? { charsOut: firstCall.charsOut, finishReason: firstCall.finishReason } : null };
 }
 function stableTimingLine(): unknown {
@@ -68,7 +68,7 @@ function stableTimingLine(): unknown {
 }
 
 async function polishOnce(reply: Reply, strength: 'strict' | 'smooth'): Promise<unknown> {
-  __resetPolishCacheForTest(); __resetLlmFallbackForTest();
+  __resetLlmFallbackForTest();
   s.requests.length = 0;
   s.queue.main.push(reply, reply);
   vi.mocked(log.info).mockClear();

@@ -104,6 +104,8 @@ import {
   refuseFromProvider,
 } from './billing-routes';
 import { log } from '../log';
+import { errorPlace } from '../obs/no-text';
+import { answering } from './answer';
 
 /** The two route literals this module serves. Written out here AND inline in
  *  the `if` conditions below, for the reason its three neighbours state: the
@@ -257,7 +259,7 @@ function auditFirst(
       actor: input.actor,
       target: input.targetId,
       intent: input.action,
-      reason: err instanceof Error ? err.message : String(err),
+      reason: errorPlace(err),
     });
     sendJson(res, 503, {
       error: OPS_SUBSCRIPTION_NOT_RECORDED,
@@ -343,7 +345,7 @@ export function tryHandleOpsSubscriptionRoutes(
   }
   const actor = who.userId;
 
-  void (async (): Promise<void> => {
+  answering(res, async (): Promise<void> => {
     const body = await readJsonBody(req);
     const targetId = str(body.user_id).trim();
     if (targetId === '') return refuseBadRequest(res, 'user_id required');
@@ -498,7 +500,7 @@ export function tryHandleOpsSubscriptionRoutes(
           route,
           actor,
           target: target.id,
-          message: e.message,
+          message: errorPlace(e),
         });
         sendJson(res, 503, { error: BILLING_WRITE_DISABLED });
         return;
@@ -507,11 +509,11 @@ export function tryHandleOpsSubscriptionRoutes(
         route,
         actor,
         target: target.id,
-        error: e instanceof Error ? e.message : String(e),
+        error: errorPlace(e),
       });
       sendJson(res, 500, { error: BILLING_NOT_CANCELLABLE });
     }
-  })();
+  });
   return true;
 }
 

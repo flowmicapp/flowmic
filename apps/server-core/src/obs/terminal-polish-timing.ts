@@ -24,7 +24,7 @@ export async function observedPolishFinalText(text: string, selected: SelectedLl
     // The request's own result (cancelled, applied, guard_reject, …) goes to `late_outcome`.
     const late = afterHoldCap?.() === true;
     const own = result.reason === 'cancelled' && late ? 'cancelled' : result.reason === 'empty-input' ? 'empty_input' : result.reason === 'empty-output' ? 'empty_output'
-      : result.reason === 'exception' ? 'exception' : result.skipReason ?? (result.timing?.cacheHit ? 'cache_hit' : 'applied');
+      : result.reason === 'exception' ? 'exception' : result.skipReason ?? 'applied';
     const outcome = late ? 'timeout' : own;
     log.info('stt.polish.timing', {
       // Card SEG-1: soft-segment polishes must not mix into the terminal latency baseline.

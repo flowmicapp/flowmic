@@ -58,6 +58,8 @@
 // (concurrent − 1) × min(tier cap, remaining). Replica lag adds a term; it does
 // not add a mechanism.
 
+import { errorPlace } from '../obs/no-text';
+
 export interface QuotaReader {
   remainingSttMs(userId: string): number;
 }
@@ -111,7 +113,7 @@ export function makeAuthoritativeQuotaReader(deps: AuthoritativeQuotaDeps): Quot
         if (!warned) {
           deps.log.warn('node.quota: the writer did not answer; serving the last known budget', {
             user_id: userId,
-            reason: err instanceof Error ? err.message : String(err),
+            reason: errorPlace(err),
           });
           warned = true;
         }

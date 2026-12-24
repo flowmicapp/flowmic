@@ -15,20 +15,48 @@ export function guardFamily(reason?: string): string {
     'han-count-exceeded': 'han', 'open-class-delta-exceeded': 'open_class' } as Record<string, string>)[reason ?? ''] ?? 'none';
 }
 
+/** Second passes still to run. Each entry holds the text of one recording for as
+ *  long as it waits, so the number is bounded and an entry leaves before the next
+ *  one is scheduled. */
+const waiting: (() => void)[] = [];
+const MAX_WAITING = 50;
+
+/** Writes one `stt.polish.guard` line after the result has been delivered.
+ *
+ *  An immediate runs after the final's promise continuation (including its emit),
+ *  and it only logs: it cannot emit or reorder protocol frames.
+ *
+ *  ONE PER TURN OF THE EVENT LOOP (NR-371): the line needs a second pass of the
+ *  checks, tens of milliseconds for a long text, and immediates queued together
+ *  all run in the same turn. Ten recordings ending at once made everybody else's
+ *  text wait for ten passes; now sockets are served between two of them. */
 export function logPolishGuard(raw: string, polished: string, guard: GuardResult, deps: PolishDeps): void {
-  // No await remains between this call and the final's promise continuation.
-  // An immediate runs after those microtasks (including the final emit), and
-  // this callback only logs: it cannot emit or reorder protocol frames.
   try {
-    setImmediate(() => {
-      try { recordPolishGuard(raw, polished, guard, deps); }
-      catch { /* All observation failures, including metrics and logger, are isolated. */ }
-    });
+    if (waiting.length >= MAX_WAITING) {
+      setImmediate(() => observe(() => recordPolishGuard('', '', guard, deps, true)));
+      return;
+    }
+    if (waiting.length === 0) setImmediate(runNext);
+    waiting.push(() => recordPolishGuard(raw, polished, guard, deps));
   } catch { /* Scheduling is also optional telemetry, never a polish failure. */ }
 }
 
-function recordPolishGuard(raw: string, polished: string, guard: GuardResult, deps: PolishDeps): void {
-  const skipped = Math.max(raw.length, polished.length) > 1500;
+function runNext(): void {
+  const record = waiting[0];
+  if (record) observe(record);
+  waiting.shift();
+  if (waiting.length === 0) return;
+  try { setImmediate(runNext); } catch { waiting.length = 0; }
+}
+
+function observe(record: () => void): void {
+  try { record(); } catch { /* All observation failures, including metrics and logger, are isolated. */ }
+}
+
+/** `busy`: too many were waiting, so the text was not kept and nothing that needs
+ *  it is measured; the verdict and what else the caller already knew still are. */
+function recordPolishGuard(raw: string, polished: string, guard: GuardResult, deps: PolishDeps, busy = false): void {
+  const skipped = busy || Math.max(raw.length, polished.length) > 1500;
   const m = guard.metrics ?? (skipped ? undefined : checkOriginalBounds(raw, polished, {
     ...(deps.strength ? { strength: deps.strength } : {}),
     ...(deps.protectedTerms ? { declaredTerms: deps.protectedTerms } : {}),
@@ -44,7 +72,7 @@ function recordPolishGuard(raw: string, polished: string, guard: GuardResult, de
     ...(skipped ? { first_category: null, d_numeral: null, d_digit: null, d_modal: null, d_negation: null, d_quantifier: null } : closedClassDeltas(raw, polished)), distance: m?.distance ?? null, edit_bound: m?.editBound ?? null,
     length_ratio: m?.lengthRatio ?? null, open_class_delta: m?.openClassDelta ?? null,
     open_class_k: m?.openClassK ?? null, strength: deps.strength ?? 'strict', lang: baseLanguage(deps.language),
-    v2_verdict: shadow === null ? null : shadow.ok ? 'ok' : 'reject', v2_family: skipped ? 'skipped_len' : shadow === null ? null : guardFamily(shadow.reason),
+    v2_verdict: shadow === null ? null : shadow.ok ? 'ok' : 'reject', v2_family: busy ? 'skipped_busy' : skipped ? 'skipped_len' : shadow === null ? null : guardFamily(shadow.reason),
     v2_explained: shadow?.explained ?? null,
     // NR-245: accepted against a reading with an explicit self-correction
     // applied (smooth only). A boolean, never text.

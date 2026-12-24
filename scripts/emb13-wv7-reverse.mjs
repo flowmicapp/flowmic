@@ -52,7 +52,11 @@ const run = (phase) => new Promise((ok, fail) => {
   const args = ['scripts/emb13-live-rig.mjs', `--wv7-scenario=${plan.scenario}`, `--wv7-check=${plan.check}`];
   const child = spawn(process.execPath, args, { env: { ...process.env, FLOWMIC_EMB13_WV7: '1', FLOWMIC_EMB13_RUNS: '1', FLOWMIC_EMB13_SENTENCES: '2', FLOWMIC_EMB13_WV7_SURFACES: 'home', FLOWMIC_EMB13_WV7_OUT: join(out, phase) }, windowsHide: true });
   let log = ''; child.stdout.on('data', (d) => { log += d; }); child.stderr.on('data', (d) => { log += d; }); child.on('error', fail);
-  child.on('exit', (code) => { writeFileSync(join(out, `${phase}.log`), log); ok({ code, command: `node ${args.join(' ')}` }); });
+  // NR-395: `close`, so the retained log is complete; if something the rig left behind holds the pipes, stop waiting 10 s after it exited.
+  let grace;
+  const done = (code) => { clearTimeout(grace); writeFileSync(join(out, `${phase}.log`), log); ok({ code, command: `node ${args.join(' ')}` }); };
+  child.on('exit', (code) => { grace = setTimeout(() => { child.stdout.destroy(); child.stderr.destroy(); done(code); }, 10_000); });
+  child.on('close', done);
 });
 let red;
 try { writeFileSync(file, mutant); red = await run('red'); }

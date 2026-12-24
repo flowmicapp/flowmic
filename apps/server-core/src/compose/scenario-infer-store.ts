@@ -54,12 +54,14 @@ import type { LlmStreamer } from './llm';
 import {
   destinationOf,
   inferenceBlockedReason,
+  type InferenceBlockedReason,
   type ModelDestination,
   type ScenarioInferenceConsent,
 } from '@flowmic/protocol';
 import {
   inferenceLogLine,
   resolveDescriptor,
+  unconsentedLogLine,
   validateInferredDescriptor,
   type DescriptorRejection,
   type ResolvedDescriptor,
@@ -120,6 +122,11 @@ const OVERRIDES_KEY = 'scenario.inference.overrides';
 /** Cache ceiling. A desktop sees tens of distinct executables in a session; 256
  *  is far past that and still bounded, which is the requirement. */
 const MAX_CACHE_ENTRIES = 256;
+
+/** The longest program name that is asked about. `focus:state.process_name` has no limit
+ *  of its own, and it is sent to the model beside the text, where no input ceiling looks.
+ *  Real names are below 100. Cut, not refused: the person's sentence does not depend on it. */
+const MAX_PROCESS_NAME_CHARS = 200;
 
 /** How long a TRANSPORT failure suppresses retries for that process. An error is
  *  not an answer, so it must not become a permanent verdict — but retrying on
@@ -213,9 +220,10 @@ export class ScenarioInferenceStore {
   private readonly inFlight = new Set<string>();
   /** userId → the fingerprint its cached entries were produced under. */
   private readonly fingerprints = new Map<string, string>();
-  /** Refusals already announced, so a permanently-off feature writes one line per
-   *  process instead of one per utterance. Keyed by user+process+fingerprint, so
-   *  the reason is re-announced whenever the reason could have changed. */
+  /** Refusals already announced, so a permanently-off feature writes one line
+   *  instead of one per utterance. Keyed by user+reason, never by program;
+   *  [dropUser] clears them when the consent premises change, so the reason is
+   *  re-announced whenever it could have changed. */
   private readonly announced = new Set<string>();
 
   constructor(private readonly deps: ScenarioInferenceDeps) {}
@@ -256,7 +264,8 @@ export class ScenarioInferenceStore {
      */
     principal?: MeteredPrincipalRef;
   }): ResolvedDescriptor | undefined {
-    const name = args.processName?.trim() ?? '';
+    // The replace drops half of a two-unit character the cut may leave at the end.
+    const name = (args.processName?.trim() ?? '').slice(0, MAX_PROCESS_NAME_CHARS).replace(/[\ud800-\udbff]$/, '');
     // No focus signal at all (no PC in the room, PC never reported, focus
     // cleared). Nothing to resolve and nothing to explain.
     if (name.length === 0) return undefined;
@@ -288,13 +297,10 @@ export class ScenarioInferenceStore {
       // break: from the outside, an ignored correction and an applied one look
       // identical. Do NOT infer here either — the owner has spoken about this
       // process; asking a model to speak over them would be worse than nothing.
-      this.say(
-        name,
-        destination,
-        'rejected',
-        validateInferredDescriptor(override).rejected ?? 'empty',
-        'warn',
-      );
+      const why = validateInferredDescriptor(override).rejected ?? 'empty';
+      // Without consent the line may not say which program it was (NR-374).
+      if (blocked === undefined) this.say(name, destination, 'rejected', why, 'warn');
+      else this.line(`${unconsentedLogLine('rejected', why)} dest=${destination}`, 'warn');
       return undefined;
     }
     if (resolved !== undefined) {
@@ -307,8 +313,10 @@ export class ScenarioInferenceStore {
 
     // Nothing known. This is the ONLY state an inference can help with.
     if (blocked !== undefined) {
-      // "silent skipping is not allowed": say why there was no inference, once per reason.
-      this.sayOnce(args.userId, key, name, destination, 'blocked', blocked);
+      // "silent skipping is not allowed": say why there was no inference, once per
+      // reason. The program is not named and does not decide how often this is
+      // written: one line per program would still count the programs (NR-374).
+      this.sayBlocked(args.userId, destination, blocked);
       return undefined;
     }
     // blocked === undefined guarantees a granted consent (that is the first
@@ -424,6 +432,15 @@ export class ScenarioInferenceStore {
   private reconcileFingerprint(userId: string, fp: string, destination: ModelDestination): void {
     const previous = this.fingerprints.get(userId);
     if (previous === fp) return;
+    // Bounded like the answers. Whoever falls out loses their answers with it: an answer
+    // whose premises are no longer known must not be used after they come back.
+    if (previous === undefined && this.fingerprints.size >= (this.deps.maxEntries ?? MAX_CACHE_ENTRIES)) {
+      const oldest = this.fingerprints.keys().next();
+      if (oldest.done !== true) {
+        this.fingerprints.delete(oldest.value);
+        this.dropUser(oldest.value);
+      }
+    }
     this.fingerprints.set(userId, fp);
     if (previous === undefined) return; // first turn for this user — nothing stale
     const dropped = this.dropUser(userId);
@@ -532,8 +549,10 @@ export class ScenarioInferenceStore {
     if (usage) this.deps.recordUsage(userId, usage.tokensIn, usage.tokensOut, byok, principal);
 
     if (this.fingerprints.get(userId) !== fp) {
+      // Not named: the consent this call was made under is no longer the one in
+      // force (NR-374).
       this.line(
-        `scenario-inference ${name} discarded (consent premises changed while the call was in flight) dest=${destination}`,
+        `scenario-inference discarded (consent premises changed while the call was in flight) dest=${destination}`,
         'warn',
       );
       return;
@@ -562,7 +581,7 @@ export class ScenarioInferenceStore {
       case 'blocked':
         // The gate closed between resolve() and here. Nothing left, nothing
         // cached, and the reason is named.
-        this.say(name, destination, 'blocked', outcome.reason, 'warn');
+        this.line(`${unconsentedLogLine('blocked', outcome.reason)} dest=${destination}`, 'warn');
         return;
       case 'error': {
         // Red line: an LLM failure never degrades into a fabricated result. It leaves
@@ -607,27 +626,19 @@ export class ScenarioInferenceStore {
   private say(
     name: string,
     destination: ModelDestination,
-    outcome: 'hit' | 'inferred' | 'rejected' | 'blocked' | 'unknown' | 'error',
+    outcome: 'hit' | 'inferred' | 'rejected' | 'unknown' | 'error',
     detail?: LogDetail,
     level: 'info' | 'warn' = 'info',
   ): void {
     this.line(`${inferenceLogLine(name, outcome, detail)} dest=${destination}`, level);
   }
 
-  private sayOnce(
-    userId: string,
-    key: string,
-    name: string,
-    destination: ModelDestination,
-    outcome: 'blocked',
-    detail: LogDetail,
-  ): void {
-    const fp = this.fingerprints.get(userId) ?? '';
-    const id = `${userId}\u0000${key}\u0000${outcome}|${String(detail)}|${fp}`;
+  private sayBlocked(userId: string, destination: ModelDestination, reason: InferenceBlockedReason): void {
+    const id = `${userId}\u0000!blocked|${reason}`;
     if (this.announced.has(id)) return;
     if (this.announced.size >= (this.deps.maxEntries ?? MAX_CACHE_ENTRIES)) this.announced.clear();
     this.announced.add(id);
-    this.say(name, destination, outcome, detail, 'warn');
+    this.line(`${unconsentedLogLine('blocked', reason)} dest=${destination}`, 'warn');
   }
 
   private malformed(userId: string, settingKey: string): void {

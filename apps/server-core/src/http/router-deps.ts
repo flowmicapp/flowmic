@@ -165,13 +165,12 @@ export interface HttpDeps {
    *  the module's own defaults dial the real engines. */
   probe?: ProbeRoutesDeps;
   /** POST /api/diag/mobile — the phone's own diagnostic trail, appended next to
-   *  the desktop's forensic log. D6 (2026-08-04): mounted in BOTH modes — the
-   *  cloud leg is the ONLY path a public user has, and it used to 404 there
-   *  (see the mount site below for the saas auth posture). Absent → the route
-   *  answers DIAG_NO_SINK rather than pretending it stored one. */
+   *  the desktop's forensic log. Used in standalone only: a saas relay
+   *  refuses every upload (NR-375, diag-routes.ts). Absent → the route answers
+   *  DIAG_NO_SINK rather than pretending it stored one. */
   diag?: DiagRoutesDeps;
   /** D6 (2026-08-04) — the pairing registry `/api/diag/mobile` judges its Bearer
-   *  against, wired by bootstrap in BOTH modes.
+   *  against, wired by bootstrap in BOTH modes (saas no longer reads it: NR-375).
    *
    *  A DEP OF ITS OWN, deliberately, and this is the second attempt: the first
    *  one read the registry out of whichever OTHER route's deps happened to carry
@@ -185,9 +184,7 @@ export interface HttpDeps {
    *  calling a method the donor deliberately does not expose.
    *
    *  Absent ⇒ no upload can be verified: standalone marks every block UNVERIFIED
-   *  (its pre-D6 behaviour when `inject` was absent), and saas — which REQUIRES
-   *  a verified uploader — refuses them all. Both are honest; neither invents a
-   *  pairing. */
+   *  (its pre-D6 behaviour when `inject` was absent). It invents no pairing. */
   pairing?: PairingRegistry;
   /** POST /api/inject/image — the phone's picture delivery over a fresh http
    *  request (RCA-v3: the room socket dies silently under the photo picker's

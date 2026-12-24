@@ -605,7 +605,7 @@ fn no_wire_path_can_ask_for_the_before_the_click_intent() {
     // run_inject, not a field of InjectRequest, so there is no key for a phone to
     // send. This pins the other half: that no socket CALL SITE hands it over.
     // (`local_inject.rs` is the one legitimate producer and is excluded.)
-    let wire_side = include_str!("client.rs");
+    let wire_side = concat!(include_str!("client.rs"), include_str!("inject_request.rs"), include_str!("control_key.rs"));
     assert!(
         wire_side.contains("TargetIntent::LiveForeground"),
         "control: the socket path must still pass an intent at all",

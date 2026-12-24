@@ -65,6 +65,7 @@ import type { OpsSnapshotOutcome } from '../node/ops-snapshot';
 import { handleRevocationHintRoute } from './node-routes-revocation-hint';
 import type { RevocationHint } from '../node/revocation-hint';
 import { applyWebCors, handleWebCorsPreflight } from './web-cors';
+import { answering } from './answer';
 
 /** What a node calls itself. Matches the subdomain: `srvny`, `srvjp`. */
 export type NodeId = string;
@@ -559,7 +560,7 @@ export function makeNodeRoutes(
         return true;
       }
       const from = req.headers['x-flowmic-node-id'];
-      void (async (): Promise<void> => {
+      answering(res, async (): Promise<void> => {
         try {
           const body = await readJsonBody(req);
           const records = Array.isArray(body.records) ? body.records : [];
@@ -581,7 +582,7 @@ export function makeNodeRoutes(
             detail: err instanceof Error ? err.message : String(err),
           });
         }
-      })();
+      });
       return true;
     }
 
@@ -653,7 +654,7 @@ export function makeNodeRoutes(
         sendJson(res, 403, { ok: false, error: 'forbidden' });
         return true;
       }
-      void (async (): Promise<void> => {
+      answering(res, async (): Promise<void> => {
         try {
           const body = await deps.snapshot!();
           res.writeHead(200, {
@@ -672,7 +673,7 @@ export function makeNodeRoutes(
             detail: err instanceof Error ? err.message : String(err),
           });
         }
-      })();
+      });
       return true;
     }
 
@@ -715,7 +716,7 @@ export function makeNodeRoutes(
         sendJson(res, 403, { ok: false, error: 'forbidden' });
         return true;
       }
-      void (async (): Promise<void> => {
+      answering(res, async (): Promise<void> => {
         try {
           const body = await readJsonBody(req);
           const pcId = typeof body.pc_id === 'string' ? body.pc_id.trim() : '';
@@ -746,7 +747,7 @@ export function makeNodeRoutes(
             detail: err instanceof Error ? err.message : String(err),
           });
         }
-      })();
+      });
       return true;
     }
 

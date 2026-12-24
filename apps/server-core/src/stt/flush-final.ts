@@ -14,6 +14,7 @@ import type { EventEmitter } from 'node:events';
 import type { FinalResult, SttEngine } from './engines/base';
 import { vadClosureSilenceBytes, PCM_BYTES_PER_MS } from './tuning-env';
 import { log } from '../log';
+import { errorPlace } from '../obs/no-text';
 import { AUDIO_DEFAULTS } from '@flowmic/protocol';
 
 export interface FlushFinalDeps {
@@ -263,7 +264,7 @@ export function feedVadClosureSilence(
   const eid = engine?.id ?? '';
   if (!eid.startsWith('funasr') && !eid.startsWith('funspeech')) return;
   if (!engine || engine.state !== 'open') return;
-  try { engine.push(Buffer.alloc(vadClosureSilenceBytes()), nowMs); } catch (err) { console.error('[feedVadClosureSilence] engine.push error (flush proceeds):', err); }
+  try { engine.push(Buffer.alloc(vadClosureSilenceBytes()), nowMs); } catch (err) { console.error('[feedVadClosureSilence] engine.push error (flush proceeds):', errorPlace(err)); }
 }
 
 /**
@@ -288,7 +289,7 @@ export function feedRuntimeSpanClosureSilence(
   try {
     engine.push(Buffer.alloc(FUNASR_RUNTIME_SPAN_CLOSURE_MS * PCM_BYTES_PER_MS), nowMs);
   } catch (err) {
-    console.error('[feedRuntimeSpanClosureSilence] engine.push error (pause proceeds):', err);
+    console.error('[feedRuntimeSpanClosureSilence] engine.push error (pause proceeds):', errorPlace(err));
   }
 }
 

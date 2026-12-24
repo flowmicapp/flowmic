@@ -39,6 +39,7 @@ import { accountFromBearer, type AccountVerifier } from './account-auth';
 import { readJsonBody, sendJson, str } from './console-http';
 import { keymetaInvalidReason, type TimelineKeymetaRepo } from '../db/repos/timeline-keymeta.repo';
 import { restrictionRefusalBody, restrictionVerdict } from '../auth/account-restriction';
+import { answering } from './answer';
 
 /** The one path both verbs share. Exported for the tests (same argument as
  *  PC_PRESENCE_PATH: a hand-copied literal in a test could drift into passing
@@ -114,7 +115,7 @@ export function tryHandleTimelineKeymetaRoutes(
       return true;
     }
     if (refuseRestricted(res, deps.auth, who.userId)) return true;
-    void (async (): Promise<void> => {
+    answering(res, async (): Promise<void> => {
       // Shared bounded reader (console-http.ts BODY_CAP): an over-cap body is
       // truncated, fails to parse, arrives here as {} and dies on the named
       // 400 below — never a hung request, never an unbounded buffer.
@@ -153,7 +154,7 @@ export function tryHandleTimelineKeymetaRoutes(
           + 'overwriting the salt would orphan the first writer\'s ciphertexts — '
           + 'adopt the stored material instead (GET), or run an explicit migration',
       });
-    })();
+    });
     return true;
   }
 

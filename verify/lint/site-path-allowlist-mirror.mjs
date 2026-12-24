@@ -82,6 +82,22 @@ const SERVER_ALIAS_RE = /if[ \t]*\(p[ \t]*===[ \t]*'([^']+)'\)[ \t]*p[ \t]*=[ \t
 const PAGES_RE = /export[ \t]+const[ \t]+PUBLIC_PAGES[^=]*=[ \t]*\[([\s\S]*?)\n\];/;
 /** One written-out entry's path: `{ key: 'faq', …, path: '/faq', … }`. */
 const PAGE_PATH_RE = /\bpath:[ \t]*'([^']+)'/g;
+/** One switched family: `...(FAMILY_SITE_ON ? familyProducts() : []),`. The
+ *  pages exist only while the website's own switch is on, but they have to be on
+ *  this repo's list BEFORE it is turned on, so they count as registry pages here. */
+const PAGE_SWITCHED_SPREAD_RE = /^[ \t]*\.\.\.\([ \t]*\w+[ \t]*\?[ \t]*(\w+)\(\)[ \t]*:[ \t]*\[\][ \t]*\)[ \t]*,?[ \t]*$/gm;
+/** `const familyProducts = (): readonly PublicPage[] => [ … ];` */
+function switchedPagesRe(fnName) {
+  return new RegExp(`const[ \\t]+${fnName}[ \\t]*=[ \\t]*\\(\\)[^=]*=>[ \\t]*\\[([\\s\\S]*?)\\n\\];`);
+}
+
+/** Paths this repo lists BEFORE the website has the page, because the relay is
+ *  deployed first and a page missing from its list loses its first visits to
+ *  `(other)`. This is the only excuse for an entry the website does not know;
+ *  the check says so in its own line while it is in use, and says when a path
+ *  here is no longer needed. */
+const AHEAD_OF_WEBSITE = Object.freeze(['/solo', '/cord']);
+
 /** One spread of a derived family: `...GUIDE_PAGES,`. */
 const PAGE_SPREAD_RE = /^[ \t]*\.\.\.([A-Z][A-Z0-9_]*_PAGES)[ \t]*,?[ \t]*$/gm;
 
@@ -223,6 +239,16 @@ export default async function run() {
     return fail(`${WEB_ROUTES_FILE}: PUBLIC_PAGES yielded no written-out page paths — the extractor no longer matches`);
   }
 
+  // Pages behind the website's own switch.
+  for (const [, fnName] of pagesHit[1].matchAll(PAGE_SWITCHED_SPREAD_RE)) {
+    const body = switchedPagesRe(fnName).exec(routesText)?.[1] ?? '';
+    const paths = [...body.matchAll(PAGE_PATH_RE)].map((m) => m[1]);
+    if (paths.length === 0) {
+      return fail(`${WEB_ROUTES_FILE}: no page paths could be read from ${fnName}(), which PUBLIC_PAGES spreads in — update this lint`);
+    }
+    for (const p of paths) registryPaths.add(p);
+  }
+
   // Families: `...GUIDE_PAGES` in the table, `guidePathForDoc` next to it, and
   // `GUIDE_DOC_IDS` in whichever module the registry imports it from.
   const spreads = [...pagesHit[1].matchAll(PAGE_SPREAD_RE)].map((m) => m[1]);
@@ -306,7 +332,9 @@ export default async function run() {
   // ── Compare. ─────────────────────────────────────────────────────────────
   const server = new Set(serverPaths);
   const missing = [...registryPaths].filter((p) => !server.has(p)).sort();
-  const extra = [...server].filter((p) => !registryPaths.has(p)).sort();
+  const ahead = AHEAD_OF_WEBSITE.filter((p) => server.has(p) && !registryPaths.has(p));
+  const arrived = AHEAD_OF_WEBSITE.filter((p) => registryPaths.has(p));
+  const extra = [...server].filter((p) => !registryPaths.has(p) && !ahead.includes(p)).sort();
   const aliasedOnList = serverPaths.filter((p) => aliases.has(p));
 
   if (aliasedOnList.length > 0) {
@@ -318,7 +346,10 @@ export default async function run() {
   if (missing.length === 0 && extra.length === 0) {
     return {
       status: 'PASS',
-      detail: `${server.size} counted paths agree with the website registry (${path.basename(web.dir)})`,
+      detail:
+        `${server.size - ahead.length} counted paths agree with the website registry (${path.basename(web.dir)})` +
+        (ahead.length > 0 ? `; ${ahead.join(', ')} listed ahead of the website, which does not have them yet` : '') +
+        (arrived.length > 0 ? `; ${arrived.join(', ')} can leave AHEAD_OF_WEBSITE in this file, the website has them now` : ''),
     };
   }
 

@@ -243,119 +243,72 @@ describe('POST /api/diag/mobile', () => {
   });
 });
 
-// ── D6 — the public (saas) leg REFUSES what standalone merely marks ──────────
+// ── NR-375 — the cloud relay takes none, whoever asks ─────────────────────────
 //
-// `requireVerified` is set by router.ts for saas only. Both directions pinned:
-// the refusal exists AND the verified phone still gets through — a gate test
-// that only proves the allowed caller works proves nothing about the gate.
-describe('POST /api/diag/mobile — requireVerified (D6, the cloud leg)', () => {
+// `refuseAll` is set by router.ts for saas only (the wiring is pinned in
+// http-access-control.test.ts). The phone has already sent the whole body by the
+// time it reads the answer, so the body is let through, counted and thrown away:
+// not kept, not parsed, not written, not named in a log line.
+describe('POST /api/diag/mobile — refuseAll (NR-375, the cloud relay)', () => {
   const registry = {
     reconnectMobile: (token: string) =>
       token === 'good-token'
         ? { mobile: { id: 'pair-7', user_id: 'u' }, pc: { id: 'pc-1', user_id: 'u', room_uuid: 'r' } }
         : null,
   } as unknown as PairingRegistry;
+  const WORD = 'Zorblattquux';
+  const BODY = JSON.stringify({ device: `${WORD}-PC`, lines: [`outbox.persist_degraded error=${WORD}`] });
 
-  const BODY = JSON.stringify({ device: 'PLA-AL10', lines: ['edge: connected'] });
+  function spyLog(): { lines: () => string; restore: () => void } {
+    const spies = (['info', 'warn', 'error'] as const).map((k) => vi.spyOn(log, k).mockImplementation(() => undefined));
+    return { lines: () => JSON.stringify(spies.map((x) => x.mock.calls)), restore: () => { for (const x of spies) x.mockRestore(); } };
+  }
 
-  it('no token ⇒ 401 DIAG_UNVERIFIED, and nothing is written', async () => {
+  it.each([
+    ['a paired phone', BODY, 'good-token'],
+    ['no token', BODY, undefined],
+    ['a token no pairing owns', BODY, 'stolen-or-revoked'],
+    ['a body that is not JSON', `{"device":"${WORD}`, 'good-token'],
+    ['an empty body', '', 'good-token'],
+    ['a body over the limit', `${WORD}`.repeat(30_000), 'good-token'],
+  ])('%s ⇒ 503 DIAG_NO_SINK; nothing stored, nothing of it in the log', async (_name, body, token) => {
     const append = vi.fn();
-    const { res, done } = response();
-    tryHandleDiagRoutes(request('POST', '/api/diag/mobile', BODY), res, {
-      logPath: 'C:/tmp/x.log', append, registry, requireVerified: true,
-    });
-    const out = await done;
-    expect(out.status).toBe(401);
-    expect(out.body).toMatchObject({ ok: false, error: 'DIAG_UNVERIFIED' });
-    expect(append, 'a refused upload leaves no trace in the evidence file').not.toHaveBeenCalled();
+    const logged = spyLog();
+    try {
+      const { res, done } = response();
+      tryHandleDiagRoutes(request('POST', '/api/diag/mobile', body, token), res, { logPath: 'C:/tmp/x.log', append, registry, refuseAll: true });
+      expect(await done).toEqual({ status: 503, body: { ok: false, error: 'DIAG_NO_SINK' } });
+      expect(append).not.toHaveBeenCalled();
+      expect(logged.lines()).toContain('the cloud relay does not take');
+      expect(logged.lines()).not.toContain(WORD);
+    } finally {
+      logged.restore();
+    }
   });
 
-  it('a token no pairing owns ⇒ the same 401 (forged = absent, on the public leg)', async () => {
-    const append = vi.fn();
-    const { res, done } = response();
-    tryHandleDiagRoutes(request('POST', '/api/diag/mobile', BODY, 'stolen-or-revoked'), res, {
-      logPath: 'C:/tmp/x.log', append, registry, requireVerified: true,
-    });
-    expect(await done).toMatchObject({ status: 401, body: { error: 'DIAG_UNVERIFIED' } });
-    expect(append).not.toHaveBeenCalled();
+  it('is never rate-limited into another sentence, and writes one log line per window', async () => {
+    const throttle = new DiagUploadThrottle({ max: 2, windowMs: 60_000, now: () => 1_000 });
+    const info = vi.spyOn(log, 'info').mockImplementation(() => undefined);
+    try {
+      for (let i = 0; i < 8; i += 1) {
+        const { res, done } = response();
+        tryHandleDiagRoutes(request('POST', '/api/diag/mobile', BODY, 'good-token'), res, { logPath: 'C:/tmp/x.log', registry, refuseAll: true, throttle });
+        expect((await done).status).toBe(503);
+      }
+      expect(info).toHaveBeenCalledTimes(1);
+    } finally {
+      info.mockRestore();
+    }
   });
 
-  it('a live pairing token ⇒ 200, written as [phone] — the refusal never locks out the real phone', async () => {
+  it('control: refuseAll NOT set ⇒ the standalone two-stage posture is untouched (accept + mark)', async () => {
     const append = vi.fn();
     const { res, done } = response();
-    tryHandleDiagRoutes(request('POST', '/api/diag/mobile', BODY, 'good-token'), res, {
-      logPath: 'C:/tmp/x.log', append, registry, requireVerified: true,
-    });
-    const out = await done;
-    expect(out.status).toBe(200);
-    expect(out.body).toMatchObject({ ok: true, lines: 1, authenticated: true });
-    const text = append.mock.calls[0]![1] as string;
-    expect(text).toContain('origin=pairing:pair-7');
-    expect(text).toContain('[phone] edge: connected');
-  });
-
-  it('requireVerified NOT set ⇒ the standalone two-stage posture is untouched (accept + mark)', async () => {
-    const append = vi.fn();
-    const { res, done } = response();
-    tryHandleDiagRoutes(request('POST', '/api/diag/mobile', BODY), res, {
-      logPath: 'C:/tmp/x.log', append, registry,
-    });
+    tryHandleDiagRoutes(request('POST', '/api/diag/mobile', BODY), res, { logPath: 'C:/tmp/x.log', append, registry });
     const out = await done;
     expect(out.status).toBe(200);
     expect(out.body).toMatchObject({ ok: true, authenticated: false });
     expect(append.mock.calls[0]![1] as string).toContain('[phone-unverified]');
-  });
-
-  // IT-14 — saas refusal must not amplify disk work. log.warn → log.ts toFile is
-  // a sync append; an unthrottled 401 path made 「no」 cost more than the route
-  // budgeted for an unwanted request (file header: not even one body read).
-  it('IT-14: saas unverified refusals stay 401 but warn at most DIAG_MAX_PER_WINDOW times per peer window', async () => {
-    const append = vi.fn();
-    const throttle = new DiagUploadThrottle({ max: DIAG_MAX_PER_WINDOW, windowMs: 60_000, now: () => 1_000 });
-    const warn = vi.spyOn(log, 'warn').mockImplementation(() => undefined);
-    try {
-      const statuses: number[] = [];
-      for (let i = 0; i < DIAG_MAX_PER_WINDOW + 5; i += 1) {
-        const { res, done } = response();
-        tryHandleDiagRoutes(request('POST', '/api/diag/mobile', BODY), res, {
-          logPath: 'C:/tmp/x.log', append, registry, requireVerified: true, throttle,
-        });
-        statuses.push((await done).status);
-      }
-      expect(statuses.every((s) => s === 401), 'auth refusal stays 401 — never promoted to 429').toBe(true);
-      expect(append).not.toHaveBeenCalled();
-      const refuseWarns = warn.mock.calls.filter(([msg]) =>
-        typeof msg === 'string' && msg.includes('no verified pairing on a public leg'));
-      expect(refuseWarns.length, 'warn/disk spend is capped by the same throttle budget').toBe(DIAG_MAX_PER_WINDOW);
-    } finally {
-      warn.mockRestore();
-    }
-  });
-
-  it('IT-14 POSITIVE CONTROL: a verified upload still succeeds after anonymous refusals spent the peer bucket', async () => {
-    const append = vi.fn();
-    const throttle = new DiagUploadThrottle({ max: DIAG_MAX_PER_WINDOW, windowMs: 60_000, now: () => 1_000 });
-    const warn = vi.spyOn(log, 'warn').mockImplementation(() => undefined);
-    try {
-      for (let i = 0; i < DIAG_MAX_PER_WINDOW + 2; i += 1) {
-        const { res, done } = response();
-        tryHandleDiagRoutes(request('POST', '/api/diag/mobile', BODY), res, {
-          logPath: 'C:/tmp/x.log', append, registry, requireVerified: true, throttle,
-        });
-        await done;
-      }
-      const { res, done } = response();
-      tryHandleDiagRoutes(request('POST', '/api/diag/mobile', BODY, 'good-token'), res, {
-        logPath: 'C:/tmp/x.log', append, registry, requireVerified: true, throttle,
-      });
-      const out = await done;
-      expect(out.status).toBe(200);
-      expect(out.body).toMatchObject({ ok: true, authenticated: true, lines: 1 });
-      expect(append).toHaveBeenCalledTimes(1);
-      expect(append.mock.calls[0]![1] as string).toContain('[phone] edge: connected');
-    } finally {
-      warn.mockRestore();
-    }
   });
 });
 

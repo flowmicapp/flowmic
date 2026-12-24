@@ -66,9 +66,15 @@ export type EventOutcome = 'applied' | 'stale' | 'unmapped' | 'ignored';
  * skip it, 'applied' claims a state write that has not happened.
  *
  * The lead adopted it as REAL state, not scaffolding, on 2026-08-01: if the
- * process dies between claim and finish the row STAYS 'pending' forever, and
- * "we accepted it but never finished resolving it" must be VISIBLE somewhere
- * rather than only true in the table.
+ * process dies between claim and finish, or the effect cannot be written, the
+ * row stays 'pending', and "we accepted it but never finished resolving it" must
+ * be VISIBLE somewhere rather than only true in the table.
+ *
+ * 🔴 SINCE NR-383 (2026-12-22) A PENDING ROW IS AN OPEN DEBT, NOT A CLOSED ONE.
+ * It used to stay pending forever, because the provider's resend was answered as
+ * a duplicate: somebody had paid and nothing happened. The resend is now handled
+ * (webhook-handler.ts, {@link BillingRepo.isEventUnfinished}). A row that is
+ * still pending when the provider has given up resending needs a person.
  *
  * ⚠️ RULE ④ — the "somewhere" in that sentence is greppable, and it was not
  * until 0.2.38. This comment used to say "the reconciliation view (§6.2) should
@@ -237,8 +243,10 @@ export { isOneTimePurchaseState } from './one-time-purchase.repo';
 export type { RefundRequestRow, RefundRequestRepo } from './refund-request.repo';
 
 export interface BillingRepo extends OneTimePurchaseRepo, WithdrawalClaimRepo, RefundRequestRepo {
-  /** true = this event_id is new (now registered); false = already seen, the
-   *  caller must return 200 directly and write no state */
+  /** true = this event_id is new (now registered); false = it was registered
+   *  before. 🔴 FALSE DOES NOT MEAN 「already handled」: the first handling may
+   *  have failed after this row was written. That question has its own answer,
+   *  {@link isEventUnfinished}. */
   claimEvent(row: {
     event_id: string;
     notification_id: string | null;
@@ -246,6 +254,16 @@ export interface BillingRepo extends OneTimePurchaseRepo, WithdrawalClaimRepo, R
     occurred_at: string;
     received_at: string;
   }): boolean;
+  /** true = registered, and no handling of it was ever completed. Such a notice
+   *  has taken no lasting effect and must be handled when the provider sends it
+   *  again. Read it INSIDE the transaction that writes the effect: only there
+   *  does the answer still hold when the effect commits (NR-383). */
+  isEventUnfinished(event_id: string): boolean;
+  /** Did the FIRST delivery of `a` reach us before the first delivery of `b`?
+   *  false when either is not in the ledger. This is the arrival order the
+   *  out-of-order guard falls back to when two notices carry the same stamp; a
+   *  resend must not count as 「arrived later」. */
+  eventArrivedBefore(a: string, b: string): boolean;
   finishEvent(
     event_id: string,
     patch: {
@@ -419,14 +437,27 @@ export function makeBillingRepo(db: DatabaseSync): BillingRepo {
        last_notification_id = excluded.last_notification_id
      RETURNING redelivery_count AS redelivery_count`,
   );
-  // finishEvent writes the row's FINAL state in one shot. It is called exactly
-  // once per claimed event, immediately before the 200 — so assigning NULL for an
-  // omitted field is not data loss: claimEvent left those three columns NULL and
-  // nothing else writes them.
+  // finishEvent writes the row's FINAL state in one shot. It takes hold exactly
+  // once per claimed event — so assigning NULL for an omitted field is not data
+  // loss: claimEvent left those three columns NULL and nothing else writes them.
+  // 🔴 `outcome = 'pending'` IS WHAT MAKES 「exactly once」 TRUE rather than hoped
+  // for: a second finish matches no row, throws below, and takes the effect
+  // written in the same transaction with it.
   const finishStmt = db.prepare(
     `UPDATE billing_events
         SET subscription_id = ?, user_id = ?, outcome = ?, detail = ?
-      WHERE event_id = ?`,
+      WHERE event_id = ? AND outcome = '${OUTCOME_PENDING}'`,
+  );
+  const unfinishedStmt = db.prepare(
+    `SELECT 1 AS hit FROM billing_events WHERE event_id = ? AND outcome = '${OUTCOME_PENDING}'`,
+  );
+  // rowid and not `received_at`: our clock can be set back between two deliveries.
+  // A claim that conflicts keeps its row and no row of this table is ever deleted,
+  // so the rowid order is the order of FIRST deliveries.
+  const arrivedBeforeStmt = db.prepare(
+    `SELECT 1 AS hit FROM billing_events a, billing_events b
+      WHERE a.event_id = ? AND b.event_id = ?
+        AND a.rowid < b.rowid`,
   );
   const eventsByUser = db.prepare(
     `SELECT * FROM billing_events WHERE user_id = ? ORDER BY received_at DESC, event_id DESC LIMIT ?`,
@@ -558,6 +589,12 @@ export function makeBillingRepo(db: DatabaseSync): BillingRepo {
       if (!res) throw new Error(`billing_events: claimEvent returned no row for event_id=${row.event_id}`);
       return Number(res.redelivery_count) === 0;
     },
+    isEventUnfinished(event_id): boolean {
+      return unfinishedStmt.get(event_id) !== undefined;
+    },
+    eventArrivedBefore(a, b): boolean {
+      return arrivedBeforeStmt.get(a, b) !== undefined;
+    },
     finishEvent(event_id, patch): void {
       const res = finishStmt.run(
         patch.subscription_id ?? null,
@@ -566,15 +603,13 @@ export function makeBillingRepo(db: DatabaseSync): BillingRepo {
         patch.detail ?? null,
         event_id,
       );
-      // No silent failure: a finish for an event nobody claimed means the ledger is
-      // lying — it would keep a 'pending' row (or none at all) while we answered
-      // 200 "applied". Unreachable by construction (the handler claims first and
-      // returns early when the claim fails), so if it ever fires it is a real
-      // defect and must not be swallowed. Throwing is also the SAFE failure here:
-      // the request 500s, Paddle retries, the retry's claim returns false and the
-      // handler answers 200 duplicate — no state is written twice.
+      // No silent failure: a finish for an event nobody claimed, or one that is
+      // finished already, means the effect just written belongs to nothing.
+      // Throwing is the SAFE failure: the handler runs this inside the
+      // transaction of the effect, so both are undone, the request answers 500,
+      // and the provider's resend is read against what the ledger really holds.
       if (Number(res.changes) !== 1) {
-        throw new Error(`billing_events: finishEvent found no claimed row for event_id=${event_id}`);
+        throw new Error(`billing_events: finishEvent found no unfinished claim for event_id=${event_id}`);
       }
     },
     getSubscription(subscription_id): PaddleSubRow | null {

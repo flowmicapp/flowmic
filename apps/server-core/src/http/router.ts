@@ -19,6 +19,7 @@ import { planLimits } from '../billing/plans';
 import { StandaloneLimitsSchema, type StandaloneLimitsWire } from '@flowmic/protocol';
 import { ServerError } from '../errors';
 import { log } from '../log';
+import { errorPlace } from '../obs/no-text';
 import { tryHandleAuthRoutes } from './auth-routes';
 import { tryHandleBillingRoutes } from './billing-routes';
 import { tryHandleServicePurchaseRoutes } from './service-purchase-routes';
@@ -65,6 +66,7 @@ export type { HttpDeps } from './router-deps';
 import { collectLanCandidates } from './lan-candidates';
 export type { LanIpKind, LanCandidate } from './lan-candidates';
 export { classifyLanIpv4, rankLanIpv4, collectLanCandidates, collectLanIpv4 } from './lan-candidates';
+import { answering } from './answer';
 
 /** D2LAN-B2b — what `/api/network` may publish as `lan_tls_fp`.
  *
@@ -201,16 +203,12 @@ export function makeHttpHandler(deps: HttpDeps): (req: IncomingMessage, res: Ser
     // reason, not a widening of this rule.
     //
     // 🔴 2026-09-02 — THAT EXCEPTION EXISTS NOW, and it is exactly one route:
-    // POST /api/diag/mobile (diag-routes.ts). It APPENDS TO A LOCAL FILE, never
-    // to this node's database — the replication pull this whole gate exists to
-    // protect against never touches that file, so refusing the request here
-    // protects nothing. It only recreates, on a replica, the very failure the
-    // route was built to fix: the phone's half of a broken chain has nowhere to
-    // land. A phone that dialed a regional node BECAUSE its writer was far or
-    // unreachable is exactly the phone whose diagnostic trail this repo's
-    // root-cause method needs most, and today that request bounced with 421
-    // before diag-routes.ts ever saw it. This is a NAMED, SINGLE-ROUTE
-    // exception, not a route allowlist: the mutation rule above still governs
+    // POST /api/diag/mobile (diag-routes.ts). It never touches this node's
+    // database, so refusing it HERE protects nothing. Since NR-375 the relay takes
+    // no diagnostics on any node, and it says so with 503, the one status the
+    // published phones have words for. A 421 would be shown as "the computer
+    // refused it" and would point at a writer that refuses it too. This is a NAMED,
+    // SINGLE-ROUTE exception, not a route allowlist: the mutation rule above still governs
     // every other POST, and the next route that wants an exception writes its
     // own paragraph here instead of widening this condition.
     const isReplicaSafeDiagUpload = method === 'POST' && url.split('?')[0] === '/api/diag/mobile';
@@ -316,7 +314,7 @@ export function makeHttpHandler(deps: HttpDeps): (req: IncomingMessage, res: Ser
           // Out loud, both directions: the caller gets a named unhealthy body,
           // the operator gets the actual SQLite error in the log — "ok:false"
           // alone would be a status word with no "on what basis" (R11).
-          log.error('health: db probe failed', { error: err instanceof Error ? err.message : String(err) });
+          log.error('health: db probe failed', { error: errorPlace(err) });
           sendJson(res, 503, { ok: false, mode: config.mode, port: config.port, version, script, db: 'error' });
           return true;
         }
@@ -517,24 +515,16 @@ export function makeHttpHandler(deps: HttpDeps): (req: IncomingMessage, res: Ser
       return true;
     }
 
-    // The phone's diagnostic upload. D6 (2026-08-04): mounted in BOTH modes.
-    // It was standalone-only, which left the cloud leg — the ONLY leg a public
-    // user has — answering 404 to "upload diagnostics"; yet the cloud leg is exactly where
-    // the phone's half of a broken chain is hardest to reach any other way.
+    // The phone's diagnostic upload. NR-375 (2026-12-22): answered in both modes,
+    // ACCEPTED only by the owner's own computer. In saas `refuseAll` turns every
+    // upload into 503 DIAG_NO_SINK (the reasons, and why it has to be 503, are at
+    // the top of diag-routes.ts). Mounted there all the same: a 404 would be shown
+    // by the published phones as "the computer refused it".
     //
-    // RV-13/RV-32: the route must NOT be anonymous (a forged trail poisons the
-    // very evidence chain this repo's root-cause method rests on), and in saas
-    // that stops being a marking and becomes a REFUSAL (`requireVerified`):
-    //  · standalone keeps the two-stage posture — an unverified LAN upload is
-    //    accepted but indelibly marked UNVERIFIED (the owner's broken-pairing
-    //    phone is the valuable uploader there);
-    //  · saas REQUIRES the pairing Bearer (401 DIAG_UNVERIFIED otherwise), and
-    //    not only against forgery: behind nginx every public caller shares ONE
-    //    peer address (local-only.ts), so an anonymous cloud upload could not
-    //    even be rate-bucketed or attributed — "origin=UNVERIFIED peer=
-    //    127.0.0.1" marks nothing and one flooder spends the whole internet's
-    //    budget. The phone already sends the Bearer when it has one
-    //    (mobile diag_upload.dart:76-78).
+    // RV-13/RV-32: in standalone the route is not anonymous either. An unverified
+    // LAN upload is accepted but indelibly marked UNVERIFIED (the owner's
+    // broken-pairing phone is the valuable uploader there); a forged trail would
+    // poison the evidence chain this repo's root-cause method rests on.
     //
     // `deps.pairing` is the registry that judges the Bearer — ONE dep, wired by
     // bootstrap in both modes, rather than borrowed from whichever other route
@@ -547,7 +537,7 @@ export function makeHttpHandler(deps: HttpDeps): (req: IncomingMessage, res: Ser
       ...(deps.diag ?? {}),
       ...(deps.pairing ? { registry: deps.pairing } : {}),
       throttle: diagThrottle,
-      requireVerified: config.mode === 'saas',
+      refuseAll: config.mode === 'saas',
     })) return true;
 
     // The phone's image delivery ingress (RCA-v3). Standalone-only: it persists
@@ -748,7 +738,7 @@ export function makeHttpHandler(deps: HttpDeps): (req: IncomingMessage, res: Ser
     }
     const userId = who.userId;
 
-    void (async (): Promise<void> => {
+    answering(res, async (): Promise<void> => {
       try {
         if (url === '/api/billing/plan' && method === 'GET') return sendJson(res, 200, billing.getPlan(userId));
         if (url === '/api/billing/quota' && method === 'GET') return sendJson(res, 200, billing.getQuota(userId));
@@ -775,7 +765,7 @@ export function makeHttpHandler(deps: HttpDeps): (req: IncomingMessage, res: Ser
         if (err instanceof ServerError) return sendJson(res, 409, { error: err.code, message: err.message });
         sendJson(res, 500, { error: 'SETTINGS_SYNC_FAIL', message: err instanceof Error ? err.message : String(err) });
       }
-    })();
+    });
     return true;
   };
 }

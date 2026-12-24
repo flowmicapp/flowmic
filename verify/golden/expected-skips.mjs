@@ -65,4 +65,11 @@ export const EXPECTED_SKIPS = [
       + 'it is the one unconditional entry, kept declared rather than special-'
       + 'cased so the day it grows a headless fixture this row must be deleted.',
   },
+  {
+    id: 'G36',
+    reason: /^the production Node is a linux-x64 build$/,
+    why: 'the production relays run a linux-x64 build of Node; on macOS and '
+      + 'Windows there is no such binary to start, and the cloud cases run on '
+      + 'the Node of the suite.',
+  },
 ];

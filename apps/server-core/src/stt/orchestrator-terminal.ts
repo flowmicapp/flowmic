@@ -35,6 +35,7 @@ import { owedVoiceLostError, recordClosingDialFailure, unheardFromMs } from './o
 import { logCutIfFlushed, type LastFlushFacts } from './cut-log';
 import { dropTerminalDash, type OpenSeamCarry } from './seam-artifact';
 import { PCM_BYTES_PER_MS } from './tuning-env';
+import { errorPlace } from '../obs/no-text';
 
 /**
  * Everything the terminal family needs off the orchestrator — the same
@@ -48,6 +49,8 @@ export interface TerminalHost {
   terminalizing: boolean;
   terminalFinalEmitted: boolean;
   rolloverWork: Promise<void> | null;
+  /** The auto-stop's closing work; already settled when no auto-stop has fired. Set in the same tick as `terminalizing`. */
+  readonly terminalWork: Promise<void>;
   offlineAccum: string;
   onlineDraft: string;
   accumEmittedByFinal: boolean;
@@ -130,7 +133,7 @@ async function settleOwedVoice(host: TerminalHost): Promise<void> {
   try {
     await raceSpawnTimeout(host.spawnEngine(), host.engineSpawnTimeoutMs, host._setTimeout, host._clearTimeout);
   } catch (err) {
-    console.error('[SttEngineOrchestrator] closing rung failed — the owed words are lost (G-23):', err);
+    console.error('[SttEngineOrchestrator] closing rung failed — the owed words are lost (G-23):', errorPlace(err));
     recordClosingDialFailure(host, err); // card HANGUP-3
     return;
   }
@@ -179,7 +182,10 @@ async function settleOwedVoice(host: TerminalHost): Promise<void> {
  * 4, S5): 19.6 s of speech in no transcript.
  */
 export async function stopRecording(host: TerminalHost): Promise<void> {
-  if (host.terminated || host.terminalizing) return;
+  // An auto-stop is already closing this recording: its flush IS the closing flush, so wait for it. Returning
+  // at once let the caller (`finish()`, then `dispose()`) tear the session down under that flush, and the last
+  // sentence reached nobody (book 15 §2.0-d, block 2026-12-24; test/audio-stop-after-auto-stop.test.ts).
+  if (host.terminated || host.terminalizing) return host.terminalWork;
   host.terminalizing = true;
   const endedAtMs = host.now(); // card RC4-S5 — see {@link terminalRowMs}
   host.cadence.clear();

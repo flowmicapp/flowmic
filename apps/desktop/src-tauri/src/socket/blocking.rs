@@ -47,8 +47,8 @@
 // `outbound.rs` would silence today's panic and nothing more. The blocking window
 // is not the emit; it is the emit PLUS `rx.recv_timeout(timeout + 500ms)` — five
 // and a half seconds of a worker thread per device-page verb, twice over in
-// `list_paired_mobiles` (it asks both channels) — plus the up-to-1.5 s
-// `PASTE_HOLD` in `timeline_reinject*` and the multi-minute download in
+// `list_paired_mobiles` (it asks both channels) — plus the up-to-15 s
+// wait for a paste in `timeline_reinject*` and the multi-minute download in
 // `update_download`, none of which pass through any emit. The command body is the
 // one place that knows it is running on a runtime thread and knows how long it
 // intends to stay there.

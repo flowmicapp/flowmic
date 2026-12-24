@@ -21,6 +21,8 @@
 //     production writer, through `speculationArmed`).
 
 import { log } from '../log';
+import { errorPlace } from '../obs/no-text';
+import { guardFamily } from '../obs/polish-telemetry';
 import { observedPolishFinalText, type PolishPhase } from '../obs/terminal-polish-timing';
 import { assemble, closedPieces, contextOf, planRelease, reconstructs, sentenceEnds, type PlanSpan } from '../stt/polish-spec-plan';
 import { protectedTermDrift, type PolishResult } from '../stt/stt-polish';
@@ -111,7 +113,7 @@ export class PolishSpeculation {
       this.pump();
       this.armIdleKick(seg);
     } catch (err) {
-      safeLog('error', 'stt.polish speculative onInterim threw', { error: err instanceof Error ? err.message : String(err) });
+      safeLog('error', 'stt.polish speculative onInterim threw', { error: errorPlace(err) });
     }
   }
 
@@ -127,7 +129,7 @@ export class PolishSpeculation {
       if (engaged(seg) || pausedAtEnd(seg)) this.kickClosedRest(seg);
       this.pump();
     } catch (err) {
-      safeLog('error', 'stt.polish speculative releaseKick threw', { error: err instanceof Error ? err.message : String(err) });
+      safeLog('error', 'stt.polish speculative releaseKick threw', { error: errorPlace(err) });
     }
   }
 
@@ -156,7 +158,7 @@ export class PolishSpeculation {
       try {
         if (this.segs.get(this.latest) === seg) { this.kickClosedRest(seg); this.pump(); }
       } catch (err) {
-        safeLog('error', 'stt.polish speculative idle kick threw', { error: err instanceof Error ? err.message : String(err) });
+        safeLog('error', 'stt.polish speculative idle kick threw', { error: errorPlace(err) });
       }
     }, IDLE_KICK_MS);
     this.idle.unref?.();
@@ -184,7 +186,7 @@ export class PolishSpeculation {
       return this.assembleFinal(p, seg, plan, isSegment);
     } catch (err) {
       this.abortAll(seg);
-      safeLog('error', 'stt.polish speculative plan threw', { error: err instanceof Error ? err.message : String(err) });
+      safeLog('error', 'stt.polish speculative plan threw', { error: errorPlace(err) });
       const stats: SpecStats = { hitChars: 0, releaseChars: 0, calls: seg.entries.length, unusedCalls: seg.entries.length, rejectedCalls: 0 };
       return Promise.resolve({ result: { text: p, applied: false, reason: 'exception', skipReason: 'llm_error' }, stats });
     }
@@ -228,7 +230,7 @@ export class PolishSpeculation {
     }
     const failed = plan.map((_, i) => outputs.get(i)).filter((r): r is PolishResult => r !== undefined && !accepted(r));
     if (failed.length > 0) {
-      safeLog('warn', 'stt.polish speculative assembly — a span failed, whole final kept un-polished', { reasons: failed.map((r) => r.reason ?? 'unknown') });
+      safeLog('warn', 'stt.polish speculative assembly — a span failed, whole final kept un-polished', { families: failed.map((r) => guardFamily(r.reason)), wire: failed.map((r) => r.skipReason ?? 'llm_error') });
       return { result: { text: p, applied: false, reason: failed[0]!.reason!, skipReason: failed[0]!.skipReason ?? 'llm_error' }, stats };
     }
     try {
@@ -241,7 +243,7 @@ export class PolishSpeculation {
       }
       return { result: { text, applied: text !== p }, stats };
     } catch (err) {
-      safeLog('error', 'stt.polish speculative assembly threw — whole final kept un-polished', { error: err instanceof Error ? err.message : String(err) });
+      safeLog('error', 'stt.polish speculative assembly threw — whole final kept un-polished', { error: errorPlace(err) });
       return { result: { text: p, applied: false, reason: 'exception', skipReason: 'llm_error' }, stats };
     }
   }
@@ -277,10 +279,10 @@ export class PolishSpeculation {
           .then((r) => { entry.result = r; return r; })
           .finally(() => {
             this.inflight -= 1;
-            try { this.pump(); } catch (err) { safeLog('error', 'stt.polish speculative pump threw', { error: err instanceof Error ? err.message : String(err) }); }
+            try { this.pump(); } catch (err) { safeLog('error', 'stt.polish speculative pump threw', { error: errorPlace(err) }); }
           })
           .catch((err): PolishResult => {
-            safeLog('error', 'stt.polish speculative background piece rejected', { error: err instanceof Error ? err.message : String(err) });
+            safeLog('error', 'stt.polish speculative background piece rejected', { error: errorPlace(err) });
             const fallback: PolishResult = { text: next.input, applied: false, reason: 'exception', skipReason: 'llm_error' };
             entry.result ??= fallback;
             return fallback;
@@ -298,14 +300,14 @@ export class PolishSpeculation {
       polish = this.ctx.polish;
       r = await observedPolishFinalText(input, polish.llm, { ...(polish.deps ?? {}), context, ...(signal ? { signal } : {}) }, this.ctx.utteranceId, isSegment, phase);
     } catch (err) {
-      safeLog('error', 'stt.polish speculative request threw', { error: err instanceof Error ? err.message : String(err) });
+      safeLog('error', 'stt.polish speculative request threw', { error: errorPlace(err) });
       return { text: input, applied: false, reason: 'exception', skipReason: 'llm_error' };
     }
     // Isolate meter errors so billing failure is logged without reverting polished text or triggering a retry.
     try {
       this.ctx.meter(polish, r);
     } catch (err) {
-      safeLog('error', 'llm usage NOT recorded — the polish meter threw', { error: err instanceof Error ? err.message : String(err) });
+      safeLog('error', 'llm usage NOT recorded — the polish meter threw', { error: errorPlace(err) });
     }
     if (r.skipReason === 'model_rejected') this.disabled = true; // every further call would fail the same way
     return r;

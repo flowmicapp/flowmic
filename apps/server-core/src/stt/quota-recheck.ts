@@ -32,6 +32,7 @@
 // ⇒ keep the previously declared budget, let the leg be born, and say so.
 
 import { log } from '../log';
+import { errorPlace } from '../obs/no-text';
 
 /** The slice of AudioSession this needs. Narrow on purpose: it makes the unit
  *  testable without an engine, and it makes the dependency direction obvious —
@@ -58,7 +59,7 @@ export function recheckQuotaOnLegBirth(session: QuotaRecheckable): boolean {
     return true;
   } catch (err) {
     log.warn('stt.quota re-check failed; keeping the previously declared budget', {
-      error: err instanceof Error ? err.message : String(err),
+      error: errorPlace(err),
     });
     return false;
   }

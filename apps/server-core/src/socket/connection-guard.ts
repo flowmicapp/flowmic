@@ -47,7 +47,7 @@ import { clientIpFromHandshake, type HandshakeLike } from '../http/trusted-proxy
 import { ipBucketOf, ipPrefix } from '../billing/trial-ip-bucket';
 import { getAuth } from './wire';
 import {
-  EVENT_NAMES_KEPT, eventNameForLog, handshakeClientFacts, type ClientHandshakeLike,
+  EVENT_NAMES_KEPT, UNKNOWN_EVENT, eventNameForLog, handshakeClientFacts, type ClientHandshakeLike,
 } from './handshake-client';
 import { log } from '../log';
 import type { Socket } from 'socket.io';
@@ -147,6 +147,8 @@ export interface GuardableSocket {
 /** What the socket did before an `unauth_ttl` cut (NR-207). */
 interface EventsSeen {
   count: number;
+  /** Of `count`, how many carried a name that is not one of ours. */
+  unknown: number;
   names: string[];
 }
 
@@ -257,11 +259,12 @@ export class SocketConnectionGuard {
     };
     socket.on('disconnect', release);
     // NR-207: what an unidentified socket sent before the cut, for the log line only.
-    const seen: EventsSeen = { count: 0, names: [] };
+    const seen: EventsSeen = { count: 0, unknown: 0, names: [] };
     socket.onAny?.((event: string) => {
       if (getAuth(socket as unknown as Socket) !== null) return;
       seen.count += 1;
       const name = eventNameForLog(event);
+      if (name === UNKNOWN_EVENT) seen.unknown += 1;
       if (seen.names.length < EVENT_NAMES_KEPT && !seen.names.includes(name)) seen.names.push(name);
     });
 
@@ -289,8 +292,9 @@ export class SocketConnectionGuard {
 
   /** One structured line per refusal — the only way anybody will ever learn
    *  that this guard fired. The IP is HASHED (`ipBucketOf`, the same digest the
-   *  site-demo ledger stores) and never logged raw: the privacy policy says the
-   *  service does not keep visitor addresses, and a log line is keeping one.
+   *  site-demo ledger stores) and never logged raw. The privacy policy allows
+   *  addresses in server logs; this line does not need one. What it has to
+   *  show is "the same address again", and the digest answers that.
    *  NR-207: the client facts are closed values (`handshake-client.ts`), never
    *  the token, the JWT or the raw User-Agent. */
   private refuse(
@@ -305,7 +309,7 @@ export class SocketConnectionGuard {
       unauth_ttl_ms: this.opts.unauthTtlMs,
       node: this.opts.nodeId ?? 'unknown',
       ...handshakeClientFacts(socket.handshake),
-      ...(seen !== null ? { events_before_cut: seen.count, event_names: seen.names } : {}),
+      ...(seen !== null ? { events_before_cut: seen.count, unknown_events: seen.unknown, event_names: seen.names } : {}),
       ...(reason === 'ip_ceiling' ? { code: IP_CEILING_REFUSAL_CODE } : {}),
     });
   }

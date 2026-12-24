@@ -106,6 +106,8 @@ import {
 import type { ServiceMailer } from '../mail/service-mailer';
 import type { UserRepo } from '../db/repos/user.repo';
 import { log } from '../log';
+import { errorPlace } from '../obs/no-text';
+import { answering } from './answer';
 
 /** The two route literals this module serves. Written out here AND inline in
  *  the `if` conditions below, for the reason ops-purchase-routes.ts states: the
@@ -278,7 +280,7 @@ function auditFirst(
       actor: input.actor,
       target: input.orderId,
       intent: input.action,
-      reason: err instanceof Error ? err.message : String(err),
+      reason: errorPlace(err),
     });
     sendJson(res, 503, {
       error: PURCHASE_NOT_RECORDED,
@@ -327,7 +329,7 @@ function auditRaceLost(
         actor: input.actor,
         target: input.orderId,
         intent: input.action,
-        reason: err instanceof Error ? err.message : String(err),
+        reason: errorPlace(err),
       },
     );
   }
@@ -386,7 +388,7 @@ async function tellBuyer(
       order_id: row.order_id,
       transport: mailer.id,
       what,
-      reason: err instanceof Error ? err.message : String(err),
+      reason: errorPlace(err),
       consequence: 'the state change STOOD; the buyer has NOT been told and must be emailed by hand',
     });
     return { sent: false, why: 'send_failed' };
@@ -421,7 +423,7 @@ export function tryHandleOpsRefundReleaseRoutes(
       return true;
     }
     const actor = who.userId;
-    void (async (): Promise<void> => {
+    answering(res, async (): Promise<void> => {
       const body = await readJsonBody(req);
       const orderId = str(body.order_id).trim();
       if (orderId === '') return refuseBadRequest(res, 'order_id required');
@@ -518,7 +520,7 @@ export function tryHandleOpsRefundReleaseRoutes(
         notice_sent: notice.sent,
         ...(notice.why === null ? {} : { notice_failed: notice.why }),
       });
-    })();
+    });
     return true;
   }
 
@@ -530,7 +532,7 @@ export function tryHandleOpsRefundReleaseRoutes(
       return true;
     }
     const actor = who.userId;
-    void (async (): Promise<void> => {
+    answering(res, async (): Promise<void> => {
       const body = await readJsonBody(req);
       const orderId = str(body.order_id).trim();
       if (orderId === '') return refuseBadRequest(res, 'order_id required');
@@ -635,7 +637,7 @@ export function tryHandleOpsRefundReleaseRoutes(
         notice_sent: notice.sent,
         ...(notice.why === null ? {} : { notice_failed: notice.why }),
       });
-    })();
+    });
     return true;
   }
 

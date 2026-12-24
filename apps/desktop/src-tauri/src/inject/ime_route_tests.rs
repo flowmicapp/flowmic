@@ -119,6 +119,37 @@ mod route_wiring {
         }
     }
 
+    /// NR-396: nothing was typed either (a box that cannot be read). The phone is told about the
+    /// paste, and not about a keyboard call that was never made.
+    #[test]
+    fn when_nothing_was_typed_either_the_paste_is_what_failed() {
+        let d = drive("See you", Some("Notepad"), &AppLearningStore::new(), failed_paste(), failed_typing());
+        assert_eq!(d.calls, vec!["paste", "sendinput"]);
+        assert_eq!((d.out.ok, d.out.error_code), (false, Some(error_codes::INJECT_CLIPBOARD_FAIL)));
+        assert!(d.out.error_message.unwrap().contains("fake sendinput failure"), "the log says why");
+    }
+
+    /// NR-396: the person went to another window while the clipboard was waited for. Nothing goes
+    /// anywhere, by neither road.
+    #[test]
+    fn when_another_window_is_in_front_before_the_first_letter_nothing_is_sent() {
+        let lost = crate::inject::clipboard_outcome::target_changed("b is in front".into());
+        for (app, calls) in [("Notepad", vec!["paste", "sendinput"]), ("cmd", vec!["sendinput"])] {
+            let d = drive("See you", Some(app), &AppLearningStore::new(), failed_paste(), lost.clone());
+            assert_eq!((d.calls, d.out.ok, d.out.error_code), (calls, false, Some(error_codes::INJECT_FOCUS_LOST)));
+        }
+    }
+
+    /// Published phones promise a retry for INJECT_TARGET_NOT_READY and make none.
+    #[test]
+    fn a_window_that_is_stuck_gets_no_letters_and_the_phone_no_promise() {
+        let stuck = || Err::<PasteOutcome, _>(InjectError::TargetNotReady("stuck".into()));
+        assert!(is_not_typed_after(&stuck()) && is_not_typed_after(&Ok(())));
+        assert!(!is_not_typed_after::<()>(&Err(InjectError::Win32(5))));
+        let out = map_routed_paste_outcome(stuck(), PasteReason::DefaultPath);
+        assert_eq!((out.ok, out.error_code), (false, Some(error_codes::INJECT_CLIPBOARD_FAIL)));
+    }
+
     #[test]
     fn plain_english_into_an_ordinary_app_pastes_and_never_types() {
         // THE FLIP, asserted through the wiring rather than at the predicate.
@@ -194,6 +225,15 @@ mod route_wiring {
             note.contains("clipboard route failed"),
             "the note names WHY typing ran after all: {note}"
         );
+    }
+
+    /// NR-396: the person changed windows while the clipboard was busy. Typed text would go there.
+    #[test]
+    fn nothing_is_typed_into_another_window() {
+        let moved = map_routed_paste_outcome(Err(InjectError::TargetChanged("b is in front".into())), PasteReason::DefaultPath);
+        let d = drive("hello", Some("Notepad"), &AppLearningStore::new(), moved, ok_out(InjectMode::SendInput));
+        assert_eq!(d.calls, vec!["paste"]);
+        assert_eq!((d.out.mode, d.out.error_code), (InjectMode::Cached, Some(error_codes::INJECT_FOCUS_LOST)));
     }
 
     #[test]

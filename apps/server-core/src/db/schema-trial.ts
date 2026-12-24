@@ -51,9 +51,9 @@
 // meter), and a second column claiming to hold the same quantity would be a
 // second answer to 「how much did this identity actually speak」 — this repo's
 // #1 defect shape, on a number that decides whether the site stops handing out
-// demos. The daily-spend read therefore JOINS 「usage_records」 (see
-// repos/trial-ledger.repo.ts 「msUsedToday」) instead, so the meter stays
-// singular and this table only records what was GRANTED.
+// demos. The meter stays singular and this table only records what was GRANTED;
+// what the whole site spoke on a day is 「trial_speech_days」 below, written by the
+// same statement pair that writes the meter (repos/usage.repo.ts 「increment」).
 //
 // ── THE TOKEN LIVES HERE, NOT IN 「users」, AND NOT AS A JWT ────────────────
 // An anonymous visitor's credential must open exactly one door: 「build me a web
@@ -205,6 +205,92 @@ CREATE TABLE IF NOT EXISTS usage_records_archive (
 CREATE INDEX IF NOT EXISTS idx_usage_records_archive_swept ON usage_records_archive(swept_at);
 `;
 
+/**
+ * How often visitors without an account used translate or organize, one row for
+ * each identity, page and UTC day (docs/rebuild/22-METERING-AND-BILLING-BASELINE.md
+ * §4.3). Written by `billing/trial-compose-gate.ts` before a call goes out.
+ *
+ * A table of its own because no existing row can be counted instead:
+ * `usage_events` is written only when FLOWMIC_USAGE_EVENTS_ENABLED is set and
+ * never for a call that ended without tokens, and `usage_records` holds sums.
+ *
+ * No foreign key to `users`: an identity is swept after 48 hours
+ * (`db/anon-cleanup.ts`), and a cascade would make the day's total for the whole
+ * site smaller while the day is still running. The repo drops such rows once
+ * their day is over. An opaque id, a day and a number; no text and no address.
+ */
+export const TRIAL_COMPOSE_CALLS_SQL = /* sql */ `
+CREATE TABLE IF NOT EXISTS trial_compose_calls (
+  trial_user_id TEXT NOT NULL,
+  -- The identity of the page whose room the call was sent from; the page's own
+  -- calls carry it twice.
+  page_user_id  TEXT NOT NULL,
+  day           TEXT NOT NULL,
+  calls         INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (trial_user_id, page_user_id, day)
+);
+CREATE INDEX IF NOT EXISTS idx_trial_compose_calls_day ON trial_compose_calls(day);
+`;
+
+/**
+ * Speech of all trial identities together, by the UTC day it was counted on: what
+ * the site-wide daily ceiling is held against (docs/rebuild/22 §4.3).
+ *
+ * It cannot be summed from `usage_records`, which keeps one row a month for each
+ * account: joined to the identities made today it misses everybody who came back
+ * from yesterday. Its one writer is `increment` in ./repos/usage.repo.ts, in the
+ * same call that moves the identity's own row, so the two cannot drift.
+ */
+export const TRIAL_SPEECH_DAYS_SQL = /* sql */ `
+CREATE TABLE IF NOT EXISTS trial_speech_days (
+  day TEXT PRIMARY KEY,
+  ms  INTEGER NOT NULL DEFAULT 0,
+  -- The part of 「ms」 spoken by identities listed in 「trial_unchecked」.
+  unchecked_ms INTEGER NOT NULL DEFAULT 0
+);
+`;
+
+/**
+ * Trial identities nobody has passed the human check for (docs/rebuild/22 §4.3,
+ * behind a switch that is off by default). A row is removed the moment a check is
+ * passed for the identity. A table of its own rather than a column of
+ * `trial_ledger`, so that with the switch off nothing is written anywhere.
+ */
+export const TRIAL_UNCHECKED_SQL = /* sql */ `
+CREATE TABLE IF NOT EXISTS trial_unchecked (
+  anon_user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  -- 1 = a page that sent no ticket, 2 = a phone such a page brought in.
+  kind         INTEGER NOT NULL
+);
+`;
+
+/**
+ * Which phones without an account paired into a trial page's room since that page
+ * last passed the human check (docs/rebuild/22 §4.3). Counted here and not off
+ * `mobile_pairings`, because the page can revoke those rows. CASCADE: it goes with
+ * the page's identity, and an ordinary account never has a row.
+ */
+export const TRIAL_ROOM_PHONES_SQL = /* sql */ `
+CREATE TABLE IF NOT EXISTS trial_room_phones (
+  page_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  device_uid   TEXT NOT NULL,
+  PRIMARY KEY (page_user_id, device_uid)
+);
+`;
+
+/**
+ * How often each trial identity pressed the button (docs/rebuild/22 §4.3). The
+ * seconds do not answer that: a press in which nothing was said costs none, and
+ * still opens a stream at the speech vendor. CASCADE: it goes with the identity,
+ * and an ordinary account never has a row.
+ */
+export const TRIAL_PRESSES_SQL = /* sql */ `
+CREATE TABLE IF NOT EXISTS trial_presses (
+  anon_user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  presses      INTEGER NOT NULL DEFAULT 0
+);
+`;
+
 // 🔴 DECLARED BEFORE `TRIAL_SQL` AND INTERPOLATED INTO IT, rather than exported
 // as a second constant for db/schema.ts to interpolate beside it. That is not a
 // style choice: `schema.ts` stands at 798 of the 800-line cap, and the six lines
@@ -304,4 +390,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_trial_ledger_token ON trial_ledger(anon_to
 -- the path nothing in this repository walked when the defect above shipped.
 ${TRIAL_ARCHIVE_SQL}
 ${USAGE_ARCHIVE_SQL}
+${TRIAL_COMPOSE_CALLS_SQL}
+${TRIAL_SPEECH_DAYS_SQL}
+${TRIAL_ROOM_PHONES_SQL}
+${TRIAL_PRESSES_SQL}
+${TRIAL_UNCHECKED_SQL}
 `;

@@ -13,9 +13,9 @@
 // ── WHY A NEW COMMAND, AND WHY IT MUST NOT BE THE INJECTION PATH ────────────
 // The capsule's existing copy goes `capsule_copy_text` → Win32 with a STRING
 // payload; a picture has no string. The injection layer does know how to put
-// a picture on the clipboard — but that path is the paste-hold / readback /
-// withdraw machinery (`clipboard_hold.rs`, `clipboard_confirm.rs`,
-// `clipboard_withdraw.rs`, `PASTE_LOCK`) whose restore race shipped a P0 in
+// a picture on the clipboard — but that path is the paste-hold / readback
+// machinery (`clipboard_owner.rs`, `clipboard_deliver.rs`,
+// `clipboard_confirm.rs`, `PASTE_LOCK`) whose restore race shipped a P0 in
 // 0.3.26 / 0.3.27. A copy button is not an injection: nothing is pasted,
 // nothing is held, nothing is read back, nothing is restored. So this command
 // owns exactly one thing — a forward write of the picture's clipboard formats —

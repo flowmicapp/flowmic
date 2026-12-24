@@ -26,6 +26,10 @@ pub const INJECT_DISPLAY_UNAVAILABLE: &str = "INJECT_DISPLAY_UNAVAILABLE";
 /// Lead decision: docs/decisions/2026-09-22-linux-inject-verdict-codes-and-no-new-history-status.md.
 /// Retain the record and stop automatic fallback; never report not-injected.
 pub const INJECT_SUBMISSION_UNCERTAIN: &str = "INJECT_SUBMISSION_UNCERTAIN";
+/// No key was sent, because the target was not ready for this one. NOTHING HERE ANSWERS IT:
+/// published phones show "will retry automatically" for it and do not retry
+/// (`inject/clipboard_outcome.rs`, `target_not_ready`). It stays known for the day they do.
+pub const INJECT_TARGET_NOT_READY: &str = "INJECT_TARGET_NOT_READY";
 /// The `SendInput` CALL itself failed — it returned 0 (the target dropped the
 /// events) or a hard Win32 error. Also ridden by a successful clipboard delivery
 /// to say 「typing was not the path used」.
@@ -219,6 +223,7 @@ pub const DESKTOP_ERROR_CODES: &[&str] = &[
     INJECT_WAYLAND_UNSUPPORTED,
     INJECT_DISPLAY_UNAVAILABLE,
     INJECT_SUBMISSION_UNCERTAIN,
+    INJECT_TARGET_NOT_READY,
     INJECT_FOCUS_LOST,
     INJECT_SENDINPUT_FAIL,
     // 2026-07-30: INJECT_NO_RECEIPT removed. It named the read-back's 「could not

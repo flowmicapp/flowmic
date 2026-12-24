@@ -62,7 +62,7 @@ interface Rig {
 /** A site-demo room: the bill lands on the demo account, the visitor's trial row rides along as the cap
  *  (`resolvePayer` branch 4, auth/metering-principal.ts). [withCap] false = the same presses by a payer with no cap. */
 function demoRig(withCap = true): Rig {
-  const db = createDbConnection({ dbPath: ':memory:', encryptionKey: KEY });
+  const db = createDbConnection({ dbPath: ':memory:', encryptionKey: KEY, now: () => NOW });
   dbs.push(db);
   db.users.insert({ id: DEMO, display_name: 'Demo', plan: 'pro' });
   db.users.insert({ id: ANON, display_name: 'Visitor', plan: 'free', anonymous: true });
