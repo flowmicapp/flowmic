@@ -12,6 +12,8 @@
 // what it parsed.
 
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { createServer, type RequestListener } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -98,6 +100,33 @@ async function sweepRoutes(server: BootstrapHandle, saas: boolean): Promise<Map<
   expect(bad.slice(0, 40), `${bad.length} failures`).toEqual([]);
   return statuses;
 }
+
+describe('the client of this file', () => {
+  const big: (typeof MALFORMED)[number] = { name: 'big', body: Buffer.alloc(4_000_000, 0x20) };
+  const against = async (handler: RequestListener): Promise<string> => {
+    const server = createServer(handler);
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    try {
+      return await send((server.address() as AddressInfo).port, 'POST', '/x', {}, big).then((a) => `answer ${a?.status}`, () => 'no answer');
+    } finally { server.closeAllConnections(); await new Promise((r) => server.close(r)); }
+  };
+  it('hears a refusal given before the body was read', async () => {
+    // What the picture route does with a phone it does not know.
+    expect(await against((req, res) => { res.once('finish', () => req.destroy()); res.writeHead(401); res.end('{}'); })).toBe('answer 401');
+    // The loss itself, on every system: under a body the connection is reset, and only a request that holds it back is answered.
+    expect(await against((req, res) => {
+      const refuse = setTimeout(() => { res.writeHead(401); res.end('{}'); }, 50);
+      req.on('data', () => { clearTimeout(refuse); req.socket.resetAndDestroy(); });
+    })).toBe('answer 401');
+  });
+  it('still says so when nobody answered', async () => {
+    expect(await Promise.all([
+      against((req) => { req.destroy(); }), // at once
+      against((req) => { req.on('data', () => req.destroy()); }), // while reading
+      against((req) => { req.resume().on('end', () => req.socket.destroy()); }), // after reading
+    ])).toEqual(['no answer', 'no answer', 'no answer']);
+  }, 30_000);
+});
 
 describe('every HTTP route answers what it cannot read', () => {
   const reached = new Set<string>();

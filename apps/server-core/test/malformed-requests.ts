@@ -55,8 +55,21 @@ export const ODD_URLS: readonly string[] = ['/%', '//', '//[', '/api/%E0%A4%A', 
 
 export interface Answer { status: number; body: string }
 
-/** One request on its own connection. A request that is cut off has no answer. */
-export function send(port: number, method: string, path: string, headers: Record<string, string>, m?: Malformed): Promise<Answer | null> {
+/** What a client gets when the other side closes while it is still sending.
+ *  Measured with this server: the first three on Windows, the first and the last
+ *  on Linux. */
+const CLOSED_WHILE_SENDING: readonly string[] = ['ECONNRESET', 'ECONNABORTED', 'ECANCELED', 'EPIPE'];
+
+/** One request on its own connection. A request that is cut off has no answer.
+ *
+ *  A route may refuse before it reads the body (http/inject-routes.ts answers
+ *  401 and closes). The system then may throw the answer away together with the
+ *  unread body: on Windows already with a body of this table, on Linux with one of
+ *  some megabytes. So when the connection closes under the body, the same request
+ *  is made once more and the body is held back: a route that refuses without
+ *  reading answers that too. One that reads first, closes without an answer, or is
+ *  gone does not, and the first error stands. */
+export async function send(port: number, method: string, path: string, headers: Record<string, string>, m?: Malformed): Promise<Answer | null> {
   const body = m === undefined ? null : Buffer.isBuffer(m.body) ? m.body : Buffer.from(m.body, 'utf8');
   const all: Record<string, string> = { ...headers, ...(body === null ? {} : { 'content-type': m!.type ?? 'application/json', 'content-length': String(body.length + (m!.cut === true ? 100 : 0)) }) };
   if (m?.cut === true) {
@@ -68,15 +81,21 @@ export function send(port: number, method: string, path: string, headers: Record
       s.on('error', () => resolve(null));
     });
   }
-  return new Promise((resolve, reject) => {
+  const once = (holdBack: boolean): Promise<Answer> => new Promise((resolve, reject) => {
     const req = http.request({ port, host: '127.0.0.1', method, path, headers: all, agent: false, timeout: 5_000 }, (res) => {
       const chunks: Buffer[] = [];
       res.on('data', (c: Buffer) => chunks.push(c));
-      res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }));
+      res.on('end', () => { resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }); if (holdBack) req.destroy(); });
       res.on('error', reject);
     });
     req.on('timeout', () => req.destroy(new Error(`no answer: ${method} ${path}`)));
     req.on('error', reject);
-    req.end(body ?? undefined);
+    if (holdBack) req.flushHeaders(); else req.end(body ?? undefined);
   });
+  try {
+    return await once(false);
+  } catch (err) {
+    if (body === null || body.length === 0 || !CLOSED_WHILE_SENDING.includes((err as NodeJS.ErrnoException).code ?? '')) throw err;
+    return once(true).catch((again: Error) => { throw new Error(`${(err as Error).message}, and without the body: ${again.message}`); });
+  }
 }

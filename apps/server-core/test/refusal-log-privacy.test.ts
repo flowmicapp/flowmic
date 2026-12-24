@@ -23,8 +23,11 @@ import { readFileSync, rmSync } from 'node:fs';
 import { inspect } from 'node:util';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const sink = vi.hoisted(() => {
-  const path = `${process.env.TMPDIR ?? '/tmp'}/flowmic-refusal-log-${process.pid}-${Date.now()}.log`;
+const sink = await vi.hoisted(async () => {
+  // The system's own directory: a Windows machine has no /tmp, the logger then
+  // gives up on its file, and every check below would read stderr only.
+  const { tmpdir } = await import('node:os');
+  const path = `${tmpdir()}/flowmic-refusal-log-${process.pid}-${Date.now()}.log`;
   process.env.FLOWMIC_LOG_PATH = path; // read once by src/log.ts, at import
   return { path };
 });
@@ -104,6 +107,8 @@ describe('the capture sees what the product writes', () => {
   it('control: a marker given to the real logger and to console is found in the file and on stderr', async () => {
     log.warn('probe', { word: WORD });
     console.error(`probe ${NUMBER}`);
+    expect(std, 'stderr').toContain(WORD);
+    expect(readFileSync(sink.path, 'utf8'), 'the log file').toContain(WORD);
     const text = await written();
     expect(text.split(WORD).length - 1).toBe(2); // the file and stderr
     expect(text).toContain(NUMBER);
