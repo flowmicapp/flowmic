@@ -24,4 +24,14 @@
 // planFeatPro/planFeatMax ones are updated to 1,000 min / 10M / 50M on that
 // repo's lane/NR-90 branch (planFeatFree's numbers did not move).
 // Previous pin: b4189d1c2d4f (2026-08-29).
-export const PLAN_LIMIT_VALUE_PIN = '3ec5f307dd24';
+//
+// Re-pinned 2026-12-28 (stt_minutes 20/1000/3000→120/1200/3600, and the new key
+// llm_tokens_in 30M/300M/900M; docs/decisions/2026-12-28-owner-plan-minutes-and-token-
+// ceilings.md). Read at re-pin time: the 9 mobile quotaRulesLine3 strings still spell
+// only the demo page's 120 seconds.
+// 🔴 The website still says the OLD minutes and has to be changed before the relay
+// with these numbers goes live. This lint no longer sees where: the planFeat*
+// strings are in @flowmic/web src/i18n/console/ now, one folder below the one it
+// reads, and the public pages take theirs from src/lib/plan-quotas.ts.
+// Previous pin: 3ec5f307dd24.
+export const PLAN_LIMIT_VALUE_PIN = '4c76c3c35908';

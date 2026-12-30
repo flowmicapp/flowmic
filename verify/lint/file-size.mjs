@@ -63,6 +63,9 @@ function isExcludedFile(relPath) {
   // splitting STRIP_EDITS into opensource-manifest-strips.mjs; splitting again
   // would scatter one ledger across three files, which is worse than long.
   if (relPath === 'scripts/opensource-manifest.mjs') return true;
+  // A published crate kept beside our own code with a few patched lines (NR-442). Its
+  // files stay as upstream cut them, so a diff against the release shows the patch only.
+  if (relPath.startsWith('apps/desktop/src-tauri/vendor/')) return true;
   if (path.basename(relPath) === 'pnpm-lock.yaml') return true;
   // WP-R2-4: the bundled sidecar payload is a generated build artifact (esbuild
   // bundle, gitignored, rebuilt by build-sidecar.mjs) — the source line-count cap

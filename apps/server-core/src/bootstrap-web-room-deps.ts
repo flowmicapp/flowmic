@@ -23,13 +23,16 @@ import type { TrialLedger } from './billing/trial-ledger';
 import type { CaptchaVerifier } from './auth/captcha';
 import { anonymousRowReader } from './auth/metering-principal';
 import type { BillingService } from './billing/billing-service';
+import { trialPayerNeeds, type TrialPayer } from './billing/trial-payer-limits';
 import type { QuotaGuard } from './billing/quota-guard';
 import { makeTrialComposeGate, type TrialComposeGate } from './billing/trial-compose-gate';
 import { composeInputSize, composeRequestArg } from './compose';
+import { COMPOSE_MAX_OUTPUT_TOKENS } from './compose/orchestrator';
 import { focusCategoryArg } from './compose/app-category';
 import { makeTrialSpeechPool, type TrialSpeechPool } from './billing/trial-speech-pool';
 import type { DbConnection } from './db/connection';
 import type { EventPayload } from '@flowmic/protocol';
+import { log } from './log';
 
 /**
  * The two things this route needs that nothing else on the http surface has.
@@ -219,6 +222,33 @@ export interface TrialLimits {
   /** Speech, all visitors together. */
   speech: SpeechTrialPool;
   ledger: TrialLedger;
+}
+
+/** A database that cannot answer now is no reason to say anything, or not to start. */
+function accountExists(users: Pick<DbConnection['users'], 'findById'>, id: string): boolean {
+  try { return users.findById(id) !== null; } catch { return true; }
+}
+
+/** The account that pays for the trial and what it needs, or undefined where no account
+ *  is named or nothing is metered. An empty id is read as in auth/metering-principal.ts
+ *  `resolvePayer`. Called once, at the start: what is wrong with the settings is said here,
+ *  without a value and without an id, and the relay starts all the same. */
+export function trialPayer(
+  config: Pick<ServerConfig, 'mode' | 'demoPayerUserId'>, users: Pick<DbConnection['users'], 'findById'>, env?: NodeJS.ProcessEnv,
+): TrialPayer | undefined {
+  const userId = (config.demoPayerUserId ?? '').trim();
+  if (config.mode !== 'saas' || userId === '') return undefined;
+  const dials = anonDialsFromEnv(env);
+  if (dials.unusable.length > 0) {
+    log.warn('website trial: a daily total is not a usable number, what was decided is in force instead', { settings: dials.unusable });
+  }
+  if (!accountExists(users, userId)) log.warn('website trial: the account that is to pay for it does not exist here, nobody can try');
+  const atLeast = trialPayerNeeds({
+    minutes: dials.dailyMinutes, composeCalls: dials.composePerDay, tokensPerCompose: COMPOSE_MAX_OUTPUT_TOKENS,
+  });
+  // Says which numbers are in force; whose they are stays out of the log.
+  log.info('website trial: the paying account is held to no less than this in a cycle', { ...atLeast, daily_minutes: dials.dailyMinutes });
+  return { userId, atLeast };
 }
 
 /** Built here because this file is where the `FLOWMIC_WEB_ANON_*` dials are read. */

@@ -2,15 +2,14 @@
 // V2-07.8a — the two new controls on the preferences page: UI language
 // (zh-CN / en) and theme (follow system / light / dark). Change-applies-
 // immediately, no save button (red line): @change calls setLocale /
-// setThemeMode directly, and notifyPrefsChanged then has the other window
-// (the capsule) re-read the shared localStorage.
+// setThemeMode directly, and sharePref then tells the other window (the capsule).
 //
 // "Follow system" deliberately does NOT exist for the language option
 // (decision 2026-07-28 Option C); it does exist for theme.
 import { computed } from 'vue';
-import { S, setLocale, UI_LOCALES, LOCALE_ENDONYM, getLocale, type UiLocale } from '../../lib/strings';
-import { getThemeMode, setThemeMode, THEME_MODES, type ThemeMode } from '../../lib/theme';
-import { notifyPrefsChanged } from '../../lib/bridge';
+import { S, setLocale, UI_LOCALES, LOCALE_ENDONYM, LOCALE_KEY, getLocale, type UiLocale } from '../../lib/strings';
+import { getThemeMode, setThemeMode, THEME_KEY, THEME_MODES, type ThemeMode } from '../../lib/theme';
+import { sharePref } from '../../lib/prefs-sync';
 
 // computed wrappers: getLocale()/getThemeMode() read module refs, so these
 // re-evaluate on a switch and the select stays honest even after a cross-window
@@ -39,14 +38,14 @@ function onLocale(ev: Event): void {
   const v = (ev.target as HTMLSelectElement).value;
   if (!(UI_LOCALES as readonly string[]).includes(v)) return;
   setLocale(v as UiLocale);
-  notifyPrefsChanged();
+  sharePref(LOCALE_KEY, v);
 }
 
 function onTheme(ev: Event): void {
   const v = (ev.target as HTMLSelectElement).value;
   if (!(THEME_MODES as readonly string[]).includes(v)) return;
   setThemeMode(v as ThemeMode);
-  notifyPrefsChanged();
+  sharePref(THEME_KEY, v);
 }
 </script>
 

@@ -25,7 +25,7 @@ describe('pool', () => {
   it('is spent when its cycle is used up, and the first press agrees', async () => {
     rig = await startTrialRig();
     const { socket } = await rig.pairPhone(await rig.openRoom(PAGE_2), PHONE);
-    rig.seedUsed(DEMO_PAYER, 20 * 60_000);
+    rig.seedUsed(DEMO_PAYER, rig.handle.billing.effectiveLimits(DEMO_PAYER).stt_minutes * 60_000);
     const lines = logged();
     const answer = await ask();
     expect(answer.status).toBe(200);

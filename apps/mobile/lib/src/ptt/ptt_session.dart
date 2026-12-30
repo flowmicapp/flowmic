@@ -43,6 +43,7 @@ import '../session/pc_busy.dart';
 import '../session/pc_presence.dart';
 import '../session/pc_presence_probe.dart';
 import '../session/presence_route.dart';
+import '../session/recovery_gate.dart' show evaluateRecoveryGate; // NR-480
 import '../session/recovery_identity.dart';
 import '../session/recording_route.dart' show kConfigSnapshotRouteEngine, routeChannelWire, stampRecordingRoute; // D-MKT-22, KL-3
 import '../session/route_engine_watch.dart'; // KL-3
@@ -77,8 +78,7 @@ import 'pair_result.dart';
 import 'pair_retire.dart';
 import 'platform_mic_permission.dart';
 
-// 800-line cap: `PairResult` moved VERBATIM to pair_result.dart (Window B3-2a),
-// re-exported so existing imports still see it.
+// 800-line cap: `PairResult` moved VERBATIM to pair_result.dart (Window B3-2a), re-exported so existing imports still see it.
 export 'pair_result.dart';
 
 // 800-line cap: the whole inbound dispatch section moved VERBATIM (see its header).
@@ -96,8 +96,7 @@ part 'ptt_reconnect_ack.dart';
 // 800-line cap (F-1/49-3): the keep-alive plumbing moved VERBATIM — see header.
 part 'ptt_wire_keepalive.dart';
 
-// 800-line cap: the capture pause/resume + fault/chunk pump moved VERBATIM —
-// see that file's header.
+// 800-line cap: the capture pause/resume + fault/chunk pump moved VERBATIM — see that file's header.
 part 'ptt_capture_pump.dart';
 
 // SEG-2: the local dead-recording edge (3 s drop grace expired while the mic
@@ -213,6 +212,7 @@ class PttSession {
           ),
           shouldReconnect: () => authValid.value,
           onReconnected: _onReconnected,
+          onTokenRefused: (String t) => noteLadderTokenRefused(this, t),
           // B4-15 — after a network change, if the original address is
           // unreachable, fall back to this PC's other address. Inert until a
           // pairing records more than one candidate, and structurally unable to
@@ -261,7 +261,7 @@ class PttSession {
     continuous = ContinuousRecording(recorderState: this.audio.state);
     wireCaptureEndedEdge(); // D-1b, body + rationale in ptt_continuous.dart
     wireContinuousTerminalErrorStop(); // RC-3, ptt_continuous.dart
-    _bindDiscardFence();
+    _bindWireHooks();
   }
 
   /// Card CR-6 — the per-sitting ceiling, armed with the number the SERVER
@@ -554,6 +554,8 @@ class PttSession {
   final _controlKeyResultCtl = StreamController<ControlKeyResult>.broadcast();
   final _focusStateCtl = StreamController<FocusState>.broadcast();
   final _autoStoppedCtl = StreamController<String>.broadcast();
+  /// NR-480 — a released press died with the line and its notice is being decided (ptt_link_loss.dart).
+  bool releasedPressVerdictPending = false;
   final _aiComposeCtl = StreamController<AiComposeEvent>.broadcast();
 
   /// GA-14 stt:refined — a LATE, better version of an utterance that already
@@ -630,9 +632,8 @@ class PttSession {
   /// being smoothed into a neighbour's copy.
   ///
   /// ⚠️ Empty string = 「this frame didn't say」 (an off-contract frame;
-  /// `reason` is required on the wire). It is NOT normalised to a default
-  /// here — that is precisely
-  /// the substitution this card removed.
+  /// `reason` is required on the wire). It is NOT normalised to a default here —
+  /// that is precisely the substitution this card removed.
   ///
   /// ⚠️ SEG-2 amendment (2026-08-11) to the fix-026 absolute above: the payload
   /// is the wire `reason` verbatim, OR one of the `local:`-prefixed values in
@@ -747,7 +748,7 @@ class PttSession {
   /// not at all — a stale watermark from an earlier span (or an earlier
   /// recording, whose seqs restart at 0) must degrade to FULL replay
   /// (duplication, deduped server-side), never to trimming unproven audio.
-  int? _reconnectAckAudioSeq;
+  int? _reconnectAckAudioSeq; bool _rejoinAccepted = false, _askedMidPress = false;
 
   /// B4-15 — the addresses the CURRENT pairing may be dialled on, as its QR
   /// declared them, in the shape the ladder dials. Written by [pair] /

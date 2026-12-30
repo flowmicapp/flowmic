@@ -114,6 +114,9 @@ export function windowHeightFor(cardHeight: number): number {
   return cardHeight + CAPSULE_CHROME;
 }
 export const JUST_INJECTED_MS = 800;
+/** "Sent to the other computer" stands longer than the other confirmations: the person
+ *  is looking at the other computer's picture, and this line is the only sign here. */
+export const SENT_OTHER_MS = 3000;
 /** spec E-5: the failure flash is held 1.5 s so the reason + fallback are readable. */
 export const INJECT_FAILED_MS = 1500;
 
@@ -125,9 +128,11 @@ export class CapsuleMorph {
   /** history drawer open — overrides the form height with with_drawer (07 §1). */
   drawerOpen = false;
 
-  /** audio:start / first interim → speaking. */
+  /** audio:start / first interim → speaking. The last confirmation is over with it:
+   *  one that stands for seconds must not come back after a short press. */
   onSpeakingStart(): void {
     this.speaking = true;
+    this.justInjectedUntil = 0;
   }
 
   /** speak ended WITHOUT an injection (e.g. empty final) — fall back to idle*. */
@@ -135,11 +140,12 @@ export class CapsuleMorph {
     this.speaking = false;
   }
 
-  /** an injection RESOLVED OK → open the 800 ms just_injected window (07 §4). */
-  onInjected(now: number): void {
+  /** an injection RESOLVED OK → open the just_injected window (07 §4): 800 ms, or
+   *  [[SENT_OTHER_MS]] for a text that went to another computer. */
+  onInjected(now: number, holdMs: number = JUST_INJECTED_MS): void {
     this.speaking = false;
     this.injectFailedUntil = 0; // mutually exclusive with a failure flash
-    this.justInjectedUntil = now + JUST_INJECTED_MS;
+    this.justInjectedUntil = now + holdMs;
   }
 
   /** an injection did NOT deliver (ok=false: hard fail OR cached) → open the
@@ -173,7 +179,7 @@ export class CapsuleMorph {
     return windowHeightFor(CAPSULE_HEIGHT[this.state(now)]);
   }
 
-  /** 07 §4: click-through (set_ignore_cursor_events) ONLY during the 800 ms
+  /** 07 §4: click-through (set_ignore_cursor_events) ONLY during the
    *  just_injected window — the capsule must never eat a click the rest of the
    *  time, and must never block the target during the injected flash. The
    *  inject_failed flash is NOT click-through: the user should be able to read /

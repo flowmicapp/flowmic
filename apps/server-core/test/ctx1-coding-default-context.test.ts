@@ -22,6 +22,9 @@
 //      `delivered: engineId === 'funasr' && …` (via terminologyTraceFields) ⇒ trace cases red;
 //   ⑤ terminology-context.ts: default terms first ⇒ the user-priority case red.
 
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Socket } from 'socket.io';
 import type { SttEngineId } from '@flowmic/protocol';
@@ -71,7 +74,7 @@ import { makeSttOrchestratorFactory, sonioxDefaultTermsFor } from '../src/stt/en
 import { AudioSession } from '../src/stt/audio/session';
 import { assembleSonioxContext, buildSonioxContext } from '../src/stt/terminology-context';
 import { terminologyTraceFields, terminologyDestinationFor } from '../src/stt/terminology-destination';
-import { CODING_DEFAULT_TERMS, CODING_DEFAULT_TERMS_CAP } from '../src/stt/coding-terms';
+import { CODING_DEFAULT_TERMS, CODING_DEFAULT_TERMS_CAP, CODING_DEFAULT_TERMS_ENGLISH } from '../src/stt/coding-terms';
 import { appCategoryFor } from '../src/compose/app-category';
 import { log } from '../src/log';
 import type { QuotaGuard } from '../src/billing/quota-guard';
@@ -137,6 +140,47 @@ describe('assembleSonioxContext — the default list after the user', () => {
   });
 });
 
+// Card SONIOX-VOCAB (2026-12-26): the vendor bills this list on every request, and
+// on English its first 50 entries do as much as all 150. Reverse controls:
+// `sonioxDefaultTermsFor` without the language ⇒ the English rows red; the tag
+// compared whole ⇒ `en-US` red; 50 for everyone ⇒ the other languages red; the 50
+// read as the total of both lists ⇒ the own-terms row red.
+describe('how much of the coding default a session language gets', () => {
+  const termsIn = (context: unknown): string[] => String(context).slice(String(context).indexOf(':') + 1).split(', ').map((t) => t.trim());
+  const send = (language: string, mine: string[] = []): unknown => {
+    const db = freshDb();
+    if (mine.length > 0) userTerms(db, mine);
+    makeSttOrchestratorFactory({ settings: db.settings, mode: 'saas' })(new AudioSession(), language, U, undefined, { settings: db.settings, appCategory: 'coding' });
+    return lastCfg().context;
+  };
+
+  it('English ⇒ the first 50, from the front of the list', () => {
+    for (const language of ['en', 'en-US', 'EN_gb']) {
+      expect(termsIn(send(language)), language).toEqual(CODING_DEFAULT_TERMS.slice(0, 50));
+    }
+  });
+
+  it('every other language, and none known ⇒ all 150', () => {
+    for (const language of ['zh', 'zh-CN', 'ja', 'de', 'eng', '*', '']) {
+      expect(termsIn(send(language)), language).toHaveLength(150);
+    }
+    expect(sonioxDefaultTermsFor('coding')!.terms).toHaveLength(150);
+  });
+
+  it('a user\'s own terms come first and are all sent; the defaults follow, up to 150 together', () => {
+    const own = (n: number): string[] => Array.from({ length: n }, (_, i) => `Mine${i}`);
+    for (const [language, mine, defaults] of [
+      ['en', 0, 50], ['en', 20, 50], ['en', 60, 50], ['en', 120, 30], ['en', 160, 0],
+      ['zh', 0, 150], ['zh', 20, 130], ['zh', 60, 90], ['zh', 120, 30],
+    ] as const) {
+      const list = [...own(mine), ...CODING_DEFAULT_TERMS.slice(0, defaults)];
+      expect(termsIn(assembleSonioxContext(own(mine), sonioxDefaultTermsFor('coding', language)).context), `${language}, ${mine} of their own`).toEqual(list);
+      // and what a session is sent; a scenario card holds at most 100 terms, more than that comes from term packs
+      if (mine <= 100) expect(termsIn(send(language, own(mine))), `${language}, ${mine} of their own, sent`).toEqual(list);
+    }
+  });
+});
+
 describe('makeSttOrchestratorFactory — which engine is told', () => {
   const build = (db: DbConnection, appCategory?: 'coding' | 'email') => {
     const f = makeSttOrchestratorFactory({ settings: db.settings, mode: 'saas' });
@@ -156,7 +200,7 @@ describe('makeSttOrchestratorFactory — which engine is told', () => {
       build(db, 'coding');
       const lines = infos.mock.calls.filter((c) => c[0] === 'stt.soniox context');
       expect(lines).toHaveLength(1);
-      expect(lines[0]![1]).toMatchObject({ source: 'both', user_terms: 1, default_terms: CODING_DEFAULT_TERMS_CAP - 1 });
+      expect(lines[0]![1]).toMatchObject({ source: 'both', user_terms: 1, default_terms: CODING_DEFAULT_TERMS_ENGLISH }); // an English session (`build`)
       const text = JSON.stringify(lines[0]);
       expect(text).not.toContain('Zyxwvutsrq');
       for (const t of CODING_DEFAULT_TERMS) expect(text, t).not.toContain(`"${t}`);
@@ -184,14 +228,15 @@ describe('makeSttOrchestratorFactory — which engine is told', () => {
 
 describe('makeSttSessionFactory — the room\'s focused app reaches the engine', () => {
   const guard: QuotaGuard = { ensureQuota() {}, remainingSttMs: () => Infinity, continuousCapMs: () => Infinity };
-  function startIn(processName: string | null): Record<string, unknown> {
+  function startIn(processName: string | null, sourceLang = 'en', routings: Routing[] = []): Record<string, unknown> {
     const db = freshDb();
+    if (routings.length > 0) db.settings.write(U, 'stt.routings', routings); // the trace names the engine off the stored rows
     userTerms(db, ['FlowMic']);
     const store = new RoomStore<Socket>();
     if (processName !== null) store.setFocusProcess('room-1', processName);
     const factory = makeSttSessionFactory({ settings: db.settings, mode: 'standalone', store, quota: guard });
     const socket = { id: 'phone', data: { roomUuid: 'room-1', auth: { kind: 'mobile', userId: U, deviceId: 'pc-1' } }, emit: () => true } as unknown as Socket;
-    factory(socket, { userId: U, mode: 'realtime', delivery: 'none', sourceLang: 'en', onComplete: () => {} });
+    factory(socket, { userId: U, mode: 'realtime', delivery: 'none', sourceLang, onComplete: () => {} });
     return lastCfg();
   }
 
@@ -201,6 +246,25 @@ describe('makeSttSessionFactory — the room\'s focused app reaches the engine',
     expect(ctx).toContain('FlowMic');
     expect(ctx).toContain('Claude Code');
     expect(ctx.indexOf('FlowMic')).toBeLessThan(ctx.indexOf('Claude Code'));
+  });
+
+  // The trace is assembled by a second call (engine/stt-factory.ts, the `hotwords`
+  // record), so it could be told a different language than the engine was.
+  it('the pipeline trace reports the list that was sent, in the session\'s language', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'flowmic-ctx1-'));
+    try {
+      for (const [language, defaults] of [['en', 50], ['zh', 149]] as const) { // plus the user's one term
+        const file = path.join(dir, `${language}.jsonl`);
+        vi.stubEnv('FLOWMIC_TRACE_PIPELINE', '1');
+        vi.stubEnv('FLOWMIC_TRACE_PATH', file);
+        const sent = String(startIn('Code', language, [route()]).context);
+        const line = readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>).find((l) => l.stage === 'hotwords');
+        expect(line, language).toMatchObject({ context_default_terms: defaults, context_user_terms: 1, context_chars: sent.length });
+      }
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('the closed process table covers the common editors and terminals (case-insensitive)', () => {

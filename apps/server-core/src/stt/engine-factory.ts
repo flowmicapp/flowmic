@@ -23,18 +23,19 @@ import type { SettingRow, SettingsRepo } from '../db/repos/settings.repo';
 import { isByokEnabled } from '../settings/byok';
 import { isSeedMarked } from '../settings/provenance';
 import { resolveReplacementRules } from '../compose/scenario-context';
-import type { SttEngine, SttEngineConfig } from './engines/base';
+import type { EngineOpenOptions, SttEngine, SttEngineConfig } from './engines/base';
 import { SttEngineError, unexpectedCloseError } from './engines/base';
 import {
   configFromRouting, selectRoutingWithSource, SttConfigMissingError,
   type EngineFactory, type Routing, type SelectedRouting,
 } from './engine-router';
 import { makePoolManagedDefault } from './pool-routing';
+import { RecordingFailover } from './recording-failover';
 import { isStreamingEngine } from './streaming-engines';
 import { buildHotwords, type SttDictionaryEntry } from './hotwords';
 import { assembleSonioxContext, dictationContextTerms, type SonioxContextAssembly, type SonioxDefaultTerms } from './terminology-context';
 import { terminologyDestinationFor } from './terminology-destination';
-import { CODING_DEFAULT_TERMS_CAP, categoryDefaultTerms } from './coding-terms';
+import { CODING_DEFAULT_TERMS_CAP, categoryDefaultTerms, defaultTermsForLanguage } from './coding-terms';
 import type { AppCategory } from '../compose/app-category';
 import { log } from '../log';
 import { resolveSttFaultStallMs, withSttFaultStall } from './fault-stall';
@@ -42,7 +43,8 @@ import { SttEngineOrchestrator } from './orchestrator-core';
 import { DEFAULT_ENGINE_IDLE_HANGUP_MS, PRESS_ENGINE_IDLE_HANGUP_MS, spawnTimeoutForEngine, type OrchestratorOptions } from './orchestrator-types';
 import type { AudioSession } from './audio/session';
 import type { VadGate } from './vad-gate';
-import { catalogCanServe } from './sherpa/model-catalog';
+import { localEngineCanServe } from './sherpa/model-resolve';
+import { noteLocalSpokenLanguage } from './sherpa/last-spoken';
 import { FunasrEngine } from './engines/funasr';
 import { DEEPGRAM_WS_BASE, DeepgramEngine } from './engines/deepgram';
 import { OpenAiRealtimeEngine, REALTIME_BASE_URL } from './engines/openai-realtime';
@@ -51,6 +53,7 @@ import { CustomOpenAiCompatibleEngine } from './engines/custom-openai-compatible
 import { FunspeechHttpEngine } from './engines/funspeech-http';
 import { SherpaLocalEngine } from './engines/sherpa-local';
 import { DialRefusedError, DialUnresolvedError, PinnedEndpoint, dialRoleForMode, type DialCheckOptions } from '../net/endpoint-dial';
+import { boundedAnswer, ENGINE_ANSWER_MAX_BYTES } from './engine-text-limit';
 
 /** Module specifier for the PRIVATE cloud-STT adapters (H6/P2). Held in a
  *  variable, and loaded through `createRequire`, for one specific reason:
@@ -136,7 +139,7 @@ export const defaultEngineFactory: EngineFactory = (
   // NR-15: a pinned dial (user endpoint on the relay) becomes each engine's own
   // connect/fetch seam; no engine sees the field itself.
   const { dial, ...cfg } = withDial;
-  const ws = dial ? { connect: dial.connectWs as never } : {};
+  const ws = dial ? { connect: ((url: string, options?: { headers?: Record<string, string> }) => dial.connectWs(url, { ...options, maxPayload: ENGINE_ANSWER_MAX_BYTES })) as never } : {};
   const http = dial ? { fetch: sttDialFetch(dial) } : {};
   switch (id) {
     case 'funasr':                   return new FunasrEngine(cfg, ws);
@@ -183,7 +186,9 @@ export const defaultEngineFactory: EngineFactory = (
       // action (model-resolve.ts) — "not downloaded yet" and "physically
       // cannot" are two facts with two codes, and this line only owns the
       // second one.
-      if (!catalogCanServe(cfg.language)) {
+      // LANG-MATCH (06 §3.1 ②): a language the choice table marks as having no
+      // good model is refused here too, unless the user picked one by hand.
+      if (!localEngineCanServe(cfg.language)) {
         throw new SttConfigMissingError(cfg.language, 'STT_LANGUAGE_UNSUPPORTED');
       }
       return new SherpaLocalEngine(cfg);
@@ -231,7 +236,7 @@ function settingRefusal(err: DialRefusedError): SttEngineError {
 function sttDialFetch(dial: PinnedEndpoint): typeof globalThis.fetch {
   return (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     try {
-      return await dial.fetch(input, init);
+      return boundedAnswer(await dial.fetch(input, init));
     } catch (err) {
       throw err instanceof DialRefusedError ? settingRefusal(err) : err;
     }
@@ -253,7 +258,7 @@ export function userDialTarget(id: SttEngineId, endpoint: string | undefined): s
 }
 
 function guardOpen(engine: SttEngine, dial: PinnedEndpoint): SttEngine {
-  const open = async (): Promise<void> => {
+  const open = async (opts?: EngineOpenOptions): Promise<void> => {
     const v = await dial.verdict();
     if (!v.ok) {
       throw v.kind === 'refused'
@@ -261,7 +266,7 @@ function guardOpen(engine: SttEngine, dial: PinnedEndpoint): SttEngine {
         : new SttEngineError('STT_NETWORK_DROP', `own STT engine endpoint could not be resolved: ${v.reason}`, true);
     }
     try {
-      await engine.open?.();
+      await engine.open?.(opts);
     } catch (err) {
       // A refusal raised by the dial itself (a host other than the checked one,
       // a literal address outside the role) is the same setting problem as a
@@ -409,7 +414,10 @@ function withSonioxContext(inner: EngineFactory, assembly: SonioxContextAssembly
     // card CTX-1 — the forensic answer to "what was this Soniox leg told":
     // which list(s) and how big, NEVER the terms (they are the user's words).
     // Once per spawned leg (start / soft segment / reconnect), the same cadence
-    // as `stt.pool selected a route`. `none` is logged too: "nothing was sent"
+    // as `stt.pool selected a route`. It says what the leg WILL be told: the start
+    // request goes out on the leg's first voiced audio (`orchestrator-spawn.ts`
+    // `openLeg`), so a leg that heard no voice has this line and told the vendor
+    // nothing. `none` is logged too: "nothing was sent"
     // is the production default and must be distinguishable from "not logged".
     log.info('stt.soniox context', {
       source: assembly.source,
@@ -424,9 +432,11 @@ function withSonioxContext(inner: EngineFactory, assembly: SonioxContextAssembly
 }
 
 /** Card CTX-1 — the category default list for the recognizer, or undefined.
- *  Only `coding` has one; email/chat/unknown get exactly the pre-CTX-1 frame. */
-export function sonioxDefaultTermsFor(category: AppCategory | undefined): SonioxDefaultTerms | undefined {
-  const terms = categoryDefaultTerms(category);
+ *  Only `coding` has one; email/chat/unknown get exactly the pre-CTX-1 frame.
+ *  [language] is the session's: it decides how much of the list may be sent
+ *  (`defaultTermsForLanguage`), never which terms come first. */
+export function sonioxDefaultTermsFor(category: AppCategory | undefined, language?: string): SonioxDefaultTerms | undefined {
+  const terms = defaultTermsForLanguage(categoryDefaultTerms(category), language);
   return terms.length > 0
     ? { category: 'coding', terms, cap: CODING_DEFAULT_TERMS_CAP }
     : undefined;
@@ -441,7 +451,7 @@ export function assembleSessionSonioxContext(
 ): SonioxContextAssembly {
   return assembleSonioxContext(
     resolveReplacementRules(settings, userId).map((r) => r.canonical),
-    sonioxDefaultTermsFor(category),
+    sonioxDefaultTermsFor(category, language),
     dictationContextTerms(language), // card ML-2: Japanese sessions only
   );
 }
@@ -632,7 +642,11 @@ export function makeSttOrchestratorFactory(
         pooled?.noRouteFor(language) === true ? 'STT_POOL_NO_ROUTE' : 'STT_CONFIG_MISSING',
       );
     }
+    // LANG-MATCH (06 §3.1 ⑥): a real recording, and before any engine can refuse it.
+    if (selected.routing.engine_id === 'sherpa-local') noteLocalSpokenLanguage(language);
     const isByok = resolveByok(selected);
+    // card STT-FAILOVER — only a recording on OUR route may change route; a user's own row and a seed row never do.
+    const failover = selected.source === 'managed-default' && pooled?.failover ? new RecordingFailover(pooled.failover, language) : null;
     const gated = vad !== undefined && !isByok && isStreamingEngine(selected.routing.engine_id);
     // 🔴 card RT-2 — `gated` is ALSO the answer to "is this leg billed by the
     // second", and both consequences hang off it here rather than being
@@ -662,6 +676,7 @@ export function makeSttOrchestratorFactory(
       // card RC-1 — the long-recording ladder; the ONE production writer of this option. Strictly `true`:
       // anything else is push-to-talk, which is what an old phone (no field) must get.
       ...(overrides?.continuous === true ? { reconnectUnbounded: true, continuous: true } : {}), // RC-E: `continuous` too
+      ...(failover !== null ? { failover } : {}),
       ...(overrides?.recoveryLeg === true ? { seamRepair: false as const } : {}), // card SEAM-2 F2 (a long recording is gated by `continuous`)
     };
     // NR-15: same selection as `makeEngineRouter().pickEngine`, but holding the
@@ -669,13 +684,15 @@ export function makeSttOrchestratorFactory(
     // Seed rows and the managed default are operator configuration and dial as before.
     const dialRole = dialRoleForMode(deps.mode);
     const userDial = { ...(deps.endpointDial ?? {}), role: dialRole };
+    const localModel = { current: null }; // LANG-MATCH: one per recording — SttEngineConfig.local_model
     const orchestrator = new SttEngineOrchestrator(
       session,
       () => {
-        const leg = selectRoutingWithSource(language, routings, managedDefault);
+        const leg = selectRoutingWithSource(language, routings, failover?.routeForLeg ?? managedDefault);
         if (!leg) throw new SttConfigMissingError(language);
         const legFactory = dialRole === 'relay' && leg.source === 'user' ? withUserEndpointDial(factory, userDial) : factory;
-        return legFactory(leg.routing.engine_id, configFromRouting(leg.routing, language));
+        const cfg = configFromRouting(leg.routing, language);
+        return legFactory(leg.routing.engine_id, cfg.id === 'sherpa-local' ? { ...cfg, local_model: localModel } : cfg);
       },
       options,
     );

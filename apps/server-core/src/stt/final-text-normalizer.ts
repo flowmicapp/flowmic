@@ -62,10 +62,17 @@ function compactWhitespace(text: string): string {
   return out;
 }
 
+// Card V6-SEAM-B (book 06 §5, 2026-12-26): 额 is also an ordinary character (金额, 额度, 额外, 余额), so it is a
+// hesitation only where it stands alone: a line start, a mark or another hesitation sound on its left, AND on its
+// right a mark, a space, the line end, another hesitation sound, or an opening no 额-word continues with.
+// Anything else keeps it: a hesitation left in is better than a damaged word.
+const LONE_E = /(?:[，,、]\s*|(?<=^\s*|[。.！!？?；;：:…—呃嗯啊]\s*))额+(?=[，,、。.！!？?；;：:…—呃嗯啊\s]|$|[我你您他她它咱这那]|今天|明天|昨天|就是|然后|因为|所以|但是)(?:\s*[，,、])?/gu;
+
 function stripDisfluencies(text: string): string {
-  let out = text;
-  out = out.replace(/^(?:[，,、\s]*(?:呃+|嗯+|额+|啊+))+[，,、\s]*/u, '');
-  out = out.replace(/(?:[，,、]\s*)?(?:呃+|嗯+|额+|啊+)(?:\s*[，,、])?/gu, '');
+  let out = text.replace(LONE_E, '');
+  // 呃逆 (hiccups, the medical word) is the one written word found that starts or ends with one of the other three.
+  out = out.replace(/^(?:[，,、\s]*(?:呃+(?!逆)|嗯+|啊+))+[，,、\s]*/u, '');
+  out = out.replace(/(?:[，,、]\s*)?(?:呃+(?!逆)|嗯+|啊+)(?:\s*[，,、])?/gu, '');
   out = out.replace(/第([一二三四五六七八九十\d]+)个的话呢就是/gu, '第$1个，');
   out = out.replace(/(接下来|然后)(?:的话)?呢?就是/gu, '$1');
   out = out.replace(/的话呢/gu, '');

@@ -81,11 +81,18 @@ export interface LivenessOptions {
   settleMs?: number;
   /** Ceiling for `open()` itself. */
   openTimeoutMs?: number;
+  /** card STT-FAILOVER — also hand it {@link PROBE_AUDIO_MS} of silence, end the stream, and require an ANSWER within this many ms: a service
+   *  that takes the connection and then says nothing passes every check above. Only for an engine that reports a
+   *  processed position (`SttEngine.ackedAudioMs`), which moves through silence; the others keep the settle window. */
+  answerWithinMs?: number;
   now?: () => number;
 }
 
 const DEFAULT_SETTLE_MS = 900;
 const DEFAULT_OPEN_TIMEOUT_MS = 8_000;
+const PROBE_AUDIO_MS = 1_200;
+/** 16 kHz mono s16le, i.e. `tuning-env.ts` PCM_BYTES_PER_MS; importing it here would close an import cycle (`circular` lint). */
+const PROBE_AUDIO_BYTES = PROBE_AUDIO_MS * 32;
 
 function messageOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -140,9 +147,18 @@ export async function probeRouteLiveness(
     // 🔴 THE SETTLE WINDOW. Skipped for non-streaming engines: they have no
     // persistent session to say anything in band, and waiting would only make
     // startup slower. Exits early the moment an error lands.
-    if (isStreamingEngine(routing.engine_id) && settleMs > 0) {
+    if (opts.answerWithinMs !== undefined && typeof engine.ackedAudioMs === 'number') {
+      engine.push(Buffer.alloc(PROBE_AUDIO_BYTES), 0);
+      // And say that is all, as every release does: a service answers its end of stream, whatever it thinks of silence.
+      void engine.flush().catch(() => { /* the position below is the verdict */ });
+      const until = now() + opts.answerWithinMs;
+      while (seen === null && engine.ackedAudioMs === 0) {
+        if (now() >= until) throw new SttEngineError('STT_ENGINE_TIMEOUT', `no answer to ${PROBE_AUDIO_MS} ms of audio within ${opts.answerWithinMs} ms`, true);
+        await new Promise((r) => setTimeout(r, 25));
+      }
+    } else if (isStreamingEngine(routing.engine_id) && settleMs > 0) {
       await new Promise<void>((resolve) => {
-        const done = setTimeout(resolve, settleMs);
+        const done = setTimeout(() => { clearInterval(poll); resolve(); }, settleMs);
         done.unref?.();
         const poll = setInterval(() => {
           if (seen !== null) { clearTimeout(done); clearInterval(poll); resolve(); }

@@ -13,6 +13,7 @@
 // {@link openLeg} at the exact point this block used to sit.
 
 import { isLocalModelEngine, type EngineSubscriber } from './orchestrator-types';
+import type { OpeningLimits } from './opening-limits';
 import { SupersededLegError, type EngineSessionReconnectLadder } from './engine-session';
 
 /** What the open step reads and writes on the orchestrator. Satisfied by passing
@@ -22,9 +23,13 @@ export interface SpawnOpenHost {
   engineOpening: boolean;
   spawnGeneration: number;
   readonly ladder: EngineSessionReconnectLadder;
+  /** What `start()` races the cold open against. */
+  readonly openingLimits: OpeningLimits | null;
   closeEngine(): Promise<void>;
   emit(event: 'engine-status', payload: { provider: string; status: 'loading' }): boolean;
 }
+
+const LOADING_BEAT_MS = 5_000;
 
 /** The open step of `spawnEngine` (orchestrator-core.ts), moved VERBATIM. */
 export async function openLeg(host: SpawnOpenHost, engine: EngineSubscriber, coldOpen: boolean): Promise<void> {
@@ -45,8 +50,17 @@ export async function openLeg(host: SpawnOpenHost, engine: EngineSubscriber, col
     // On failure the cold-open catch in `start()` emits `failed`, so every
     // `loading` is closed by exactly one of the two (pinned in
     // test/stt-local-cold-open-loading.test.ts).
+    // Repeated while it lasts (06 §3.1 ⑧): the phone gives up after 15 s without
+    // any frame, and the largest packs need longer than that on slow computers.
+    // Never past the limit: `start()` has said `failed` by then, and a `loading`
+    // after it would be a state nothing closes.
+    const limits = coldOpen ? host.openingLimits : null;
+    let loadingBeat: ReturnType<typeof setInterval> | null = null;
     if (coldOpen && isLocalModelEngine(engine.id)) {
-      host.emit('engine-status', { provider: engine.id, status: 'loading' });
+      const say = (): void => { host.emit('engine-status', { provider: engine.id, status: 'loading' }); };
+      say();
+      loadingBeat = setInterval(() => { if (limits?.isOver !== true) say(); }, LOADING_BEAT_MS);
+      loadingBeat.unref();
     }
     host.engineOpening = true;
     // 🔴 NR-96 — attempt-generation guard. A spawn raced by `raceSpawnTimeout`
@@ -59,7 +73,10 @@ export async function openLeg(host: SpawnOpenHost, engine: EngineSubscriber, col
     // Pinned by test/engine-reconnect-stale-spawn.test.ts.
     const generation = ++host.spawnGeneration;
     try {
-      await engine.open();
+      // card SONIOX-VOCAB — connect now, start on the first voiced audio (book 06 §2). Every leg is born through
+      // this line, and this is the only caller that asks for it: `startStream` is called where voice is handed over
+      // (`orchestrator-core.ts` `pushChunk`, `orchestrator-replay.ts` `feedReplayBufferTail`).
+      await engine.open({ holdStart: true, ...(limits !== null ? { onPhase: limits.enter } : {}) });
     } catch (err) {
       // card RC-1 — still OUR leg ⇒ a real refusal: close it, hand the error on. Not ours any more (somebody
       // closed or replaced it while it opened) ⇒ not a failure at all; see SupersededLegError.
@@ -67,6 +84,7 @@ export async function openLeg(host: SpawnOpenHost, engine: EngineSubscriber, col
       await host.closeEngine();
       throw err;
     } finally {
+      if (loadingBeat !== null) clearInterval(loadingBeat);
       if (generation === host.spawnGeneration) host.engineOpening = false;
     }
     // 🔴 card RC-7 — a leg that finished opening AFTER it was superseded or AFTER the ladder gave up must not

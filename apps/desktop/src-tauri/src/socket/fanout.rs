@@ -127,6 +127,39 @@ pub(in crate::socket) fn on_forward_speaking(
     })
 }
 
+/// `stt:engine-status`, forwarded like [`on_forward`]; a status that says the utterance
+/// is still being worked on also keeps the SPEAKING lock. Without this the lock was let
+/// go 32 s after the release while a slow model loaded, and the text that came later went
+/// to whatever window was in front by then.
+pub(in crate::socket) fn on_forward_engine_status(
+    builder: ClientBuilder,
+    event: &'static str,
+    channel: &'static str,
+    bridge: Option<BridgeSink>,
+    primary: PrimaryGate,
+    liveness: crate::socket::speak_liveness::SpeakLiveness,
+) -> ClientBuilder {
+    builder.on(event, move |payload, _socket| {
+        note_engine_at_work(&payload, &liveness);
+        if !primary.open() {
+            return;
+        }
+        if let Payload::Text(vals) = payload {
+            if let Some(v) = wire::first_arg(&vals) {
+                bridge::forward(&bridge, channel, v.clone());
+            }
+        }
+    })
+}
+
+fn note_engine_at_work(payload: &Payload, liveness: &crate::socket::speak_liveness::SpeakLiveness) {
+    let Payload::Text(vals) = payload else { return };
+    let status = wire::first_arg(vals).and_then(|v| v.get("status")).and_then(|s| s.as_str());
+    if status.is_some_and(crate::socket::speak_liveness::engine_at_work) {
+        liveness.signal();
+    }
+}
+
 /// F-1 (2026-09-04) — as [`on_forward_speaking`], plus ONE more observation: was
 /// this utterance's closing final EMPTY?
 ///
@@ -257,7 +290,9 @@ pub(in crate::socket) fn on_capsule_audio_edges(
             // in `speaking_watchdog_tick`, and it still cannot happen for an
             // utterance that produced text. Recorded before the primary gate for the
             // same reason the liveness signal is (see `on_forward_final`).
-            empty_final.note_audio_stop();
+            // NR-360 — except when the frame says the recording is void (`discard`):
+            // then no final follows, and the latch may release on that alone.
+            empty_final.note_audio_stop(audio_stop_discards(&payload));
             if !g_s.open() {
                 return;
             }
@@ -266,7 +301,7 @@ pub(in crate::socket) fn on_capsule_audio_edges(
                     bridge::forward(&br_s, bridge::channel::AUDIO_STOP, v.clone());
                 }
             }
-            eprintln!("[flowmic] audio:stop → speak ended (lock retained until inject resolves/watchdog)");
+            eprintln!("[flowmic] audio:stop → speak ended (lock retained until inject resolves/watchdog/discard)");
         })
     };
     let builder = on_forward(
@@ -285,9 +320,47 @@ pub(in crate::socket) fn on_capsule_audio_edges(
     )
 }
 
+/// NR-360 — does this `audio:stop` say the recording is VOID? Only a literal
+/// `discard: true` does: absent, `false` or any other shape is an ordinary release,
+/// whose final is still coming and whose lock stays with the inject path (ruling 2).
+fn audio_stop_discards(payload: &Payload) -> bool {
+    let Payload::Text(vals) = payload else { return false };
+    wire::first_arg(vals)
+        .and_then(|v| v.get("discard"))
+        .and_then(|d| d.as_bool())
+        .unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_literal_discard_true_voids_the_recording() {
+        use serde_json::json;
+        let said = |v| audio_stop_discards(&Payload::Text(vec![v]));
+        assert!(said(json!({ "discard": true })));
+        for ordinary in [json!({}), json!({ "discard": false }), json!({ "discard": "true" }), json!(null)] {
+            assert!(!said(ordinary.clone()), "{ordinary} is an ordinary release");
+        }
+        assert!(!audio_stop_discards(&Payload::Text(vec![])));
+    }
+
+    /// Which statuses count is `speak_liveness.rs`'s; here: the frame is read at all.
+    #[test]
+    fn a_model_that_loads_keeps_the_speaking_lock() {
+        use crate::socket::speak_liveness::SpeakLiveness;
+        let says = |status: &str| {
+            let life = SpeakLiveness::new();
+            let frame = serde_json::json!({ "provider": "sherpa-local", "status": status });
+            note_engine_at_work(&Payload::Text(vec![frame]), &life);
+            life.last().is_some()
+        };
+        assert!(says("loading"));
+        assert!(says("ready"));
+        assert!(!says("reconnecting"));
+        assert!(!says("failed"));
+    }
 
     /// owner 2026-07-30 ① — the TIMELINE forward takes NO gate, and the capsule-facing
     /// one still does.

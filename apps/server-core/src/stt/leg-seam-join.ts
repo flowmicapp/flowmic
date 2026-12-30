@@ -32,6 +32,14 @@
 //   · otherwise (two spaced-script characters touching, e.g. "Kubernetes." + "And") ⇒ one space.
 //     A "." / "!" / "?" is KEPT (a 3 s pause is often a real sentence end).
 
+/** card STT-FAILOVER — the join where the words both legs heard were taken out by TIME. Both services may have written
+ *  the mark between the last old word and the first new one, and a mark is not a word anybody said twice: keep one. */
+export function joinWhereTimeCut(left: string, right: string): string {
+  return joinAtLegSeam(left, ENDS_WITH_MARK.test(left) ? right.replace(STARTS_WITH_MARKS, '') : right);
+}
+const ENDS_WITH_MARK = /[.,!?;:、。，！？；：…]\s*$/u;
+const STARTS_WITH_MARKS = /^\s*[.,!?;:、。，！？；：…]+/u;
+
 /** Scripts written without spaces between words, plus CJK punctuation (U+3000–303F) and
  *  half/full-width forms (U+FF00–FFEF, which holds "，" "！" "？" "："). */
 const SPACELESS = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}　-〿＀-￯]/u;

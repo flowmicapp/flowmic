@@ -175,7 +175,7 @@ describe('🔴 wireNodeRuntime — the check really is wired into the boot path,
           db: { usage: {}, usageEvents: {}, raw: {} } as never,
           config: { mode: 'standalone', usageEventsEnabled: false } as never,
           log: { info: () => {}, warn: () => {}, error: () => {} },
-          periodKeyFor: () => 'p',
+          periodKeyFor: () => 'p', noteTokensSent: () => {},
         });
       } finally {
         for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];

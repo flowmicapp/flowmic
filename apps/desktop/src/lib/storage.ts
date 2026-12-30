@@ -15,8 +15,17 @@
 
 import type { ReportingKvStore } from './types';
 
+/** What the other window said it changed (prefs-sync.ts). It is newer than anything this
+ *  process may still read from the store, until this window writes the key itself. */
+const followed = new Map<string, string>();
+export function followOtherWindow(key: string, value: string): void {
+  followed.set(key, value);
+}
+
 export const localKv: ReportingKvStore = {
   get(key) {
+    const said = followed.get(key);
+    if (said !== undefined) return said;
     try {
       return localStorage.getItem(key);
     } catch {
@@ -24,6 +33,7 @@ export const localKv: ReportingKvStore = {
     }
   },
   set(key, value) {
+    followed.delete(key);
     try {
       localStorage.setItem(key, value);
       return true;

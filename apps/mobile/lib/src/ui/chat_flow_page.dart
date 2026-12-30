@@ -28,7 +28,7 @@ import 'dart:typed_data' show Uint8List;
 import '../audio/continuous_offer.dart';
 import '../auth/cloud_summary_controller.dart' show CloudSummaryController;
 import '../float/float_surface.dart';
-import '../ptt/ptt_session.dart' show PttSession, PttSessionContinuous;
+import '../ptt/ptt_session.dart' show PttSession, PttSessionAuth, PttSessionContinuous;
 import '../session/chat_controller.dart';
 import '../session/compose_gate.dart';
 import '../session/image_clipboard.dart';
@@ -68,6 +68,7 @@ import 'chat_banner_sources.dart';
 import 'chat_header.dart';
 import 'chat_article_tile.dart';
 import 'chat_message_tile.dart';
+import 'chat_page_column.dart';
 import 'chat_retry_targets.dart';
 import 'chat_timeline_faces.dart';
 import 'compose_band.dart';
@@ -84,6 +85,7 @@ import 'image_transfer_bar.dart';
 import 'live_health_copy.dart' show liveHealthNote;
 import 'mic_glyph.dart';
 import 'mode_chip.dart';
+import 'mode_policy_row.dart';
 import 'article_copy.dart';
 import 'article_page.dart';
 import 'plus_panel.dart';
@@ -561,7 +563,6 @@ class _ChatFlowPageState extends State<ChatFlowPage> {
   /// Body: chat_flow_back_disposition.dart (0.3.43 Q6 structural split).
   Future<void> _attemptBack() => _attemptBackRouted(this);
 
-
   @override
   Widget build(BuildContext context) {
     final List<Listenable> listenables = <Listenable>[
@@ -657,8 +658,8 @@ class _ChatFlowPageState extends State<ChatFlowPage> {
               // the scrim above it is what makes it unreachable.
               return Stack(
                 children: <Widget>[
-                  Column(
-                children: <Widget>[
+                  ChatPageColumn(
+                  header: Column(mainAxisSize: MainAxisSize.min, children: <Widget>[
                   _header(context, strings),
                   // Card FB-7 — the selection toolbar: under the header, present
                   // ONLY in the mode (selection_bar.dart's header carries the
@@ -675,6 +676,7 @@ class _ChatFlowPageState extends State<ChatFlowPage> {
                     onScreen: () => controller.imageSend.progressOnScreen,
                     strings: strings,
                   ),
+                  ]),
                   // R6 T-5 (REDESIGN P-3): ONE banner slot. Both live sources —
                   // the transport edge and the R6 P0-R3 auto-stop notice — are
                   // mapped into a priority queue; whatever loses the priority
@@ -682,7 +684,7 @@ class _ChatFlowPageState extends State<ChatFlowPage> {
                   // Window B3-2b: WHICH sources feed the slot moved to
                   // chat_banner_sources.dart (800-line cap), verbatim. The page
                   // keeps the slot; the adapter keeps the wiring.
-                  BannerSlot(
+                  notice: BannerSlot(
                     queue: chatBannerSources(
                       controller: controller,
                       strings: strings,
@@ -699,13 +701,12 @@ class _ChatFlowPageState extends State<ChatFlowPage> {
                   ),
                   // Card RC-1b — audio still on this phone. Absent unless
                   // there is some; the widget owns that decision.
-                  pendingRecoveryEntryFor(controller, strings),
-                  Expanded(child: _scroll(context, strings, iid, entries)),
+                  recovery: pendingRecoveryEntryFor(controller, strings),
+                  list: _scroll(context, strings, iid, entries),
                   // PA-3: the recording strip moved INSIDE the composer (the
                   // dock draws it above the PTT bar — Plan A′ §4 A3), so the
                   // dock's top border sits above the strip, not through it.
-                  _composer(context, connected, strings),
-                ],
+                  dock: _composer(context, connected, strings),
                   ),
                   if (_sheetOpen)
                     ..._editSheetOverlayRouted(this, context, strings),

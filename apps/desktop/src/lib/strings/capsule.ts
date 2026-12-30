@@ -105,6 +105,8 @@ export const CAPSULE_KEYS = [
    *  governs 「同一个状态两处不许两个词」("the same state must not get two
    *  different words on two surfaces"). */
   'cap_delivered',
+  /** NR-424: the same word as the timeline's `st_sent_other`. */
+  'cap_sent_other',
   /** ⏳ — still speaking this sentence / still waiting on `inject:result`.
    *
    *  🔴 卡 L7: the old word was 「投递中」("delivering"), which is the

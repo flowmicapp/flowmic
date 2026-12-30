@@ -457,15 +457,15 @@ pub fn capsule_resize(app: AppHandle, width: f64, height: f64) {
 ///
 /// 🔴 SINCE REQ-12-15 THIS IS NOT THE DRAG PATH. Dragging goes through
 /// `capsule_drag::capsule_start_drag` (the OS move loop); calling this once per
-/// `pointermove` is what made the window trail the cursor. Callers left: the
-/// two placement paths above, both one-shot. If you find yourself calling this
-/// in a loop, read `shell/capsule_drag.rs`'s header first.
+/// `pointermove` is what made the window trail the cursor (`shell/capsule_drag.rs`).
 #[tauri::command]
 pub fn capsule_move(app: AppHandle, x: f64, y: f64) {
     if let Some(w) = app.get_webview_window(CAPSULE) {
         #[cfg(windows)]
         capsule_watch::observe_window(&w, "move");
         let _ = w.set_position(tauri::LogicalPosition::new(x, y));
+        #[cfg(target_os = "linux")]
+        capsule_style::placed_linux(x, y);
     }
 }
 
@@ -526,10 +526,10 @@ pub fn caret_rect(app: AppHandle) -> Option<CaretRect> {
 pub fn capsule_click_through(app: AppHandle, ignore: bool) {
     if let Some(w) = app.get_webview_window(CAPSULE) {
         #[cfg(windows)]
-        capsule_watch::observe_window(&w, "click_through");
+        capsule_style::click_through_windows(&w, ignore);
         #[cfg(target_os = "linux")]
         capsule_style::click_through_linux(&w, ignore);
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(all(not(windows), not(target_os = "linux")))]
         let _ = w.set_ignore_cursor_events(ignore);
     }
 }
@@ -560,7 +560,9 @@ pub fn capsule_hide(app: AppHandle) {
     };
     #[cfg(windows)]
     hide_capsule_native(&w);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    capsule_style::hide_linux(&w);
+    #[cfg(all(not(windows), not(target_os = "linux")))]
     let _ = w.hide();
 }
 

@@ -118,6 +118,8 @@ pub fn capsule_start_drag(app: AppHandle) -> Result<(), String> {
     super::capsule_watch::observe_window(&w, "drag");
     match w.start_dragging() {
         Ok(()) => {
+            #[cfg(target_os = "linux")]
+            super::capsule_style::dragged_linux();
             crate::forensic::record("capsule", "drag: handed to the OS move loop");
             Ok(())
         }

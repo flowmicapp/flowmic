@@ -182,6 +182,8 @@ export interface ShutdownSteps {
   /** Card M4-01 — the anonymous site-demo row sweep. Not optional, for the same
    *  reason as the one above, and it touches the DB in exactly the same way. */
   anonCleanup: { stop(): void };
+  /** 2026-12-28 — hourly, reads the database; absent where nothing is added up. */
+  freeUsageAlert?: { stop(): void };
   closeSocket: () => Promise<void> | void;
   audioRegistry: { stopAll(): void };
   httpServer: HttpServer;
@@ -206,7 +208,7 @@ export interface ShutdownSteps {
 export function makeShutdownSequence(steps: ShutdownSteps): () => Promise<void> {
   const {
     retention, statusProbes, latencyReader, serviceRefunds, closeSocket, audioRegistry, httpServer, db,
-    outboxDrainer, replicaPuller, revocation, growthReaper, forwardLedgerPrune, recoveryPrune, anonCleanup,
+    outboxDrainer, replicaPuller, revocation, growthReaper, forwardLedgerPrune, recoveryPrune, anonCleanup, freeUsageAlert,
   } = steps;
   return async (): Promise<void> => {
     // *** billing *** Book 22 §4.10 item 4 (MAIN extension 2026-10-01): mark the relay as shutting down BEFORE
@@ -229,6 +231,7 @@ export function makeShutdownSequence(steps: ShutdownSteps): () => Promise<void> 
     // firing into a closing database is the one place a half-finished sweep
     // could leave a users row without its cascade.
     await announceShutdownStep('anonCleanup.stop', () => anonCleanup.stop());
+    if (freeUsageAlert) await announceShutdownStep('freeUsageAlert.stop', () => freeUsageAlert.stop());
     // W-5a: the same argument, one line later. This timer touches no DB, so its
     // order relative to `retention` is free; it is here rather than at the end so
     // that BOTH timers are dead before anything starts closing.

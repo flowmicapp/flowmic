@@ -86,9 +86,10 @@ export type InferenceOutcome =
   | { readonly kind: 'rejected'; readonly reason: DescriptorRejection; readonly usage?: InferenceUsage }
   /** The model said it does not know — the honest empty answer (also paid for). */
   | { readonly kind: 'unknown'; readonly usage?: InferenceUsage }
-  /** Transport / provider failure. No usage: an errored stream reports none, and
-   *  absent-means-unknown must not become a fabricated zero. */
-  | { readonly kind: 'error'; readonly code: string };
+  /** Transport / provider failure. Usage when the call had been spent all the same:
+   *  reported, or estimated because it was cut off (book 22 §4.6). Absent means that
+   *  nothing is known to have been spent, and is not recorded as a zero. */
+  | { readonly kind: 'error'; readonly code: string; readonly usage?: InferenceUsage };
 
 export interface InferenceDeps {
   readonly cfg: LlmConfig;
@@ -153,7 +154,9 @@ export async function inferDescriptor(
       signal: controller.signal,
       fetch: deps.fetch,
     })) {
-      if (ev.kind === 'error') return { kind: 'error', code: ev.code };
+      if (ev.kind === 'error') {
+        return { kind: 'error', code: ev.code, ...(ev.usage ? { usage: { tokensIn: ev.usage.tokens_in, tokensOut: ev.usage.tokens_out } } : {}) };
+      }
       if (ev.kind === 'done') {
         full = ev.full;
         if (ev.usage) usage = { tokensIn: ev.usage.tokens_in, tokensOut: ev.usage.tokens_out };

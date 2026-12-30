@@ -13,10 +13,14 @@
 // GET  /api/stt/model/status    — catalog + per-model snapshots + selection +
 //                                 models root (+ legacy top-level SenseVoice
 //                                 snapshot for anything still reading it)
-// POST /api/stt/model/download  — {model_id, lang?}: start THE one download
-//                                 (machine-wide single flight), or — when the
-//                                 named model is already ready — record the
-//                                 per-language selection and return at once
+// POST /api/stt/model/download  — {model_id, lang?, recommended?}: start THE
+//                                 one download (machine-wide single flight).
+//                                 `lang` = use it for this language, recorded
+//                                 once the model is verified on disk (at once
+//                                 if it already is). `recommended: true` = the
+//                                 user accepted OUR suggestion for `lang`: the
+//                                 language goes back to automatic instead of
+//                                 being pinned (06 §3.1 ③)
 // POST /api/stt/model/cancel    — {model_id}: stop at a resumable point
 // POST /api/stt/model/root      — {dir} | {reset:true}: re-point where model
 //                                 packs are downloaded (owner 2026-08-22)
@@ -71,12 +75,17 @@ import {
   configuredModelsRoot, defaultModelsRoot, resolveModelsRoot, setModelsRoot,
 } from '../stt/sherpa/model-manifest';
 import {
-  catalogModelById, CATALOG_SPOKEN_LANGS, MODEL_CATALOG, SENSE_VOICE_MODEL_ID,
-  type CatalogModel,
+  catalogModelById, CATALOG_SPOKEN_LANGS, downloadBytesOf, MODEL_CATALOG, SENSE_VOICE_MODEL_ID,
+  worksHere, type CatalogModel,
 } from '../stt/sherpa/model-catalog';
-import { declaredTotalBytes } from '../stt/sherpa/model-status';
-import { clearModelSelectionFor, readModelSelection, writeModelSelection } from '../stt/sherpa/model-selection';
-import { modelsInUse, type InUseReason } from '../stt/sherpa/model-in-use';
+import {
+  assertSelectable, clearModelSelectionFor, clearModelSelectionForLang, readModelSelection, writeModelSelection,
+} from '../stt/sherpa/model-selection';
+import { inUseFromVerdicts, modelsInUse, type InUseReason } from '../stt/sherpa/model-in-use';
+import { languageModelVerdicts, noteModelLoaded, recommendedModelId } from '../stt/sherpa/model-resolve';
+import { STREAM_PREVIEW } from '../stt/engines/sherpa-stream-preview';
+import { lastLocalSpokenLanguage } from '../stt/sherpa/last-spoken';
+import { warmAfterInstall } from '../stt/local-warmup';
 import { deleteModelDir, ModelDeleteRefused } from '../stt/sherpa/model-delete';
 import { dropModelController } from '../stt/sherpa/model-downloader';
 import { log } from '../log';
@@ -117,9 +126,10 @@ export interface SttModelRoutesDeps {
 
 /** The read-only catalog projection the settings card renders (LM-CAT §7):
  *  facts about the PACK, not about this machine's disk — disk state rides in
- *  `models[]`. */
-function catalogProjection(): unknown[] {
-  return MODEL_CATALOG.map((m) => ({
+ *  `models[]`. `works_here: false` = listed only so that it can be deleted
+ *  (06 §3.1 ⑪). */
+function catalogProjection(rows: readonly CatalogModel[]): unknown[] {
+  return rows.map((m) => ({
     model_id: m.model_id,
     spoken: m.spoken,
     tier: m.tier,
@@ -128,22 +138,25 @@ function catalogProjection(): unknown[] {
     license: m.license_spdx_or_name,
     attribution: m.attribution,
     streaming: m.streaming,
-    // Empty file list (streaming rows) ⇒ null, NOT the default manifest's
-    // total — declaredTotalBytes' parameter default is the SenseVoice files
-    // and reaching it from here would put SenseVoice's size on another row.
-    bytes_total: m.files.length > 0 ? declaredTotalBytes(m.files) : null,
+    bytes_total: downloadBytesOf(m),
+    works_here: worksHere(m),
   }));
 }
 
 async function fullStatusBody(deps: SttModelRoutesDeps, opts: { verify?: boolean; verifyModelId?: string } = {}): Promise<Record<string, unknown>> {
   const env = deps.env ?? process.env;
   const controllerFor = deps.controllerFor ?? ((row: CatalogModel) => getModelController(row, env));
+  const rows: CatalogModel[] = [];
   const models: ModelStatusSnapshot[] = [];
   let legacy: ModelStatusSnapshot | null = null;
   for (const row of MODEL_CATALOG) {
     const verifyThis = opts.verify === true &&
       (opts.verifyModelId === undefined || opts.verifyModelId === row.model_id);
     const snap = await controllerFor(row).snapshot(verifyThis);
+    // A pack that cannot work here is not offered. One that is on the disk
+    // already stays listed: the person must be able to see and delete it.
+    if (!worksHere(row) && snap.state === 'absent' && snap.disk_bytes === 0) continue;
+    rows.push(row);
     models.push(snap);
     if (row.model_id === SENSE_VOICE_MODEL_ID) legacy = snap;
   }
@@ -152,13 +165,14 @@ async function fullStatusBody(deps: SttModelRoutesDeps, opts: { verify?: boolean
   // state and the refusal cannot answer differently. Ids only: the REASON is
   // per-refusal (it names the language or the live recognizer) and belongs on
   // the answer to a press, not on a poll every ten seconds.
-  const inUse = await (deps.inUse ?? (() => modelsInUse(env)))();
+  const verdicts = await languageModelVerdicts(env);
+  const inUse = deps.inUse ? await deps.inUse() : inUseFromVerdicts(verdicts);
   return {
     // Legacy top-level shape: the SenseVoice row's snapshot, byte-compatible
     // with the pre-LM-CAT single-model contract so an older reader keeps
     // getting the answer it always got.
     ...(legacy ?? {}),
-    catalog: catalogProjection(),
+    catalog: catalogProjection(rows),
     models,
     selected_by_lang: readModelSelection(env),
     spoken_langs: CATALOG_SPOKEN_LANGS,
@@ -169,6 +183,11 @@ async function fullStatusBody(deps: SttModelRoutesDeps, opts: { verify?: boolean
     },
     busy_model_id: busy ? busy.modelId : null,
     in_use_model_ids: [...inUse.keys()],
+    // LANG-MATCH (06 §3.1 ⑥): what we suggest and what would open, per language,
+    // out of the functions the engine opens with; and the language the engine
+    // was last asked for, which only the phone knows otherwise.
+    language_models: verdicts,
+    last_spoken_lang: lastLocalSpokenLanguage(),
   };
 }
 
@@ -292,6 +311,10 @@ export function tryHandleSttModelRoutes(
       }
 
       if (url === STT_MODEL_DOWNLOAD_PATH) {
+        if (!worksHere(row)) {
+          sendJson(res, 404, { ok: false, error: 'MODEL_UNKNOWN', message: `'${modelId}' does not work on this system and is not offered here` });
+          return;
+        }
         // 🔴 THIS POST IS THE CONSENT (design §2-3): the button names a pack,
         // this call fetches that pack, nothing else consults an env var.
         //
@@ -317,12 +340,16 @@ export function tryHandleSttModelRoutes(
           return;
         }
         const lang = typeof body.lang === 'string' ? body.lang : '';
-        if (lang !== '') {
+        const acceptsSuggestion = body.recommended === true;
+        if (lang !== '' || acceptsSuggestion) {
           // Selection rides the same POST: pressing a pack's button UNDER a
           // language IS choosing that pack for that language (LM-CAT §6-1).
-          // Validated before any network so a bad pair cannot be persisted.
+          // Validated before any network; WRITTEN only when the pack is there.
           try {
-            writeModelSelection(lang, modelId, env);
+            assertSelectable(lang, modelId);
+            if (acceptsSuggestion && recommendedModelId(lang) !== modelId) {
+              throw new Error(`'${modelId}' is not the suggested model for '${lang}'`);
+            }
           } catch (err) {
             sendJson(res, 400, {
               ok: false, error: 'MODEL_LANG_MISMATCH',
@@ -331,8 +358,12 @@ export function tryHandleSttModelRoutes(
             return;
           }
         }
-        const first = controller.start();
-        await first;
+        await controller.start(() => {
+          noteModelLoaded(controller.dir); // asked for by hand: it gets another chance
+          if (acceptsSuggestion) clearModelSelectionForLang(lang, env);
+          else if (lang !== '') writeModelSelection(lang, modelId, env);
+          warmAfterInstall(lang === '' ? null : lang);
+        });
         sendJson(res, 200, await fullStatusBody(deps));
         return;
       }
@@ -342,9 +373,8 @@ export function tryHandleSttModelRoutes(
       sendJson(res, 200, await fullStatusBody(deps));
     } catch (err) {
       if (err instanceof ModelNotDownloadableError) {
-        // The streaming row's named refusal (LM-CAT §5): the pack exists, the
-        // loader for it does not ship yet — neither a 404 nor a mystery 500.
-        sendJson(res, 409, { ok: false, error: 'MODEL_STREAMING_UNSUPPORTED', message: err.message });
+        // A catalog row without files: neither a 404 nor a mystery 500.
+        sendJson(res, 409, { ok: false, error: 'MODEL_NOT_DOWNLOADABLE', message: err.message });
         return;
       }
       // Reaching here means the STATUS layer itself broke (an unreadable
@@ -423,6 +453,7 @@ async function handleDelete(
     });
     return;
   }
+  await STREAM_PREVIEW.forget(controller.dir); // Windows does not delete a file somebody has open
   let freed: number;
   try {
     freed = deleteModelDir(row.model_id, env).freed_bytes;

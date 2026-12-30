@@ -113,49 +113,43 @@ point it at.
 
 ## Speech models
 
-The desktop app can fetch, checksum and open a set of local speech packs, under
-**Settings → Speech recognition → Built-in speech model**. FlowMic hosts no
-model weights and mirrors none. Automatic download is off by default, and a
-missing model fails with a named error rather than quietly falling back to
-something else.
+These models run on your own computer, so with one of them speech recognition needs no account or cloud service. The app goes by the language you speak: for each language it suggests one model, and when a recording starts it uses the model that belongs to the language set for that recording. If you pick a model for a language yourself, your choice is used and the app does not change it.
 
-Pick the pack for the language you speak.
+To fetch a model, open **Settings → Speech recognition → Built-in speech model** in the desktop app. Nothing is downloaded until you press the button for it. FlowMic does not host or mirror any model files; they come from their publishers, and the desktop app checks each one against a checksum before opening it.
 
-| Spoken language | Pack to download | Size | Licence | Live text while you talk |
-|---|---|---|---|---|
-| **English** | `sherpa-onnx-zipformer-en-2023-06-26` | 67 MiB | Apache-2.0 | no |
-| **Chinese (Mandarin)** | `sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17` | 228 MiB | FunASR Model 1.1 | partial |
-| **Japanese** | `sherpa-onnx-zipformer-ja-reazonspeech-2024-08-01` | 169 MiB | Apache-2.0 | no |
-| **Korean** | `sherpa-onnx-zipformer-korean-2024-06-24` | 73 MiB | Apache-2.0 | no |
-| **Russian** | `sherpa-onnx-nemo-ctc-giga-am-v2-russian-2025-04-19` | 226 MiB | MIT | no |
-| **Spanish** | `sherpa-onnx-nemo-fast-conformer-ctc-es-1424-int8` | 126 MiB | CC-BY-4.0 | no |
-| **German** | `sherpa-onnx-nemo-stt_de_fastconformer_hybrid_large_pc-int8` | 126 MiB | CC-BY-4.0 | no |
-| **French** | `sherpa-onnx-nemo-canary-180m-flash-en-es-de-fr-int8` | 198 MiB | CC-BY-4.0 | no |
-| **All eight in one pack** | `sherpa-onnx-whisper-turbo` | 989 MiB | MIT | no |
+| Spoken language | Pack to download | Size | Licence |
+|---|---|---|---|
+| **English**, **French**, **German**, **Spanish** | `sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8` | 465 MiB | CC-BY-4.0 |
+| **Chinese (Mandarin)** | `sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03` | 130 MiB | Apache-2.0 |
+| **Japanese**, **Korean** | `sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17` | 228 MiB | FunASR Model 1.1 |
+| **Russian** | `sherpa-onnx-nemo-transducer-punct-giga-am-v3-russian-2025-12-16` | 221 MiB | MIT |
+| **All eight in one pack** | `sherpa-onnx-whisper-turbo` | 989 MiB | MIT |
 
-**French has no offline single-language pack in this release.** Use the Canary
-pack on the French row, which also covers English, Spanish and German, or use
-Whisper.
+English, French, German and Spanish share one download. That shared model needs 1 to 2 GB of memory, so on a computer with less than 8 GB the app suggests a smaller model instead: SenseVoice for English, Canary for French, and a NeMo FastConformer model for German and for Spanish. One larger model, whisper-turbo in the last row, covers all eight languages.
 
-Four alternatives, if the row above is not what you want:
+On Windows and Linux, there is also a small second model for Chinese, English, French and Russian that shows words while you talk. It is optional, and the final text always comes from the main model. On a Mac, the second model is not offered, and the app recommends SenseVoice for Chinese instead of X-ASR. SenseVoice shows words while you talk on every system without a second model. Cantonese is recognised by SenseVoice, but it is not offered in the language picker and needs an engine configured by hand.
 
-- **English under MIT**: `sherpa-onnx-moonshine-tiny-en-int8` (118 MiB). It is
-  the lighter tier by design and is still larger than the Zipformer above, so
-  take it for the licence rather than for the size.
-- **Chinese under an OSI licence**: `sherpa-onnx-zipformer-zh-en-2023-11-22`
-  (257 MiB, Apache-2.0), covering Chinese and English in one pack, with no live
-  text while you talk.
-- **Russian, smaller**: `sherpa-onnx-zipformer-ru-int8-2025-04-20` (70 MiB,
-  Apache-2.0), a third of the size of the GigaAM pack.
-- **Cantonese** is recognised by the built-in default but is not offered in the
-  language picker. It needs an engine configured by hand.
+If the suggested model is not there, but another downloaded model can recognise the language, that one is used. If none of the downloaded models can recognise it, recording stops with an error that says so; a model for a different language is never used in its place.
 
 Two licence facts that are easy to get wrong. The **engine** (sherpa-onnx) is
 Apache-2.0; the **weights** carry their own licences, which is why every pack
-above lists one and why the app shows it on the pack's card. And the built-in
-default, SenseVoice-small, is under the **FunASR Model License v1.1, which is
+above lists one and why the app shows it on the pack's card. And
+SenseVoice-small is under the **FunASR Model License v1.1, which is
 not an OSI-approved open-source licence** and carries non-standard terms. Read
 it before you rely on it commercially.
+
+### When to use an offline model
+
+Choose an offline model if you don't want your voice leaving your computer for recognition, have no internet or a poor connection, dictate a lot, or have used up your plan minutes. Your voice goes straight from your phone over the local network, no minutes are used, and a downloaded model works without internet on that network. Offline models work well for English, French, German, Spanish, Russian, and Chinese. If you often switch languages, whisper-turbo covers all eight languages in one download, but it's slower.
+
+Cloud recognition is the better choice for Japanese and Korean, for Chinese mixed with English technical terms, and on an old computer or one with less than 8 GB of memory. It is used when your phone and computer are connected through **Cloud relay** instead of the local network.
+
+A speech model only turns speech into text, while AI polish, Translate, and Organize each need a language model as well, set up separately. You can use a cloud service, which means your text is sent to it and you need internet, or a model running on your own computer so those features work without internet too. Without a language model, the app types the text as it was recognised, and Translate and Organize don't work.
+
+- Download the model before you need it, while you have a good connection, because models can be up to about 1 GB.
+- Right after you start the desktop app, or when you first speak another language, loading the model into memory takes time (it isn't downloaded again). The large model takes half a minute or more. You can speak while the model loads, and the text appears once it's loaded. To avoid waiting, make a short recording beforehand.
+- Set **Spoken language** on your phone to the language you're actually speaking, and stick to one language in each recording. The app chooses the model based on this setting.
+- Don't speak too far from your phone's microphone, because a very quiet recording can be mistaken for silence.
 
 ### Not using the built-in packs
 

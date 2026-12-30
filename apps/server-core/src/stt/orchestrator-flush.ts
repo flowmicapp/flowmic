@@ -23,6 +23,10 @@ import type { EngineSubscriber } from './orchestrator-types';
 import type { FlushOutcome } from './flush-final';
 import type { OpenSeamCarry } from './seam-artifact';
 import { engineBacklogMs } from './engine-backlog';
+import type { RecordingFailover } from './recording-failover';
+import type { StallWatch } from './stall-watch';
+import { repeatReleaseFlush, type FailoverHost } from './orchestrator-failover';
+import { owesReleaseRedial, redialAtRelease, stallUnsaid, type StallHost } from './orchestrator-stall';
 
 /** Everything the flush-and-emit step needs off the orchestrator — the same
  *  structural-interface pattern as `RolloverHost` / `TerminalHost`. */
@@ -43,6 +47,13 @@ export interface FlushEmitHost {
   readonly legFinalsOnlyAtFlush: boolean;
   /** card SEAM-2 (re-review R1, review F2) — false on a long recording or a recovery leg: rows left as today, cuts still logged. */
   readonly seamRepair: boolean;
+  /** card STT-FAILOVER — absent unless a second route is configured. */
+  readonly failover: RecordingFailover | undefined;
+  readonly segmentNotTranscribedDeclared: boolean;
+  readonly unheardVoice: boolean;
+  readonly terminalErrorSpoken: boolean;
+  readonly continuous: boolean;
+  readonly stallWatch: StallWatch | undefined; // card NR-448
   flushFinal(askEngine?: boolean, withholdOnTimeout?: boolean): Promise<FlushOutcome>;
   legVoicedBytes(): number;
   noteLegClosed(r: FinalResult): void;
@@ -52,15 +63,24 @@ export interface FlushEmitHost {
   emit(event: string, payload: unknown): boolean;
 }
 
+/** card NR-443 — will the terminal final be preceded by the owed-voice verdict (`orchestrator-terminal.ts`), or (NR-448) replaced by it? */
+function owesSpokenLoss(host: FlushEmitHost): boolean {
+  return (host.segmentNotTranscribedDeclared && host.unheardVoice && !host.terminalErrorSpoken) || stallUnsaid(host);
+}
+
 export async function flushAndEmitFinal(host: FlushEmitHost, isSegment: boolean, durationMs: number): Promise<boolean> {
   host.flushErrored = false; host.flushing = true;
   // card HANGUP-3 — the terminal flush takes HANGUP-2's empty-leg rule (`flushAndCloseLegForSilence`,
   // orchestrator-rollover.ts): a closing leg handed no audio is not asked, so a release within seconds
   // of a segment cut no longer earns 「No audio received」 ⇒ STT_NO_ENGINE_REACHED beside a full row.
-  // Segment flushes keep asking (not ruled). Pinned by test/stt-empty-leg-and-owed-voice.test.ts.
+  // Segment flushes keep asking (not ruled); a leg whose start was held answers that by itself with an
+  // empty result, the vendor never asked (2026-12-26, test/stt-start-on-voice.test.ts). Pinned by test/stt-empty-leg-and-owed-voice.test.ts.
   // card RC-2 — only the TERMINAL flush of an engine that reports a processed position withholds on
   // its cap (`withholdOnTimeout`); a segment flush that refused would end a live long recording.
-  const { result: r, timedOut, refused } = await host.flushFinal(isSegment || host.legVoicedBytes() > 0, !isSegment && engineBacklogMs(host.engine, host.legFedBytes) !== null); // RC-5a: voice, not bytes
+  let outcome = await host.flushFinal(isSegment || host.legVoicedBytes() > 0, !isSegment && engineBacklogMs(host.engine, host.legFedBytes) !== null); // RC-5a: voice, not bytes
+  if (!isSegment && host.failover) outcome = await repeatReleaseFlush(host as unknown as FailoverHost, outcome); // card STT-FAILOVER
+  if (!isSegment && owesReleaseRedial(host as unknown as StallHost, outcome)) outcome = await redialAtRelease(host as unknown as StallHost, outcome); // card NR-448; asked first, so the common release gains no microtask turn
+  const { result: r, timedOut, refused } = outcome;
   host.flushing = false;
   // card CR-12-D — BEFORE every fence below, because this is a fact about the
   // LEG (how far its audio ran, where its words sat), and a final that is
@@ -74,7 +94,10 @@ export async function flushAndEmitFinal(host: FlushEmitHost, isSegment: boolean,
   // one would be read by the phone as the flush-cap placeholder that keeps the
   // preview on screen as the transcript), and the refusal is said on the wire.
   if (refused) { host.noteFlushRefused(timedOut); return false; }
-  if (host.flushErrored && r.text === '') return false; // no empty final on a flush error
+  // no empty final on a flush error — card NR-443: unless the voice it lost is about to be SAID with it. A refusal the
+  // engine calls retryable is only a diagnostic to the phone, and no final followed: a press waited out the phone's own
+  // 15 s net, a long recording up to its 5 minutes. The terminal final's verdict (owed-voice-verdict.ts) ends both.
+  if (host.flushErrored && r.text === '' && (isSegment || !owesSpokenLoss(host))) return false;
   host.reportSilentEmptyFinal(r.text, timedOut);
   // card RT3-B: every final emitted below carries the accumulators out — see
   // `raceFlushFinal`, whose result text IS `getOfflineText()` on every branch
@@ -90,8 +113,8 @@ export async function flushAndEmitFinal(host: FlushEmitHost, isSegment: boolean,
   // own cut made it write; the head lower-casing is for a row continuing the previous one (seam-artifact.ts).
   const pauseBeforeMs = host.pauseAccount.pauseBeforeMs();
   const continues = host.seamCarry.continuation(r.text); // before cutRow: it answers for the row BEFORE this one
-  const text = !host.seamRepair ? host.seamCarry.untouchedRow(r.text, host.cadence.lastCutReason, host.legFinalsOnlyAtFlush, r.language)
-    : host.seamCarry.cutRow(r.text, host.cadence.lastCutReason, host.legFinalsOnlyAtFlush, r.language, host.currentSegmentIdx);
+  const text = !host.seamRepair ? host.seamCarry.untouchedRow(r.text, host.cadence.lastCutReason, host.legFinalsOnlyAtFlush, r.language, r.closing_stop_doubted)
+    : host.seamCarry.cutRow(r.text, host.cadence.lastCutReason, host.legFinalsOnlyAtFlush, r.language, host.currentSegmentIdx, r.closing_stop_doubted);
   host.emit('final', {
     text, confidence: r.confidence, language: r.language,
     segment_idx: host.currentSegmentIdx, is_segment: isSegment, duration_ms: durationMs,

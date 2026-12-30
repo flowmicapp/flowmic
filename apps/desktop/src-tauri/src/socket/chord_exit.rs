@@ -35,6 +35,9 @@ pub(super) enum ChordExit {
     /// No target at all: no live foreground to resolve, or the smoke allowlist
     /// declined the one there was.
     NoTarget,
+    /// NR-418: it stood behind another delivery until its time limit passed
+    /// (`inject_queue::KEY_PRESSED_WITHIN`). Never attempted, no window touched.
+    TooLate(std::time::Duration),
 }
 
 impl ChordExit {
@@ -72,6 +75,11 @@ impl ChordExit {
                 "chord {kind} NOT sent — no inject target resolved (no live foreground, or the \
                  smoke allowlist declined it)"
             ),
+            ChordExit::TooLate(waited) => format!(
+                "chord {kind} NOT sent — waited {} ms behind another delivery, longer than a key may; \
+                 no window touched, not pressed later either",
+                waited.as_millis()
+            ),
         }
     }
 }
@@ -93,6 +101,7 @@ impl ChordExit {
             ChordExit::OsWillNotDeliver(_) => ControlOutcome::OsRefused,
             ChordExit::ForegroundRefused | ChordExit::TargetChanged => ControlOutcome::ForegroundRefused,
             ChordExit::NoTarget => ControlOutcome::NoTarget,
+            ChordExit::TooLate(_) => ControlOutcome::TooLate,
         }
     }
 }

@@ -273,13 +273,22 @@ class AiComposeController {
         _restorable ??= _originalBuffer;
         _host.aiBuffer = outputText;
         _host.aiNotify();
-      case AiComposeError(:final String code, :final String message):
+      case AiComposeError(
+        :final String code,
+        :final String message,
+        :final TrialLimit? trialLimit,
+      ):
         // Red line: an LLM failure NEVER silently degrades to the original text
         // pretending it worked. The buffer goes back to exactly what the user
         // had, AND the banner says the operation failed and why.
         _end();
         _host.aiBuffer = _originalBuffer;
-        _raise(AiComposeFailure.serverError, code: code, message: message);
+        _raise(
+          AiComposeFailure.serverError,
+          code: code,
+          message: message,
+          trialLimit: trialLimit,
+        );
     }
   }
 
@@ -310,8 +319,14 @@ class AiComposeController {
     AiComposeFailure reason, {
     String? code,
     String? message,
+    TrialLimit? trialLimit,
   }) {
-    _failure = AiComposeOutcome(reason: reason, code: code, message: message);
+    _failure = AiComposeOutcome(
+      reason: reason,
+      code: code,
+      message: message,
+      trialLimit: trialLimit,
+    );
     // G-20 ④: scope read at the moment the fact is produced (§2.5.1), so the
     // one writer decides the value and its screen in the same statement.
     _failureInstanceId = _host.aiInstanceId;

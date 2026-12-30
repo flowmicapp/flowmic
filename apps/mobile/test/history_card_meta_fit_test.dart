@@ -94,7 +94,7 @@ void main() {
       for (final double width in kMetaWidths) {
         testWidgets('history card meta: ${locale.name} ${width.toInt()}dp '
             '${rung.name}', (WidgetTester tester) async {
-          tester.view.physicalSize = Size(width, 60000);
+          tester.view.physicalSize = Size(width, 80000);
           tester.view.devicePixelRatio = 1.0;
           addTearDown(tester.view.reset);
           tester.platformDispatcher.textScaleFactorTestValue = 1.0;
@@ -111,7 +111,7 @@ void main() {
           final List<String> failures = <String>[];
           final Set<DeliveryFace> faces = <DeliveryFace>{};
 
-          // Two stores of 33 rows: one store page holds 60
+          // Two stores of 39 rows: one store page holds 60
           // (`TimelineStore.pageSize`), and every row must be on the page.
           final bool strict = rung != AppTextScale.xxlarge;
           for (final bool edited in <bool>[false, true]) {

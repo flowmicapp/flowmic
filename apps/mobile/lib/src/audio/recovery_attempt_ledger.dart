@@ -65,14 +65,24 @@ typedef LateAttemptResult = void Function(List<String> rowIds, Object finalFrame
 
 class _Attempt {
   _Attempt({
+    required this.recordingId,
     required this.rangeKey,
     required this.rangeMs,
     required this.cursor,
+    required this.recordOnly,
   });
 
+  final String recordingId;
   final String rangeKey;
   final int rangeMs;
   final ArticleReplayCursor? cursor;
+
+  /// Not final: set as soon as another row offers, or has typed, words of the
+  /// same recording ([RecoveryAttemptLedger.noteWordsOnRows]).
+  bool recordOnly;
+
+  /// One of its own rows can be sent from the page.
+  bool offers = false;
   bool concluded = false;
   bool failed = false;
   bool superseded = false;
@@ -349,6 +359,7 @@ class RecoveryAttemptLedger {
     required int rangeEndSample,
     required int rangeMs,
     ArticleReplayCursor? cursor,
+    bool recordOnly = false,
   }) {
     final String key = '$recordingId@$rangeStartSample-$rangeEndSample';
     for (final _Attempt a in _attempts.values) {
@@ -358,8 +369,12 @@ class RecoveryAttemptLedger {
       }
     }
     _attempts.remove(attemptId);
-    _attempts[attemptId] =
-        _Attempt(rangeKey: key, rangeMs: rangeMs, cursor: cursor);
+    _attempts[attemptId] = _Attempt(
+        recordingId: recordingId,
+        rangeKey: key,
+        rangeMs: rangeMs,
+        cursor: cursor,
+        recordOnly: recordOnly || _withRows.contains(recordingId));
     while (_attempts.length > kLedgerCapacity) {
       _attempts.remove(_attempts.keys.first);
     }
@@ -394,10 +409,18 @@ class RecoveryAttemptLedger {
   /// recording, never to the one running now.
   final Map<String, String?> _liveArticles = <String, String?>{};
 
-  void noteLiveAttempt(String attemptId, String? articleId) {
+  /// NR-362 — those of them whose words were meant for the computer.
+  final Set<String> _liveForComputer = <String>{};
+  bool liveWasForComputer(String attemptId) =>
+      _liveArticles.containsKey(attemptId) && _liveForComputer.contains(attemptId);
+
+  void noteLiveAttempt(String attemptId, String? articleId,
+      {bool forComputer = false}) {
+    if (forComputer) _liveForComputer.add(attemptId);
     _liveArticles.remove(attemptId);
     _liveArticles[attemptId] = articleId;
     while (_liveArticles.length > kLedgerCapacity) {
+      _liveForComputer.remove(_liveArticles.keys.first);
       _liveArticles.remove(_liveArticles.keys.first);
     }
   }
@@ -418,6 +441,53 @@ class RecoveryAttemptLedger {
   }
 
   bool isSupersededLive(String attemptId) => _supersededLive.contains(attemptId);
+
+  /// NR-362 — whether the rows of [attemptId] are 「record only」: the user had
+  /// chosen that, or words of the same recording stood on a row before it
+  /// began. True for an attempt nobody here knows: unknown is never 「not sent」.
+  bool isRecordOnly(String attemptId) =>
+      _attempts[attemptId]?.recordOnly ?? true;
+
+  String? recordingOf(String attemptId) => _attempts[attemptId]?.recordingId;
+
+  /// NR-362 — a recovery of [recordingId] has put words on a row the user can
+  /// send. A late row of the press itself then repeats them. A recovery whose
+  /// rows are 「record only」 does not count: nothing of it can be sent.
+  bool recoveryOffersWordsOf(String recordingId) => _attempts.values
+      .any((_Attempt a) => a.recordingId == recordingId && a.offers);
+
+  /// Whether a recovery of [recordingId] has been opened in this process.
+  bool recoveryOpenedFor(String recordingId) =>
+      _attempts.values.any((_Attempt a) => a.recordingId == recordingId);
+
+  /// NR-362 — recordings of which words already stand on a row. The recording's
+  /// own file says it too (`kConfigSnapshotWordsOnRows`), for after a restart;
+  /// this copy is what a recovery that is just being prepared reads.
+  final Set<String> _withRows = <String>{};
+
+  /// True the first time for [recordingId]. [by] is the recovery that wrote the
+  /// row, null for the press itself. [sendable]: the row was sent, or the user
+  /// can send it. Then every OTHER attempt of the recording offers nothing any
+  /// more, also one that is already on the line: it repeats these words. A row
+  /// that is not sendable takes nothing away from the others, or words could
+  /// end up on the page with no button at all.
+  bool noteWordsOnRows(String recordingId, {String? by, required bool sendable}) {
+    if (sendable) {
+      for (final MapEntry<String, _Attempt> a in _attempts.entries) {
+        if (a.value.recordingId != recordingId) continue;
+        if (a.key == by) {
+          a.value.offers = true;
+        } else {
+          a.value.recordOnly = true;
+        }
+      }
+    }
+    if (!_withRows.add(recordingId)) return false;
+    while (_withRows.length > kLedgerCapacity) {
+      _withRows.remove(_withRows.first);
+    }
+    return true;
+  }
 
   /// Whether this ledger has ever seen [attemptId].
   bool knows(String attemptId) => _attempts.containsKey(attemptId);

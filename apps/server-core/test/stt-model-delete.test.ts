@@ -37,9 +37,13 @@ import { SENSE_VOICE_MODEL_ID, type CatalogModel } from '../src/stt/sherpa/model
 import {
   getModelController, resetSherpaModelControllers,
 } from '../src/stt/sherpa/model-downloader';
+import { STREAM_PREVIEW } from '../src/stt/engines/sherpa-stream-preview';
 import { assertInsideModelsRoot, dirSizeBytes } from '../src/stt/sherpa/model-delete';
 import { modelsInUse, type InUseReason } from '../src/stt/sherpa/model-in-use';
 import { readModelSelection, writeModelSelection } from '../src/stt/sherpa/model-selection';
+import { onPlatform } from './helpers/platform';
+
+onPlatform('linux'); // a system on which every pack works; the Mac cases are in model-on-a-mac.test.ts
 
 afterEach(() => {
   resetSherpaModelControllers();
@@ -215,6 +219,20 @@ describe('POST /api/stt/model/delete', () => {
     // later poll nobody in this test would run.
     expect(rowOf(out.body, SENSE_VOICE_MODEL_ID)?.['disk_bytes']).toBe(0);
     expect(rowOf(out.body, SENSE_VOICE_MODEL_ID)?.['state']).toBe('absent');
+  });
+
+  it('🔴 a preview pack that is loading: its process is gone before the first file is', async () => {
+    const s = stage(SENSE_VOICE_MODEL_ID);
+    let gone!: () => void;
+    const forget = vi.spyOn(STREAM_PREVIEW, 'forget').mockReturnValue(new Promise((r) => { gone = r; }));
+    const out = del(handlerFor({ env: s.env }), SENSE_VOICE_MODEL_ID);
+    await vi.waitFor(() => expect(forget).toHaveBeenCalledWith(s.dir));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(existsSync(s.dir)).toBe(true);
+    gone();
+    expect((await out).status).toBe(200);
+    expect(existsSync(s.dir)).toBe(false);
+    forget.mockRestore();
   });
 
   // ── NR-49 (B) · 「如果删模型，已有的配对要留空」 ──────────────────────────

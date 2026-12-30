@@ -336,7 +336,7 @@ export const RULES = [
   },
   {
     id: 'linux-copy-render',
-    patterns: ['scripts/linux-copy-render.mjs'],
+    patterns: ['scripts/linux-copy-render.mjs', 'scripts/devices-signout-render.mjs'],
     stages: [...ALWAYS, S.linuxCopyRender],
     why: 'the browser regression script must execute when its own assertions or server lifecycle change (acceptance R-3)',
   },

@@ -25,22 +25,22 @@ import {
 import { legAudioBudgetMs, SoftSegmentCadence } from './segment-boundary'; import { flushAndEmitFinal, type FlushEmitHost } from './orchestrator-flush'; // D-14
 import { FunasrSpanClosureFeeder } from './funasr-span-closure';
 import { recheckQuotaOnLegBirth } from './quota-recheck';
-import { retentionFloorSeq, answeredFloorSeq, unfedGraceMsFor } from './replay-debt'; import { HeardAudioLedger } from './heard-audio'; import { gateOpenPreroll, type GatePrerollHost } from './gate-preroll'; // RC-L / RC-Q / RC-T
+import { retentionFloorSeq, answeredFloorSeq, unfedGraceMsFor } from './replay-debt'; import { HeardAudioLedger } from './heard-audio'; import { routeTakenChunk, type TakenChunkHost } from './orchestrator-chunk'; // RC-L / RC-Q / RC-T
 import { EngineSessionReconnectLadder, DEFAULT_BACKOFF_MS, DEFAULT_MAX_RETRIES, engineReconnectWorstCaseMs, type EngineSessionHooks, type SpawnAttempt } from './engine-session';
 import { EngineIdleHangup, type IdleHangupHooks, type IdleHangupTrigger } from './engine-idle-hangup';
-import { raceSpawnTimeout } from './spawn-timeout'; import { openLeg, type SpawnOpenHost } from './orchestrator-spawn';
+import { OpeningLimits } from './opening-limits'; import { openLeg, type SpawnOpenHost } from './orchestrator-spawn';
 import { SttConfigMissingError } from './engine-router';
-import { foldInterim, foldConfirmedWithDraft, bankDraftAcrossLegs } from './text-merge';
+import { foldInterim, foldConfirmedWithDraft, bankDraftAcrossLegs } from './text-merge'; import { ENGINE_TEXT_MAX_CHARS, engineTextFullError, fitEngineText } from './engine-text-limit';
 import { replayIntoLeg, type ReplayIntoLegHost } from './orchestrator-replay';
 import { startRollover, runRollover, flushAndCloseLegForSilence, dialLeg, type RolloverHost } from './orchestrator-rollover';
-import { raceFlushFinal, resolveFlushTimeoutMs, localFlushRefusalError, networkFlushRefusalError, isLocalDecodeEngine, type FlushOutcome } from './flush-final';
-import { engineBacklogMs, ReceivedAudioEnd, backlogHoldsCutArms } from './engine-backlog';
+import { raceFlushFinal, resolveFlushTimeoutMs, localFlushRefusalError, networkFlushRefusalError, isLocalDecodeEngine, type FlushOutcome } from './flush-final'; import { beatWhileDecoding } from './decode-beat';
+import { engineBacklogMs, ReceivedAudioEnd, backlogHoldsCutArms, VendorCatchUp } from './engine-backlog';
 import { PCM_BYTES_PER_MS } from './tuning-env';
 import { stopRecording, handleAutoStop, emitTerminalFinal, type TerminalHost } from './orchestrator-terminal';
 import { silentEmptyFinalError, vendorNoAudioIsOurSilence } from './empty-final-verdicts';
 import { coldOpenErrorVerdict } from './cold-open-verdict';
 import { segmentDurationMs as segmentDurationAccountMs } from './segment-duration-account';
-import { errorPlace } from '../obs/no-text';
+import { errorPlace } from '../obs/no-text'; import type { RecordingFailover } from './recording-failover'; import { FailoverState, afterFlush, failOverColdOpen, holdFlushError, replayForReconnect, legAnswered, takeOverEngineError, type FailoverHost } from './orchestrator-failover'; import { StallWatch, LAST_FLUSH_STALL_MS } from './stall-watch'; import { flushStall, isLastChance, type StallHost } from './orchestrator-stall'; // one line: same reason as the next
 import { SegmentPauseAccount } from './segment-pause'; import { cutPointFacts, type LastFlushFacts, type CutPointFacts } from './cut-log'; // one line: a mobile test cites a coordinate below
 import { LegFacts } from './leg-facts'; import { ClosedRunTail } from './pause-cut-boundary'; import { OverdueCut, OVERDUE_HOLD_GRACE_MS, type OverdueCandidate } from './overdue-cut'; import { OpenSeamCarry } from './seam-artifact'; // one line: a test cites a coordinate below (coordinate-anchors)
 
@@ -140,9 +140,9 @@ export class SttEngineOrchestrator extends EventEmitter {
    *  — each rung's spawn is capped now, so it is waits + caps (`engineReconnectWorstCaseMs`). Audio that
    *  no engine has heard is held for this long BEYOND the replay window, and no longer. 🔴 It is READ FROM
    *  THE SCHEDULE, not chosen — "tuning a new number with no measurement behind it" is the mistake this whole card exists to not repeat. */
-  private readonly unfedGraceMs: number;
+  private readonly ladderWorstCaseMs: number; private get unfedGraceMs(): number { return unfedGraceMsFor(this.continuous || this.segmentNotTranscribedDeclared || this.stallWatch?.holdLonger() === true, this.ladderWorstCaseMs); } // RC-L, NR-443: 180 s when the ladder dials to the end
   private readonly replayWindowMs: number;
-  private readonly engineSpawnTimeoutMs: number;
+  private readonly baseSpawnTimeoutMs: number;
   private readonly engineFlushTimeoutMs: number;
   private readonly engineFlushTimeoutExplicit: boolean; // streaming 5s floor only for the DEFAULT cap.
   private readonly now: () => number;
@@ -186,10 +186,10 @@ export class SttEngineOrchestrator extends EventEmitter {
       options.softSegmentGraceMs ?? DEFAULT_SOFT_SEGMENT_GRACE_MS,
       { setTimeout: (fn, ms) => this._setTimeout(fn, ms), clearTimeout: (h) => this._clearTimeout(h),
         hasEngine: () => this.engine !== null, rotateLeg: () => this.startRollover(false),
-        isFinished: () => this.terminated || this.terminalizing, holdLegRotation: () => this.backlogHoldsCutArms() }); // RC-U
+        isFinished: () => this.terminated || this.terminalizing, holdLegRotation: () => (this.stallWatch?.mode === 'on' && this.legFinalsOnlyAtFlush) || this.backlogHoldsCutArms() }); // NR-446 (only with NR-448 on), RC-U
     this.replayWindowMs = options.replayWindowMs ?? DEFAULT_REPLAY_WINDOW_MS;
-    this.engineSpawnTimeoutMs = options.engineSpawnTimeoutMs ?? DEFAULT_ENGINE_SPAWN_TIMEOUT_MS;
-    this.unfedGraceMs = unfedGraceMsFor(options.continuous === true, engineReconnectWorstCaseMs(options.reconnectBackoffMs ?? DEFAULT_BACKOFF_MS, options.maxRetries ?? DEFAULT_MAX_RETRIES, this.engineSpawnTimeoutMs)); // NR-96: the ladder's real worst case; RC-L: a long recording's is 180 s
+    this.baseSpawnTimeoutMs = options.engineSpawnTimeoutMs ?? DEFAULT_ENGINE_SPAWN_TIMEOUT_MS; this.failover = options.failover; this.stallWatch = options.stallWatch || options.failover ? new StallWatch(options.stallWatch ?? null) : undefined; // STT-FAILOVER, NR-448
+    this.ladderWorstCaseMs = engineReconnectWorstCaseMs(options.reconnectBackoffMs ?? DEFAULT_BACKOFF_MS, options.maxRetries ?? DEFAULT_MAX_RETRIES, this.baseSpawnTimeoutMs); // NR-96: the ladder's real worst case
     this.engineFlushTimeoutMs = options.engineFlushTimeoutMs ?? DEFAULT_ENGINE_FLUSH_TIMEOUT_MS; this.engineFlushTimeoutExplicit = options.engineFlushTimeoutMs !== undefined;
     this.now = options.now ?? Date.now; this.continuous = options.continuous === true; this.seamRepair = !this.continuous && options.seamRepair !== false; // RC-E; SEAM-2 F2 (one line: a mobile test cites a coordinate below)
     this.shouldFeedEngine = options.shouldFeedEngine ?? ((): boolean => true);
@@ -197,14 +197,14 @@ export class SttEngineOrchestrator extends EventEmitter {
     this._clearTimeout = options.clearTimeoutFn ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>));
     const hooks: EngineSessionHooks = {
       spawnEngine: (a) => this.spawnEngine(false, a), closeEngine: (leg) => this.closeEngine(leg), // card RC-1: attempt + leg identity
-      replayBufferTail: () => Math.floor(this.replayBufferTail() / PCM_BYTES_PER_MS), currentEngineId: () => this.engine?.id ?? 'unknown',
+      replayBufferTail: () => Math.floor(replayForReconnect(this.asFailoverHost()) / PCM_BYTES_PER_MS), currentEngineId: () => this.engine?.id ?? 'unknown',
       emitStatus: (p) => this.emit('engine-status', p), emitError: (p) => { this.emitEngineError(p); }, // ENG-4 lives in emitEngineError, not here — this was the ONLY wired site until 2026-09-03 (see that method)
-      clearSoftSegmentTimer: () => this.cadence.clear(), isTerminated: () => this.terminated,
+      clearSoftSegmentTimer: () => this.cadence.clear(), isTerminated: () => this.terminated, ...(options.failover ? { takeOver: (e: Error, leg: unknown) => takeOverEngineError(this.asFailoverHost(), e, leg) } : {}), legAnswered: (leg: unknown = this.engine) => (options.failover || this.segmentNotTranscribedDeclared ? legAnswered(leg) : null), // STT-FAILOVER; NR-443: opening alone does not renew the budget (read at the call: the declaration is written after construction)
     };
     this.ladder = new EngineSessionReconnectLadder(hooks, {
       ...(options.reconnectBackoffMs !== undefined ? { reconnectBackoffMs: options.reconnectBackoffMs } : {}),
       ...(options.maxRetries !== undefined ? { maxRetries: options.maxRetries } : {}),
-      attemptTimeoutMs: this.engineSpawnTimeoutMs, ...(options.reconnectUnbounded === true ? { unbounded: true } : {}), // NR-96: a rung's spawn gets the cold open's cap; RC-1: a long recording never gives up on count
+      attemptTimeoutMs: this.baseSpawnTimeoutMs, unbounded: () => options.reconnectUnbounded === true || this.segmentNotTranscribedDeclared, // NR-96: a rung's spawn gets the cold open's cap; RC-1, NR-443: a long recording, and a declared press, never give up on count
       setTimeoutFn: this._setTimeout, clearTimeoutFn: this._clearTimeout,
     });
     const idleHooks: IdleHangupHooks = {
@@ -212,7 +212,7 @@ export class SttEngineOrchestrator extends EventEmitter {
       isSettling: () => this.terminated || this.terminalizing,
       // A rollover or a terminal flush already owns this leg. `flushing` is in
       // here too: a flush in progress IS the leg being used.
-      isLegBusy: () => this.rolloverWork !== null || this.flushing || this.engineOpening, // RC-1: never hang up a leg still opening
+      isLegBusy: () => this.rolloverWork !== null || this.failoverState.work !== null || this.flushing || this.engineOpening, // RC-1: never hang up a leg still opening
       flushAndCloseLeg: () => this.flushAndCloseLegForSilence(),
       dialLeg: () => this.dialLeg(), voiceOwed: () => this.unheardVoice && !this.terminated, // voiceOwed: card HANGUP-1
     };
@@ -233,9 +233,9 @@ export class SttEngineOrchestrator extends EventEmitter {
     this.offlineAccum = '';
     this.onlineDraft = '';
     this.accumEmittedByFinal = false;
-    this.lastEngineFedSeq = -1; this.unheardVoice = false; this.closingDialError = null; this.terminalErrorSpoken = false; this.cutDeferred = false; // HANGUP-3 ×2, RC-1
+    this.lastEngineFedSeq = -1; this.unheardVoice = false; this.closingDialError = null; this.terminalErrorSpoken = this.saidOver = false; this.cutDeferred = false; // HANGUP-3 ×2, RC-1
     this.engineFedBytes = 0; this.voiceBytesCaptured = 0; this.sessionFedBytes = 0; this.engineErrorEmitted = false; this.sessionProducedText = false; this.heard.reset(); this.unansweredFloorSeq = null; // Codex item 5 → RC-Q; RC-L
-    this.pauseAccount.reset(); this.closedRunTail.reset(); this.retiringFloorSeq = null; // RC-A
+    this.pauseAccount.reset(); this.closedRunTail.reset(); this.retiringFloorSeq = null; this.legFacts.resetRecording(); // RC-A; STT-FAILOVER
     this.session.on('auto_stopped', this.onSessionAutoStopped);
     this.session.on('engine_session_expired', this.onEngineSessionExpired); // card N1-B4
     // no implicit fallback #16: an unreachable engine surfaces a terminal error → engine-status{failed} + stt:error, so audio:start acks fail.
@@ -248,15 +248,15 @@ export class SttEngineOrchestrator extends EventEmitter {
       // NR-38: `true` = THIS is the cold open — the one spawn of the four that
       // is followed by the `ready` below. It is what licenses the
       // `engine-status{loading}` announcement inside spawnEngine; see there.
-      await raceSpawnTimeout(this.spawnEngine(true), this.engineSpawnTimeoutMs, this._setTimeout, this._clearTimeout);
-    } catch (err) {
+      await (this.openingLimits = new OpeningLimits(this as unknown as ConstructorParameters<typeof OpeningLimits>[0], () => this.engineSpawnTimeoutMs)).race(this.spawnEngine(true), () => this.engine?.id);
+    } catch (err) { if (this.failover === undefined || !(await failOverColdOpen(this.asFailoverHost(), err))) { // STT-FAILOVER: true = the second route is open, go on
       this.session.off('auto_stopped', this.onSessionAutoStopped);
       this.session.off('engine_session_expired', this.onEngineSessionExpired);
       if (err instanceof SttConfigMissingError) throw err;
       this.emit('engine-status', { provider: (this.engine as EngineSubscriber | null)?.id ?? 'unknown', status: 'failed' });
       this.engineErrorEmitted = true; this.emit('error', coldOpenErrorVerdict(err)); // deliberately NOT emitEngineError — a cold open has fed nothing yet, so ENG-4 would mute EVERY code here; see that method
       throw err;
-    }
+    } }
     this.replayBufferTail(true); // feed chunks buffered during the cold-open spawn
     this.cadence.arm();
     this.emit('engine-status', { provider: this.engine!.id, status: 'ready' });
@@ -302,13 +302,13 @@ export class SttEngineOrchestrator extends EventEmitter {
     // ladder that has given up cannot pin the ring for the rest of the session.
     // card RC-4 follow-up — an overdue cut lands seconds in the PAST, so while the arm is armed
     // (and until a pending overdue replay has happened) the ring keeps this leg's audio from there.
-    const overdueHold = this.pendingOverdueFloor ?? (this.engine ? this.overdue.holdSeq(this.legFacts, this.engine) : null);
+    const overdueHold = this.pendingOverdueFloor ?? (this.engine ? this.overdue.holdSeq(this.legFacts, this.engine, this.segmentNotTranscribedDeclared) : null);
     // card RC-A — and while a retiring flush is in flight, from its boundary (`replay-debt.ts` `retentionFloorSeq`)
     // for as long as that flush may run plus the ladder's worst case for the next leg to be born.
     this.session.setRetentionPin(
-      Math.min(retentionFloorSeq({ hasEngine: this.engine !== null, rolloverInFlight: this.rolloverWork !== null,
+      Math.min(retentionFloorSeq({ hasEngine: this.engine !== null, rolloverInFlight: this.rolloverWork !== null || this.failoverState.work !== null,
         redialInFlight: this.idle.isDialing, reconnectPending: this.ladder.hasPendingReconnect() },
-        this.lastEngineFedSeq, this.retiringFloorSeq), overdueHold ?? Number.POSITIVE_INFINITY, answeredFloorSeq(this.engine ? this.legFacts.answeredThroughSeq(this.engine.ackedAudioMs) : null, this.unansweredFloorSeq, !this.ladder.gaveUp)), // RC-L
+        this.lastEngineFedSeq, this.retiringFloorSeq), overdueHold ?? Number.POSITIVE_INFINITY, answeredFloorSeq(this.failover ? this.legFacts.leadFloorSeq(this.engine?.ackedAudioMs) : this.engine ? this.legFacts.answeredThroughSeq(this.engine.ackedAudioMs) : null, this.unansweredFloorSeq, !this.ladder.gaveUp)), // RC-L
       Math.max(overdueHold === null ? this.unfedGraceMs : Math.max(this.unfedGraceMs, OVERDUE_HOLD_GRACE_MS),
         this.retiringFloorSeq === null ? 0 : this.lastFlushCapMs + this.unfedGraceMs),
     );
@@ -318,85 +318,8 @@ export class SttEngineOrchestrator extends EventEmitter {
     // AudioSession owns the hard-limit boundary; never leak a rejected boundary
     // chunk into the engine.
     if (this.terminalizing || !this.session.seq.hasObserved(c.seq)) return intake;
-    // VAD gate (master-plan §2.3): silence is buffered (above) but NOT pushed to
-    // a metered streaming engine → it never accrues billed session time. The seq
-    // is still marked fed so a replay/rollover won't re-inject it.
-    //
-    // 🔴 card RT-2 MOVED THIS OUT of the `engine !== null` block, and the move is a
-    // fix, not a tidy-up. The gate answers "is this audio worth sending to the vendor" — a question
-    // whose answer does not depend on whether a leg happens to be attached right
-    // now. Inside the block, silence arriving with NO leg (hung up, mid-redial,
-    // or a ladder rung in flight) stayed unmarked, and RT-3's retention pin
-    // deliberately keeps unmarked audio "whatever its age" ⇒ the next leg was
-    // replayed the ENTIRE silence, unbounded by the 5 s window. RT-2 makes that
-    // routine (every pause), but the ladder could already reach it.
-    const feed = this.shouldFeedEngine(c);
-    // card CR-12-D — classify this chunk for the pause account HERE, off the
-    // same single read of `feed` that decides everything below. Two reads of the
-    // gate could disagree, and the whole licence to ADD the withheld half to the
-    // engine's word gap is that no chunk is in both (`segment-pause.ts` header).
-    // card HANGUP-1: a withheld chunk behind unheard voice is replayed WITH it (see below), so it lands in a leg's clock.
-    this.pauseAccount.noteChunk(feed || this.unheardVoice, c.payload.length / PCM_BYTES_PER_MS, this.engineFedBytes / PCM_BYTES_PER_MS);
-    // 🔴 card SEG-1/SEG-4 — THE ONE PLACE A ROW IS ENDED (timers only rotate
-    // legs now). On the CHUNK path, not in the engine's `final` handler: that
-    // handler runs inside the vendor adapter's callback and a rollover issues
-    // `engine.flush()`, i.e. it would re-enter the adapter from its own event.
-    // ~200 ms chunks ⇒ one chunk of latency, every cut on a stack we own.
-    // `feed` is passed, not re-derived (one gate reading per chunk); the cadence
-    // owns the silence RUN too (SEG-3) — measured, not one instant reading.
-    // card RC-4 — CONFIRMED text = the bank + this leg's vendor-finalised prefix (never
-    // the draft), and the engine's own word gap as the third arm (`segmentCutDecision`).
-    // card RC-4 follow-up — the overdue arm, only for an engine that can cut its final at a time, and never
-    // while a rollover is in flight: a second, refused cut would undo the first one's pending limit (`cutRow`).
-    const overdue = this.engine?.limitFinalTo && this.rolloverWork === null ? this.overdue.decide({ segmentIdx: this.currentSegmentIdx, rowAgeMs: this.now() - this.segmentStartMs,
-      legFedMs: this.legFedBytes / PCM_BYTES_PER_MS, facts: this.legFacts, legId: this.engine }) : null;
-    // ⚠️ 更正（RC-D，2026-09-24）：the RC-4 lines above said CONFIRMED = bank + prefix for every engine. For an engine that
-    // declares `finalsOnlyAtFlush` (Soniox) the sentence arm now reads '' — prefix AND bank (book 06 §2 RC-D block).
-    const cut = this.cadence.shouldCut(feed, this.now(), this.legFinalsOnlyAtFlush ? '' : this.offlineAccum + this.legFacts.finalizedText,
-      this.backlogHoldsCutArms() ? null : this.pauseAccount.liveWordGap(this.legFacts.liveWords(this.engineFedBytes / PCM_BYTES_PER_MS)), overdue?.kind ?? null, // RC-U: held while the vendor is behind
-      this.continuous ? { rowAgeMs: this.now() - this.segmentStartMs, rowText: this.offlineAccum + this.onlineDraft } : null); // card RC-E (a cut during a hang-up flush is refused in `startRollover`)
-    // F-2 Fix A: feed ~1 s of zeros to FunASR AFTER the silence-run is updated
-    // and BEFORE startRollover, so a pause-cut flush can wait on a span the
-    // runtime has actually been shown. Client silence still does not go through.
-    if (feed) this.spanClosure.noteOpen();
-    else this.spanClosure.noteClosed(this.engine, this.now(), this.cadence.gateClosedMs(this.now()));
-    // card HANGUP-1: never past voice no leg has heard — the mark would bury it (`rewindToFlushBoundary`).
-    // 🔴 card HANGUP-2: and it moves BEFORE the cut takes its boundary. A pause cut is decided ON a withheld
-    // chunk; marking it after `startRollover` put that silent chunk above the boundary, so the replay handed
-    // it to the new leg — a vendor fed 200 ms the gate had refused, and a leg that was never EMPTY to the
-    // hang-up's empty-leg rule (`flushAndCloseLegForSilence`; test/stt-empty-leg-and-owed-voice.test.ts).
-    // ⚠️ 更正（RC-5a，2026-09-24）：the HANGUP-2 half above is kept as written, but the silent
-    // chunk it keeps out of the new leg is now handed to it on purpose: a row cut decided on a
-    // withheld chunk takes its boundary below the closed run's last ≤1 s (`pause-cut-boundary.ts`),
-    // because the next syllable's onset can hide in that tail. The empty-leg rule reads voice now.
-    if (!feed && !this.unheardVoice) this.lastEngineFedSeq = Math.max(this.lastEngineFedSeq, c.seq);
-    // card RC-1 × RC-5a (integration): a cut refused while the leg opened runs on the first chunk after, and it runs
-    // through `cutRow` so its boundary still takes RC-5a's floor. A FED chunk ends the withheld run, so for that
-    // chunk the floor is read before `note` — the run's tail is where the onset sits (test/stt-deferred-cut-onset.test.ts).
-    const deferredFloor = this.cutDeferred && feed ? this.closedRunTail.boundaryBelow(this.lastEngineFedSeq) : null;
-    if (feed) gateOpenPreroll(this as unknown as GatePrerollHost); // card RC-T — the gate just opened: the closed run's last ≤400 ms first (`gate-preroll.ts`)
-    this.closedRunTail.note(feed, c.seq, c.payload.length / PCM_BYTES_PER_MS);
-    if (cut || this.cutDeferred) this.cutRow(cut && this.cadence.lastCutReason === 'overdue' ? overdue : null, deferredFloor);
-    this.idle.noteChunk(feed, c.payload.length / PCM_BYTES_PER_MS); // card IDLE-1: silence is counted in RECEIVED audio, off the same gate reading
-    if (!feed) return intake;
-    // card fix-022 / G-23: the gate just said this audio is worth sending, so this
-    // is the ONE site that can record "the user really did speak" — and it is the same
-    // predicate the feed below consults, which is what stops the two from ever
-    // becoming different opinions about what counts as speech.
-    this.voiceBytesCaptured += c.payload.length; this.heard.noteAccepted(c.seq); // RC-Q: the gate's one reading
-    const legBytesBefore = this.legFedBytes;
-    if (this.engine && this.engine.state === 'open') {
-      try { this.engine.push(c.payload, c.ts_ms); this.engineFedBytes += c.payload.length; this.legFedBytes += c.payload.length; this.sessionFedBytes += c.payload.length; this.heard.noteFed(c.seq, c.payload.length, this.legFedBytes / PCM_BYTES_PER_MS); this.heard.settle(this.engine.ackedAudioMs); this.lastEngineFedSeq = Math.max(this.lastEngineFedSeq, c.seq); this.unheardVoice = false; this.idle.arm(); } catch (err) { console.error('[SttEngineOrchestrator] pushChunk engine.push error (reconnect ladder will handle):', errorPlace(err)); }
-      if (this.legFedBytes > legBytesBefore) this.legFacts.noteLegChunk(c.seq, this.legFedBytes / PCM_BYTES_PER_MS); // RC-4 overdue
-      // card NR-60 — AFTER the feed, because the number it reads is「what this
-      // leg has been handed」and this chunk is part of it.
-      this.enforceLegAudioBudget();
-    } else this.unheardVoice = true; // card HANGUP-1: no open leg — this waits for a replay
-    // ⚠️ The verdict is about the SESSION, not the engine. A frame the VAD gate
-    // held back, or one buffered while an engine is being reconnected, is in the
-    // pipeline and will be replayed — the receipt's `fed_frames` answers 「did we
-    // take your audio」, never 「did a vendor already hear it」.
-    return intake;
+    // Everything after that is `orchestrator-chunk.ts` (moved VERBATIM, D-14).
+    return routeTakenChunk.call(this as unknown as TakenChunkHost, c, intake);
   }
 
   /** 🔴 W2.5-B — the button release; moved VERBATIM (doc included) to
@@ -408,7 +331,7 @@ export class SttEngineOrchestrator extends EventEmitter {
   }
 
   async close(): Promise<void> {
-    this.terminated = true;
+    this.terminated = true; this.stallWatch?.end(); this.session.releaseAudio(); // card NR-443 — up to 5.9 MB, not kept for whoever still holds the session
     this.cadence.clear();
     this.idle.clear();
     this.ladder.clearReconnectTimer();
@@ -500,12 +423,18 @@ export class SttEngineOrchestrator extends EventEmitter {
   }
 
   /** 🔴 No silent failure, flush-phase half — rule VERBATIM in {@link flushErrorVerdict}; latched ONLY when spoken (why: that module, ENG-4 2026-09-03). */
-  private handleFlushError(err: Error): void { if (this.emitEngineError(flushErrorVerdict(err))) this.flushErrored = true; }
+  private handleFlushError(err: Error, mayHold = true): void { if (mayHold && (this.failover || this.failoverState.releasing) && holdFlushError(this.asFailoverHost(), err)) return; if (this.emitEngineError(flushErrorVerdict(err))) this.flushErrored = true; }
+  /** Card NR-478 — the closing flush was refused for good with words already heard: the last sentence still comes, after its polish. */
+  private sentenceFollows(retryable: boolean): boolean {
+    return !retryable && this.segmentNotTranscribedDeclared && this.terminalizing && this.flushing && this.engine?.interimIsPreviewOnly !== true && this.heardText() !== '';
+  }
+  /** What a flush without the engine's own answer settles on. */
+  private heardText(): string { return foldConfirmedWithDraft(this.offlineAccum, this.onlineDraft, this.legFacts.draftJoin); }
   /** 🔴 ENG-4 — the ONE exit for a LIVE-LEG engine error (ladder rung, flush phase); the cold open in `start` stays loud on purpose.
    *  Wired to the ladder hook alone until 2026-09-03; the account is on {@link vendorNoAudioIsOurSilence}. Returns whether the frame went out. */
   private emitEngineError(p: { code: string; message: string; retryable: boolean }): boolean {
     if (vendorNoAudioIsOurSilence(p.code, this.voiceBytesCaptured)) { this.emit('error-suppressed', p); return false; } // logged by engine/stt-session.ts
-    this.engineErrorEmitted = true; if (!p.retryable) this.terminalErrorSpoken = true; this.emit('error', p); return true; // HANGUP-3: see `owedVoiceLostError`
+    this.engineErrorEmitted = true; if (!p.retryable) this.terminalErrorSpoken = this.saidOver = true; this.emit('error', this.sentenceFollows(p.retryable) ? { ...p, sentence_follows: true } : p); return true; // HANGUP-3: see `owedVoiceLostError`
   }
 
   /**
@@ -518,6 +447,7 @@ export class SttEngineOrchestrator extends EventEmitter {
   /** NR-96 — bumped by every `spawnEngine`; see the guard there. (Declared here,
    *  not with the other fields, so no coordinate anchored above it moves.) */
   private spawnGeneration = 0;
+  private openingLimits: OpeningLimits | null = null; // of the cold open (06 §3.1 ⑧); read by orchestrator-spawn.ts
   private async spawnEngine(coldOpen = false, attempt?: SpawnAttempt): Promise<void> {
     // Never orphan a live engine on a stray double-spawn. card RC-1: an OPENING leg closed here rejects as
     // SupersededLegError (catch below), so the attempt it belonged to counts no rung — cancelled, not failed.
@@ -533,7 +463,8 @@ export class SttEngineOrchestrator extends EventEmitter {
       interim: (e) => {
         if (this.terminated || this.terminalizing) return;
         this.legFacts.noteInterim(e); // card RC-4
-        this.onlineDraft = foldInterim(engine.interimShape, this.onlineDraft, e.text);
+        const draft = foldInterim(engine.interimShape, this.onlineDraft, e.text), room = ENGINE_TEXT_MAX_CHARS - this.offlineAccum.length;
+        this.onlineDraft = fitEngineText(draft, room);
         this.accumEmittedByFinal = false; // card RT3-B: content no final has carried
         this.emit('interim', {
           text: this.legFacts.draftJoin(this.offlineAccum, this.onlineDraft), // card SEAM-1
@@ -541,14 +472,17 @@ export class SttEngineOrchestrator extends EventEmitter {
           stable_text: this.legFacts.seam > 0 ? this.offlineAccum : this.legFacts.draftJoin(this.offlineAccum, this.legFacts.finalizedText), // card INC-1f: committed text only; the bridge never puts it on the wire
           ...(engine === this.engine ? this.receivedEnd.wireField(engineBacklogMs(engine, this.legFedBytes)) : {}), // card RC-2
         });
+        if (draft.length > room) this.lineIsFull(engine);
       },
       // F-2069/F-2100: fold the offline final in, reset the draft. F-2152: mark
       // everything fed so far as finalized.
       final: (e) => {
         if (this.terminated || (this.terminalizing && !this.flushing)) return;
-        this.offlineAccum = this.legFacts.foldFinal(this.offlineAccum, e.text, e); this.onlineDraft = ''; // RC-5b/5c: merge only what the old final covered (RC-4: spends the prefix)
+        const bank = this.legFacts.foldFinal(this.offlineAccum, e.text, e);
+        this.offlineAccum = fitEngineText(bank); this.onlineDraft = ''; // RC-5b/5c: merge only what the old final covered (RC-4: spends the prefix)
         this.spanClosure.notifyFold();
         this.accumEmittedByFinal = false; // card RT3-B: ditto — an ENGINE final is not a SERVER final
+        if (bank.length > ENGINE_TEXT_MAX_CHARS) this.lineIsFull(engine);
       },
       // F-2044: attached BEFORE open() (connect error owned by spawn). Flush-phase error is one-shot, never the ladder.
       // 🔴 W2.5-B: `flushing` is answered BEFORE `terminalizing`, and the order
@@ -584,6 +518,14 @@ export class SttEngineOrchestrator extends EventEmitter {
     recheckQuotaOnLegBirth(this.session);
   }
 
+  /** POLISH-LONG — more text than one line keeps (engine-text-limit.ts): say so once; while speaking, also listen to this engine no more. */
+  private lineIsFull(engine: EngineSubscriber): void {
+    if (this.flushing) { if (!this.flushErrored) this.handleFlushError(engineTextFullError(true)); return; }
+    if (this.terminalizing) return;
+    this.ladder.handleEngineError(engineTextFullError(false), engine);
+    void this.closeEngine(engine);
+  }
+
   /** card RC-1 — leg given ⇒ close only if it IS the current leg (the ladder names the leg that failed). */
   private async closeEngine(leg?: unknown): Promise<void> {
     const engine = this.engine;
@@ -594,7 +536,7 @@ export class SttEngineOrchestrator extends EventEmitter {
       engine.off('error', this.boundHandlers.error);
       this.boundHandlers = null;
     }
-    this.heard.endLeg(engine.ackedAudioMs); this.engine = null; // RC-Q: count what this leg answered; the rest is owed to a replay
+    this.ladder.legEnds(engine); this.heard.endLeg(engine.ackedAudioMs); this.engine = null; // RC-Q: count what this leg answered; the rest is owed to a replay
     try { await engine.close(); } catch (err) { console.error('[SttEngineOrchestrator] closeEngine engine.close error:', errorPlace(err)); }
   }
 
@@ -615,11 +557,12 @@ export class SttEngineOrchestrator extends EventEmitter {
    *  exactly as a flush that produced nothing would (no words, no timestamps, nothing sent).
    *  Only the silence hang-up passes it, for a leg that was handed no audio — see
    *  `flushAndCloseLegForSilence` in orchestrator-rollover.ts for the ruling and why. */
-  private flushFinal(askEngine = true, withholdOnTimeout = false): Promise<FlushOutcome> {
+  private flushFinal(askEngine = true, withholdOnTimeout = false, capMs?: number): Promise<FlushOutcome> {
     const startedMs = this.now(), leg = this.engine, backlogMs = engineBacklogMs(this.engine, this.legFedBytes); // card RC-6; leg: card RC-L — the flush facts the `stt.cut` line reads (cut-log.ts), recorded at the ONE flush chokepoint
-    this.lastFlushCapMs = this.flushCapMs(); // card RC-2: the cap actually raced, for the refusal's message
-    return raceFlushFinal({ engine: askEngine ? this.engine : null, getOfflineText: () => foldConfirmedWithDraft(this.offlineAccum, this.onlineDraft, this.legFacts.draftJoin), language: this.startInput?.language ?? '', timeoutMs: this.lastFlushCapMs, setTimeoutFn: this._setTimeout, clearTimeoutFn: this._clearTimeout, onFlushSent: () => this.flushSentHook?.(backlogMs), withholdOnTimeout })
-      .then((o) => { this.lastFlush = { backlogMs, startedMs, endedMs: this.now(), timedOut: o.timedOut, lastWordMs: typeof o.result.last_word_ms === 'number' ? o.result.last_word_ms : null, legFedMs: this.legFedBytes / PCM_BYTES_PER_MS }; if (askEngine && leg !== null && !o.engineFinal) this.noteLegUnanswered(leg); return o; }); // RC-L
+    this.lastFlushCapMs = capMs === undefined ? Math.max(this.flushCapMs(), askEngine && isLastChance(this.asStallHost(), withholdOnTimeout) ? LAST_FLUSH_STALL_MS : 0) : Math.min(capMs, this.flushCapMs()); const stall = askEngine ? flushStall(this.asStallHost(), withholdOnTimeout) : undefined; // card RC-2: the cap actually raced, for the refusal's message
+    const endBeat = beatWhileDecoding(askEngine ? leg : null, (p) => { if (!this.saidOver) this.emit('engine-status', p); }); // LANG-MATCH: the phone waits 15 s for a frame
+    return raceFlushFinal({ engine: askEngine ? this.engine : null, getOfflineText: () => this.heardText(), language: this.startInput?.language ?? '', timeoutMs: this.lastFlushCapMs, setTimeoutFn: this._setTimeout, clearTimeoutFn: this._clearTimeout, onFlushSent: () => this.flushSentHook?.(backlogMs), withholdOnTimeout, ...(stall ? { stall } : {}) })
+      .then((o) => { endBeat(); this.lastFlush = { backlogMs, startedMs, endedMs: this.now(), timedOut: o.timedOut, lastWordMs: typeof o.result.last_word_ms === 'number' ? o.result.last_word_ms : null, legFedMs: this.legFedBytes / PCM_BYTES_PER_MS }; if (askEngine && leg !== null && !o.engineFinal) this.noteLegUnanswered(leg); if (askEngine && leg) this.stallWatch?.flushEnds(leg, o.engineFinal, o.timedOut ? this.lastFlushCapMs : null); if (askEngine && this.failover) afterFlush(this.asFailoverHost(), leg, o, withholdOnTimeout); return o; }); // RC-L; STT-FAILOVER (only the closing flush of a position-reporting engine withholds)
   }
 
   /** NR-50 — the cap this leg's flush races. `engineFedBytes` is exactly the
@@ -643,7 +586,7 @@ export class SttEngineOrchestrator extends EventEmitter {
    *  and this is the only frame the phone will get for the utterance. */
   private noteFlushRefused(timedOut: boolean): void {
     if (this.flushErrored) return;
-    this.engineErrorEmitted = true;
+    this.engineErrorEmitted = true; this.saidOver = true;
     // card RC-2 — the other refusal: a network engine's terminal flush that outran its backlog-scaled cap.
     const network = !isLocalDecodeEngine(this.engine?.id ?? '') && engineBacklogMs(this.engine, this.legFedBytes) !== null;
     this.emit('error', network
@@ -659,7 +602,7 @@ export class SttEngineOrchestrator extends EventEmitter {
    *  born. Unlike `engineFedBytes` it is never carried across a ladder rung. Read by `flushAndCloseLegForSilence` only. */
   private legFedBytes = 0;
   /** card RC-4 — facts about the leg now open, reset in `spawnEngine`; see `leg-facts.ts`. */
-  private readonly legFacts = new LegFacts();
+  private readonly legFacts = new LegFacts(() => this.segmentNotTranscribedDeclared || this.stallWatch?.mode === 'on'); // NR-443, NR-448
   /** card RC-5a — `RolloverHost.cutFloorSeq` and its source. */
   private readonly closedRunTail = new ClosedRunTail();
   private cutFloorSeq: number | null = null;
@@ -673,6 +616,7 @@ export class SttEngineOrchestrator extends EventEmitter {
   private closingDialError: Error | null = null;
   /** card HANGUP-3 — a `retryable:false` frame already went out for this recording (the phone holds one terminal stall). */
   private terminalErrorSpoken = false;
+  private saidOver = false; // LANG-MATCH: the phone was told it failed, so nothing says "still at it" after that (decode-beat.ts)
   /** card RC-1 — a DELIVERY cut startRollover refused because the leg was still OPENING (a pause cut inside a redial's
    *  connect window closed that leg — CR-12-E root cause §1.4 step 1). The cut stays owed and runs on the first chunk
    *  after the leg opens (pushChunk); cleared where a delivery rollover actually starts (orchestrator-rollover.ts). */
@@ -775,11 +719,23 @@ export class SttEngineOrchestrator extends EventEmitter {
   /** card RC-L — record what [leg] was handed and never answered, before it is closed. No-op for an engine that
    *  reports no processed position, and for a leg that answered everything it was handed. */
   private noteLegUnanswered(leg: EngineSubscriber): void {
-    if (leg !== this.engine) return;
+    if (leg !== this.engine || leg.startHeld) return; // SONIOX-VOCAB: never started ⇒ all it holds is silence, and nothing is owed
     const s = this.legFacts.answeredThroughSeq(leg.ackedAudioMs);
     if (s === null) return;
     this.unansweredFloorSeq = Math.min(this.unansweredFloorSeq ?? s, s); this.unheardVoice = true; // HANGUP-1: voice is owed
   }
   /** card RC-U — the current leg's vendor backlog is over `BACKLOG_HOLDS_CUT_ARMS_MS` (`engine-backlog.ts`). */
   private backlogHoldsCutArms(): boolean { return backlogHoldsCutArms(engineBacklogMs(this.engine, this.legFedBytes)); }
+  /** card NR-474 — the word-gap arm waits until the vendor is back in step (`engine-backlog.ts` `VendorCatchUp`); asked once per chunk. */
+  private readonly catchUp = new VendorCatchUp();
+  private wordGapHeld(): boolean { return this.catchUp.holdsWordGap(engineBacklogMs(this.engine, this.legFedBytes), this.legFacts.liveWords(0)?.lastWordEndMs ?? null); }
+  /** card STT-FAILOVER — the second route (`orchestrator-failover.ts`); absent ⇒ every site above that asks does nothing. */
+  private readonly failover: RecordingFailover | undefined;
+  private readonly failoverState = new FailoverState();
+  private asFailoverHost(): FailoverHost { return this as unknown as FailoverHost; }
+  /** card NR-448 — the clock and the numbers of the stall watch; absent ⇒ neither the switch nor a second route asks for it. */
+  private readonly stallWatch: StallWatch | undefined;
+  private asStallHost(): StallHost { return this as unknown as StallHost; }
+  /** The cap on one dial, read at the dial (`spawnEngine` has chosen the route by then). */
+  private get engineSpawnTimeoutMs(): number { return this.failover?.dialCapMs(this.baseSpawnTimeoutMs) ?? this.baseSpawnTimeoutMs; }
 }

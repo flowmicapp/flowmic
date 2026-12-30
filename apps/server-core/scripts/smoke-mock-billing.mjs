@@ -16,6 +16,7 @@
 // re-cut TWICE: 2026-08-01 down (free 10 / pro 60 / max 300) and 2026-08-02 back
 // up (free 20 / pro 900 / max 3,000 min; tokens 1M / 20M / 100M — see
 // docs/decisions/2026-08-02-b12-plan-minute-quota-resizing-options.md).
+// A third time on 2026-12-28 (120 / 1,200 / 3,600 min; docs/decisions/2026-12-28-owner-plan-minutes-and-token-ceilings.md).
 // If you change PLAN_LIMITS again, change the literals here too — they are
 // literals on purpose (reading them back out of PLAN_LIMITS would make the
 // assertion compare the table to itself and pass no matter what it says), which
@@ -101,9 +102,9 @@ async function main() {
     const q0 = await get(port, '/quota');
     log('initial plan', p0);
     log('initial quota', { stt_limit: q0.stt.limit_min, llm_limit: q0.llm.limit });
-    // 2026-08-02 fair line: free 20 min / 1M tokens. The llm limit is asserted too
+    // 2026-12-28: free 120 min / 1M tokens. The llm limit is asserted too
     // — a table edit that moved only one dimension used to slip through here.
-    assert(p0.plan === 'free' && q0.stt.limit_min === 20, `starts free @ 20min, got ${q0.stt.limit_min}`);
+    assert(p0.plan === 'free' && q0.stt.limit_min === 120, `starts free @ 120min, got ${q0.stt.limit_min}`);
     assert(q0.llm.limit === 1_000_000, `free llm limit 1M, got ${q0.llm.limit}`);
 
     const co = await post(port, '/checkout', { cycle: 'yearly' });
@@ -118,10 +119,10 @@ async function main() {
     // 2026-08-02: pro 900 min; 2026-08-27 tokens 20M → 5M (docs/decisions/
     // 2026-08-27-owner-quota-gauge-and-token-caps.md); 2026-09-23 pro 900 → 1000 min,
     // tokens 5M → 10M (docs/decisions/2026-09-23-owner-nr89-nr90-unshelve-price-
-    // and-token-caps.md). ⚠️ The mock gateway only
+    // and-token-caps.md). 2026-12-28 pro 1200 min. ⚠️ The mock gateway only
     // ever confirms to 'pro' — 'max' has no mock trigger, so this script cannot
     // cover the third tier and does not pretend to.
-    assert(cf.plan === 'pro' && qPro.stt.limit_min === 1000, `confirmed → pro @ 1000min, got ${qPro.stt.limit_min}`);
+    assert(cf.plan === 'pro' && qPro.stt.limit_min === 1_200, `confirmed → pro @ 1200min, got ${qPro.stt.limit_min}`);
     assert(qPro.llm.limit === 10_000_000, `pro llm limit 10M, got ${qPro.llm.limit}`);
 
     const ex = await post(port, '/expire', {});
@@ -129,8 +130,8 @@ async function main() {
     const qFree = await get(port, '/quota');
     log('quota after expire', { stt_limit: qFree.stt.limit_min });
     assert(
-      ex.plan === 'free' && ex.state === 'expired' && qFree.stt.limit_min === 20,
-      `expired → back to free @ 20min, got plan=${ex.plan} state=${ex.state} limit=${qFree.stt.limit_min}`,
+      ex.plan === 'free' && ex.state === 'expired' && qFree.stt.limit_min === 120,
+      `expired → back to free @ 120min, got plan=${ex.plan} state=${ex.state} limit=${qFree.stt.limit_min}`,
     );
 
     console.log('[mock-billing] PASS');

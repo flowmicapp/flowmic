@@ -113,16 +113,17 @@ export function answeredFloorSeq(liveLegAnsweredSeq: number | null, deadLegFloor
  * the phone owing nothing (the phone's recovery places what it re-transcribes early — NR-101 — so the
  * fewer outages reach it the better). THE ONE NUMBER, chosen by MAIN, not derived from the schedule;
  * what it costs is derived from it and pinned by test/stt-dead-leg-unanswered.test.ts
- * ({@link CONTINUOUS_RING_MAX_BYTES}). Push-to-talk keeps the ladder's own worst case (RT-3).
+ * ({@link CONTINUOUS_RING_MAX_BYTES}). Push-to-talk keeps the ladder's own worst case (RT-3),
+ * unless the client is told about losses: its press goes on dialling to the release and is owed the same (NR-443).
  */
 export const CONTINUOUS_UNFED_GRACE_MS = 180_000;
 
-/** The most a long recording's ring can hold: the 5 s window plus the grace, at 16 kHz s16le mono
+/** The most one recording's ring can hold: the 5 s window plus the grace, at 16 kHz s16le mono
  *  (32 bytes per ms) — ≈ 5.9 MB per session, held only while an outage or a backlog pins it. */
 export const CONTINUOUS_RING_MAX_BYTES = (DEFAULT_REPLAY_WINDOW_MS + CONTINUOUS_UNFED_GRACE_MS) * PCM_BYTES_PER_MS;
 
-/** The retention grace for audio no engine has answered: the ladder's worst case, or for a long
- *  recording the larger of that and {@link CONTINUOUS_UNFED_GRACE_MS}. */
-export function unfedGraceMsFor(continuous: boolean, ladderWorstCaseMs: number): number {
-  return continuous ? Math.max(ladderWorstCaseMs, CONTINUOUS_UNFED_GRACE_MS) : ladderWorstCaseMs;
+/** The retention grace for audio no engine has answered: the ladder's worst case, or for a recording whose ladder
+ *  dials until the end (a long one, or a declared press: book 06 §4.2) the larger of that and {@link CONTINUOUS_UNFED_GRACE_MS}. */
+export function unfedGraceMsFor(dialsToTheEnd: boolean, ladderWorstCaseMs: number): number {
+  return dialsToTheEnd ? Math.max(ladderWorstCaseMs, CONTINUOUS_UNFED_GRACE_MS) : ladderWorstCaseMs;
 }

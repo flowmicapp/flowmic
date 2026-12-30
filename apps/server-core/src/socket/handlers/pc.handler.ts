@@ -29,7 +29,7 @@ import type { Server, Socket } from 'socket.io';
 import { PROTOCOL_SCHEMA_VERSION, safeParseEvent } from '@flowmic/protocol';
 import type { Registry } from '../../room/registry';
 import type { RoomStore } from '../../room/store';
-import { errorPayload } from '../../errors';
+import { errorPayload, ServerError } from '../../errors';
 import { assertIntegratorOrigin, type IntegratorOriginGuard } from '../integrator-origin';
 import { probeMobileLiveness, type LivenessDeps } from '../../room/liveness';
 import type { PcAbsenceRecorder } from '../../room/pc-absence';
@@ -318,7 +318,7 @@ export function registerPcHandlers(socket: Socket, deps: PcHandlerDeps): void {
         });
         pushJoinBudget(socket, deps.budget); // card S2-02 - push point 1 of 4
       };
-      void confirmedMobiles(pc.room_uuid).then(finish);
+      void confirmedMobiles(pc.room_uuid).then(finish).catch((err: unknown) => safeAck(ack, errorPayload(err)));
     } catch (err) {
       safeAck(ack, errorPayload(err));
     }
@@ -346,6 +346,13 @@ export function registerPcHandlers(socket: Socket, deps: PcHandlerDeps): void {
       });
       return safeAck(ack, { error: 'AUTH_TOKEN_INVALID' });
     }
+    // NR-477 - every published desktop deletes its pairing on any error here but EXPIRED and
+    // UNVERIFIABLE (reconnect_ack.rs `on_reconnect_ack`), so a fault of OURS must be the second.
+    const refuseUnchecked = (err: unknown): void => {
+      if (err instanceof ServerError) return safeAck(ack, errorPayload(err)); // a decision, not a fault
+      logAuthRefusal({ code: 'AUTH_TOKEN_UNVERIFIABLE', where: 'pc:reconnect', kind: 'pc', node: deps.nodeId, token: parsed.data.token, error: errorPlace(err) });
+      safeAck(ack, { error: 'AUTH_TOKEN_UNVERIFIABLE' });
+    };
     // Zombie-room gate (#6 P0): a socket whose handshake PRESENTED an account
     // JWT that failed verification must not re-enter its room on the device
     // token alone. The handshake itself never rejects (middleware contract),
@@ -358,78 +365,84 @@ export function registerPcHandlers(socket: Socket, deps: PcHandlerDeps): void {
     // The code is the caller's OWN credential verdict (AUTH_TOKEN_EXPIRED vs
     // AUTH_TOKEN_INVALID) — the desktop routes EXPIRED to its key-clearing
     // hook and keeps the pairing credential (socket/pairing.rs).
-    const accountAuthError = getAccountAuthError(socket);
-    if (accountAuthError !== null) {
-      // book 18 §7.3 write site ② — the refusal above is the ONLY moment anyone
-      // learns that this machine's cloud login is dead while it is NOT in its
-      // room, so it is the only place that can put that fact where presence can
-      // read it.
-      //
-      // ONLY the EXPIRED verdict is recorded. AUTH_TOKEN_INVALID says 「this key
-      // did not verify」, which may not even be this PC calling — spelling that
-      // 「its login expired」 would be inventing a fact, so that branch degrades
-      // to today's answer (a bare 「not here」).
-      //
-      // IT-13 — a read-only findPcByToken (not reconnectPc, which would
-      // setOnline) finds the row; an unresolved token has no row to write.
-      if (accountAuthError === 'AUTH_TOKEN_EXPIRED') {
-        const row = registry.findPcByToken(parsed.data.token);
-        if (row !== null) deps.pcAbsence.note(row.id, 'auth_expired');
-      }
-      logAuthRefusal({ code: accountAuthError, where: 'pc:reconnect-zombie-room', kind: 'pc', node: deps.nodeId, token: parsed.data.token });
-      return safeAck(ack, { error: accountAuthError });
-    }
-    // A2 cross-account gate (owner 2026-08-11 cloud logout / switch account):
-    // a socket whose handshake carried a VERIFIED account JWT for user X must
-    // not re-enter a room on a device token minted under user Y. Without this,
-    // "log out → paste another account's KEY" reconnects the desktop into the OLD
-    // account's row (`setAuth(userId: pc.user_id)` below adopts the token's
-    // user wholesale), so the machine keeps speaking as the account it just
-    // signed out of — the cross-account cousin of crossed IDs.
-    //
-    // The refusal code is deliberately the EXISTING `AUTH_TOKEN_INVALID`, no
-    // new code: on the desktop that verdict already means 「device token is
-    // dead → clear it, re-register」 (socket/pairing.rs on_reconnect_ack), and
-    // the fresh pc:register resolves its acting user from the CURRENT verified
-    // JWT — i.e. the refusal is precisely what routes the machine into the new
-    // account. `AUTH_TOKEN_EXPIRED` must NOT be borrowed here: the desktop
-    // routes that one to its Cloud-Key-clearing hook, which would wipe the key
-    // the user just pasted.
-    //
-    // Read-only lookup (findPcByToken, NOT reconnectPc): the gate must decide
-    // before anything calls setOnline(true), or a refused PC would be marked
-    // present (the same trap IT-13 documents on the expiry branch above).
-    // Standalone is untouched by construction: no jwt handshake config exists
-    // there, so `getAccount` is always null. An unresolved token falls through
-    // to reconnectPc's own null → AUTH_TOKEN_INVALID, byte-identical to today.
-    const account = getAccount(socket);
-    if (account !== null) {
-      const owned = registry.findPcByToken(parsed.data.token);
-      if (owned !== null && owned.user_id !== account.userId) {
-        logAuthRefusal({
-          code: 'AUTH_TOKEN_INVALID',
-          where: 'pc:reconnect-cross-account',
-          kind: 'pc',
-          node: deps.nodeId,
-          token: parsed.data.token,
-          userId: account.userId,
-        });
-        return safeAck(ack, { error: 'AUTH_TOKEN_INVALID' });
-      }
-    }
-    // B12 (2026-09-02, WP-6) — same truthiness `writerOnly()` guards every
-    // other per-role decision in this file with; not acted on as a refusal
-    // here (pc:reconnect is deliberately SERVED on a replica), only read to
-    // stop `reconnectPc` minting a PCID that would just churn — see that
-    // method's own doc.
-    const skipPcidBackfill = deps.writerOnly() !== null;
-    // Check the real room before reconnectPc writes online. The same closure
-    // runs after read-through, so newly landed rows cannot bypass the check.
-    const reconnect = () => {
-      assertIntegratorOrigin(deps.integratorOrigin, registry.findPcByToken(parsed.data.token), socket, 'pc');
-      return registry.reconnectPc(parsed.data.token, parsed.data.client_instance_id, parsed.data.machine_uid, { skipPcidBackfill });
-    };
     try {
+      const accountAuthError = getAccountAuthError(socket);
+      if (accountAuthError !== null) {
+        // book 18 §7.3 write site ② — the refusal above is the ONLY moment anyone
+        // learns that this machine's cloud login is dead while it is NOT in its
+        // room, so it is the only place that can put that fact where presence can
+        // read it.
+        //
+        // ONLY the EXPIRED verdict is recorded. AUTH_TOKEN_INVALID says 「this key
+        // did not verify」, which may not even be this PC calling — spelling that
+        // 「its login expired」 would be inventing a fact, so that branch degrades
+        // to today's answer (a bare 「not here」).
+        //
+        // IT-13 — a read-only findPcByToken (not reconnectPc, which would
+        // setOnline) finds the row; an unresolved token has no row to write.
+        if (accountAuthError === 'AUTH_TOKEN_EXPIRED') {
+          // The refusal below stands on its own: a reason nobody could write down costs
+          // the presence answer its "why", never the caller its verdict (NR-477).
+          try {
+            const row = registry.findPcByToken(parsed.data.token);
+            if (row !== null) deps.pcAbsence.note(row.id, 'auth_expired');
+          } catch (err) {
+            log.warn('pc:reconnect: the reason for this absence could not be written down', { error: errorPlace(err) });
+          }
+        }
+        logAuthRefusal({ code: accountAuthError, where: 'pc:reconnect-zombie-room', kind: 'pc', node: deps.nodeId, token: parsed.data.token });
+        return safeAck(ack, { error: accountAuthError });
+      }
+      // A2 cross-account gate (owner 2026-08-11 cloud logout / switch account):
+      // a socket whose handshake carried a VERIFIED account JWT for user X must
+      // not re-enter a room on a device token minted under user Y. Without this,
+      // "log out → paste another account's KEY" reconnects the desktop into the OLD
+      // account's row (`setAuth(userId: pc.user_id)` below adopts the token's
+      // user wholesale), so the machine keeps speaking as the account it just
+      // signed out of — the cross-account cousin of crossed IDs.
+      //
+      // The refusal code is deliberately the EXISTING `AUTH_TOKEN_INVALID`, no
+      // new code: on the desktop that verdict already means 「device token is
+      // dead → clear it, re-register」 (socket/pairing.rs on_reconnect_ack), and
+      // the fresh pc:register resolves its acting user from the CURRENT verified
+      // JWT — i.e. the refusal is precisely what routes the machine into the new
+      // account. `AUTH_TOKEN_EXPIRED` must NOT be borrowed here: the desktop
+      // routes that one to its Cloud-Key-clearing hook, which would wipe the key
+      // the user just pasted.
+      //
+      // Read-only lookup (findPcByToken, NOT reconnectPc): the gate must decide
+      // before anything calls setOnline(true), or a refused PC would be marked
+      // present (the same trap IT-13 documents on the expiry branch above).
+      // Standalone is untouched by construction: no jwt handshake config exists
+      // there, so `getAccount` is always null. An unresolved token falls through
+      // to reconnectPc's own null → AUTH_TOKEN_INVALID, byte-identical to today.
+      const account = getAccount(socket);
+      if (account !== null) {
+        const owned = registry.findPcByToken(parsed.data.token);
+        if (owned !== null && owned.user_id !== account.userId) {
+          logAuthRefusal({
+            code: 'AUTH_TOKEN_INVALID',
+            where: 'pc:reconnect-cross-account',
+            kind: 'pc',
+            node: deps.nodeId,
+            token: parsed.data.token,
+            userId: account.userId,
+          });
+          return safeAck(ack, { error: 'AUTH_TOKEN_INVALID' });
+        }
+      }
+      // B12 (2026-09-02, WP-6) — same truthiness `writerOnly()` guards every
+      // other per-role decision in this file with; not acted on as a refusal
+      // here (pc:reconnect is deliberately SERVED on a replica), only read to
+      // stop `reconnectPc` minting a PCID that would just churn — see that
+      // method's own doc.
+      const skipPcidBackfill = deps.writerOnly() !== null;
+      // Check the real room before reconnectPc writes online. The same closure
+      // runs after read-through, so newly landed rows cannot bypass the check.
+      const reconnect = () => {
+        assertIntegratorOrigin(deps.integratorOrigin, registry.findPcByToken(parsed.data.token), socket, 'pc');
+        return registry.reconnectPc(parsed.data.token, parsed.data.client_instance_id, parsed.data.machine_uid, { skipPcidBackfill });
+      };
       let result = reconnect();
       // ── LOCAL MISS (B1, 2026-09-02) ────────────────────────────────────
       //
@@ -500,9 +513,9 @@ export function registerPcHandlers(socket: Socket, deps: PcHandlerDeps): void {
           schema_ver: PROTOCOL_SCHEMA_VERSION,
         });
       };
-      void confirmedMobiles(pc.room_uuid).then(finish);
+      void confirmedMobiles(pc.room_uuid).then(finish).catch(refuseUnchecked);
     } catch (err) {
-      safeAck(ack, errorPayload(err));
+      refuseUnchecked(err);
     }
   });
 

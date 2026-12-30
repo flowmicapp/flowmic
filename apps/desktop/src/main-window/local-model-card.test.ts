@@ -79,7 +79,8 @@ vi.mock('@tauri-apps/api/event', () => ({ emit: vi.fn(), listen: vi.fn() }));
 
 import LocalModelCard from './components/LocalModelCard.vue';
 import { resetModelStoreForTest, type ModelStore } from '../lib/model-client';
-import { asModelsStatus, type ModelsStatus } from '../lib/model-status';
+import { anyModelReady, asModelsStatus, type ModelsStatus } from '../lib/model-status';
+import { withVerdicts } from '../lib/model-verdict-test-support';
 import { S, setLocale } from '../lib/strings';
 import { UI_LOCALES, type UiLocale } from '../lib/strings/locale';
 
@@ -154,7 +155,7 @@ function mkStatus(over: {
       : (legacy.state === 'downloading' ? (legacy.model_id as string) : null),
     in_use_model_ids: over.inUse ?? [],
   };
-  const s = asModelsStatus(body);
+  const s = asModelsStatus(withVerdicts(body));
   if (s === null) throw new Error('fixture failed the wire narrowing — fix the fixture, not the test');
   return s;
 }
@@ -268,6 +269,25 @@ describe('the built-in speech model card', () => {
     expect(html).toContain('the next attempt carries on from there');
   });
 
+  it('downloading — all bytes are here: it says it is checking, not that time is left', async () => {
+    const html = await render({
+      status: st({ state: 'downloading', bytes_done: REAL_TOTAL, source: 'github-tarball', rate_bytes_per_sec: 1_048_576 }),
+      rateSamples: [...SETTLED],
+    });
+    expect(html).toMatch(/strip-h"[^>]*>Checking…</);
+    expect(html).toContain('class="indeterminate bar"');
+    expect(html).not.toContain('min left');
+    expect(html).not.toContain('estimating');
+    expect(html).not.toContain('MB/s');
+    // Positive control: one byte short is still a download.
+    const short = await render({
+      status: st({ state: 'downloading', bytes_done: REAL_TOTAL - 1, rate_bytes_per_sec: 1_048_576 }),
+      rateSamples: [...SETTLED],
+    });
+    expect(short).toMatch(/strip-h"[^>]*>Downloading</);
+    expect(short).toContain('MB/s');
+  });
+
   it('downloading — the source label FOLLOWS the failover, so a move is visible', async () => {
     const first = await render({ status: st({ state: 'downloading', source: 'hf' }) });
     expect(first).toContain('Hugging Face');
@@ -342,16 +362,22 @@ describe('the built-in speech model card', () => {
     const html = await render({ status: st({ state: 'ready' }) });
     expect(html).toContain('Downloaded');
     expect(html).toContain('Check the files again');
-    // Nothing to download, so no download offer — but a not-selected ready
-    // pack can be put to use for the visible language.
+    // Nothing to download, so no download offer. The only ready pack is what
+    // opens whether or not anybody picked it (LANG-MATCH), so the row says so
+    // and offers no button that would change nothing.
     expect(html).not.toContain('Download the model');
-    expect(html).toContain('Use for this language');
+    expect(html).toContain('In use for this language');
+    expect(html).not.toContain('Use for this language');
 
-    const selected = await render({
-      status: mkStatus({ legacy: { state: 'ready' }, selected: { en: PACK_ID } }),
+    // A second ready pack, not the one that opens, can be put to use.
+    const two = await render({
+      status: mkStatus({
+        catalog: [wireEntry(), wireEntry({ model_id: 'pack-two', tier: 'multilingual' })],
+        models: [wireSnap({ state: 'ready' }), wireSnap({ state: 'ready', model_id: 'pack-two' })],
+      }),
     });
-    expect(selected).toContain('In use for this language');
-    expect(selected).not.toContain('Use for this language');
+    expect(two.match(/In use for this language/g)).toHaveLength(1);
+    expect(two.match(/Use for this language/g)).toHaveLength(1);
   });
 
   it('failed — what to DO is body copy, the machine truth is folded but kept', async () => {
@@ -366,6 +392,42 @@ describe('the built-in speech model card', () => {
     // the pack it belongs to, because eight packs can fail independently.
     expect(html).toContain('Technical detail');
     expect(html).toContain(`${PACK_ID} — ENETUNREACH: hf-mirror: no route to host`);
+  });
+
+  it('🔴 a full disk says how much room it takes, and does not send anybody to look at the network', async () => {
+    const full = { code: 'MODEL_DISK_FULL', message: 'ENOSPC', needed_bytes: 700 * 1024 * 1024 };
+    const html = await render({ status: st({ state: 'failed', error: full }) });
+    // The sentence names two buttons in quotation marks; the markup escapes them.
+    expect(html.replaceAll('&quot;', '"')).toContain(S.model_failed_disk_full.replace('{size}', '700 MB'));
+    expect(html).not.toContain(S.model_failed_next);
+    // An archive that arrived and could not be unpacked is no network problem either.
+    const tar = await render({ status: st({ state: 'failed', error: { code: 'MODEL_DOWNLOAD_FAILED', message: 'tar extraction failed (bzip2)' } }) });
+    expect(tar).not.toContain('check the network');
+    expect(tar).toContain('Download failed');
+    expect(tar).toContain('Try again — it carries on from where it stopped');
+    expect(tar).toContain(`${PACK_ID} — MODEL_DOWNLOAD_FAILED: tar extraction failed (bzip2)`);
+    // Control: a server that cannot be reached keeps the network sentence.
+    const other = await render({ status: st({ state: 'failed', error: { code: 'MODEL_SOURCE_UNREACHABLE', message: 'x' } }) });
+    expect(other).toContain(S.model_failed_next);
+  });
+
+  it('🔴 a full disk opens the fold with the folder control its sentence names', async () => {
+    const fold = (html: string): string => /<details class="fold storage"[^>]*>[\s\S]*?<\/details>/.exec(html)![0];
+    const isOpen = (html: string): boolean => /^<details[^>]* open/.test(fold(html));
+    const full = await render({ status: st({ state: 'failed', error: { code: 'MODEL_DISK_FULL', message: 'ENOSPC', needed_bytes: 700 * 1024 * 1024 } }) });
+    expect(S.model_failed_disk_full, 'the sentence names the control').toContain(`"${S.model_root_title}"`);
+    expect(fold(full)).toContain(S.model_root_title);
+    expect(fold(full)).toContain(S.model_root_change);
+    expect(isOpen(full)).toBe(true);
+    // Controls: any other failure, and no failure at all, leave it closed.
+    expect(isOpen(await render({ status: st({ state: 'failed', error: { code: 'MODEL_SOURCE_UNREACHABLE', message: 'x' } }) }))).toBe(false);
+    expect(isOpen(await render({ status: st() }))).toBe(false);
+  });
+
+  it('🔴 「nothing was started」 is only said when nothing was', async () => {
+    const said = S.model_action_failed;
+    expect(await render({ status: st(), actionError: 'signal timed out', nothingHappened: false })).not.toContain(said);
+    expect(await render({ status: st(), actionError: 'MODEL_IN_USE', nothingHappened: true })).toContain(said);
   });
 
   it('🔴 unknown — no download offer is made on the strength of a failed read', async () => {
@@ -512,15 +574,15 @@ describe('the built-in speech model card', () => {
     expect(liveBtn?.outer).not.toContain(' disabled');
   });
 
-  it('a streaming pack is a visible row with the truthful refusal, not a hidden one and not a button', async () => {
+  it('a preview pack can be downloaded, and says what the reader gets from it', async () => {
     const html = await render({
       status: mkStatus({
         catalog: [wireEntry({ model_id: 'zipformer-stream', streaming: 'streaming', tier: 'lite' })],
         models: [wireSnap({ model_id: 'zipformer-stream' })],
       }),
     });
-    expect(html).toContain('Streaming pack — this version cannot use it yet');
-    expect(html).not.toContain('Download the model');
+    expect(html).toContain('Live preview while you speak');
+    expect(html).toContain('Download the model');
   });
 
   it('the language picker and the movable folder row are on the card (owner 2026-08-22)', async () => {
@@ -548,7 +610,8 @@ describe('the built-in speech model card', () => {
       fileURLToPath(new URL('./components/LocalModelCard.vue', import.meta.url)),
       'utf8',
     );
-    expect(src).toContain('startModelDownload(row.entry.model_id, langKey)');
+    expect(src).toContain('startModelDownload(row.entry.model_id, row.preview ? undefined : langKey.value)');
+    expect(src).toContain('@click="fetchPack(row)"');
     expect(src).toContain('cancelModelDownload(row.entry.model_id)');
     expect(src).toContain('applyModelsRoot(rootInput.value)');
     expect(src).toContain('resetModelsRoot()');
@@ -617,6 +680,31 @@ describe('the built-in speech model card', () => {
     // Positive control: the same render DOES carry the row's real action, so
     // an empty page cannot green this by rendering nothing.
     expect(html).toContain('Download the model');
+  });
+
+  it.each(['ready', 'partial', 'failed'])('a pack that does not work on this computer (%s): its size and a delete button, nothing to download or to use', async (state) => {
+    const old = { model_id: 'sherpa-onnx-zipformer-zh-en-2023-11-22', attribution: 'an older pack' };
+    const catalog = (works: boolean): Record<string, unknown>[] => [wireEntry({ ...old, works_here: works }), wireEntry()];
+    const models = [
+      wireSnap({ model_id: old.model_id, state, bytes_done: 1, disk_bytes: REAL_TOTAL }),
+      wireSnap({ state: 'ready', bytes_done: REAL_TOTAL, disk_bytes: REAL_TOTAL }),
+    ];
+    /** The old pack's row; the last one also has what comes after the list. */
+    const row = (html: string): string =>
+      html.split(/<div class="pack[ "]/).find((part) => part.includes(old.attribution))!.split('<details')[0]!;
+    const html = await render({ status: mkStatus({ catalog: catalog(false), models }) });
+    expect(buttons(row(html)).map((b) => b.inner.replace(/<[^>]*>/g, '').trim())).toEqual([S.op_delete]);
+    expect(deleteButton(row(html))?.outer).not.toContain('disabled');
+    expect(row(html)).toContain('Downloaded 228 MB');
+    expect(row(html), 'nor advice about a new download').not.toContain(S.model_failed_next);
+    expect(html.lastIndexOf('an older pack'), 'after the packs that work').toBeGreaterThan(html.lastIndexOf('SenseVoice by FunAudioLLM'));
+    const elsewhere = await render({ status: mkStatus({ catalog: catalog(true), models, selected: { en: PACK_ID } }) });
+    expect(buttons(row(elsewhere)).some((b) => !b.inner.includes(S.op_delete)), 'control: where it works it can be used').toBe(true);
+  });
+
+  it('a pack that does not work on this computer is not "a model is there"', () => {
+    const only = (works: boolean): boolean => anyModelReady(mkStatus({ catalog: [wireEntry({ works_here: works })], models: [wireSnap({ state: 'ready' })] }));
+    expect([only(false), only(true)]).toEqual([false, true]);
   });
 
   it('🔴 NR-7: the pack IN USE has the control DISABLED — and says why beside it', async () => {

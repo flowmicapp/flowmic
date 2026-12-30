@@ -10,6 +10,7 @@
 // limit counts only what comes OUT of the model, so without this file nothing
 // bounds what goes in or how often.
 
+import type { TrialLimit } from '@flowmic/protocol';
 import type { AuthContext } from '../auth/middleware';
 import type { TrialComposeCallsRepo } from '../db/repos/trial-compose-calls.repo';
 import { utcDay } from '../site/sanitize';
@@ -35,6 +36,23 @@ export const TRIAL_LAST_SENTENCE_MS = 120_000;
 export interface TrialComposeDials { composeMaxChars: number; composeMaxAround: number; composePerIdentity: number; composePerPage: number; composePerDay: number; composeUncheckedPerDay: number }
 
 export type TrialComposeRule = 'length' | 'language' | 'replica' | 'identity' | 'time_used' | 'per_identity' | 'per_page' | 'per_day' | 'unchecked_per_day' | 'replaced_length' | 'around';
+
+/** What the visitor is told about each rule (docs/rebuild/22 §4.3, table at the end of
+ *  this limit; wire field docs/rebuild/04 §3.4-b). null = no field, so the client shows
+ *  the sentence it has for the bare code: none of the three would be true there. */
+export const TRIAL_LIMIT_OF: Readonly<Record<TrialComposeRule, TrialLimit | null>> = {
+  length: 'text_too_long',
+  replaced_length: 'text_too_long',
+  per_identity: 'visitor_spent',
+  per_page: 'visitor_spent',
+  time_used: 'visitor_spent',
+  per_day: 'day_spent',
+  unchecked_per_day: 'day_spent',
+  around: null,
+  language: null,
+  replica: null,
+  identity: null,
+};
 
 export interface TrialComposeRefusal {
   rule: TrialComposeRule;

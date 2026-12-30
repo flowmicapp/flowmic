@@ -110,11 +110,9 @@ export function buildEmailVerificationLink(baseUrl: string, linkToken: string): 
 }
 
 /**
- * The message itself. English only, plain text, no HTML part — both choices
- * are the password-reset template's, made for the same mechanical reasons
- * (its header carries them in full): the account row has no language column,
- * so any 「translation」 would be a guess rendered as a fact; and an HTML mail
- * is the shape every phishing filter is tuned for.
+ * The message itself. English only (docs/decisions/2026-12-29-owner-emails-english-only.md),
+ * plain text, no HTML part — the last for the password-reset template's reason:
+ * an HTML mail is the shape every phishing filter is tuned for.
  *
  * No greeting by name: `users.display_name` is not verified, and putting an
  * unverified string into an email is a small self-service phishing kit — the

@@ -28,7 +28,6 @@ ContinuousOffer _offer({int? cap = 30, double usedMin = 88, double limitMin = 90
       signedIn: true,
       summary: CloudSummary(
         minutes: noMeter ? null : CloudMeter(used: usedMin, limit: limitMin),
-        tokens: const CloudMeter(used: 1, limit: 20000000),
         continuousMinutes: cap,
       ),
     );

@@ -64,14 +64,16 @@ import { paddleSignature, subscriptionFrame, diff } from './g17-paddle-billing-c
 //   document's own header marks those numbers "no longer the current values").
 // These six lines must be UPDATED BY HAND on the next ruling — see the longer
 // note in g17-paddle-billing-chain.mjs for why that cost is the point.
-const FREE_STT_MIN = 20;
+// 2026-12-28: minutes 20 / 1000 / 3,000 → 120 / 1,200 / 3,600; the token cells here did not move
+// (docs/decisions/2026-12-28-owner-plan-minutes-and-token-ceilings.md).
+const FREE_STT_MIN = 120;
 const FREE_LLM = 1_000_000;
 // 2026-09-23: 900 → 1000 (docs/decisions/2026-09-23-owner-nr89-nr90-unshelve-price-and-token-caps.md §1-5).
-const PRO_STT_MIN = 1000;
+const PRO_STT_MIN = 1_200;
 // 2026-08-27: 20M → 5M (docs/decisions/2026-08-27-owner-quota-gauge-and-token-caps.md).
 // 2026-09-23: 5M → 10M (docs/decisions/2026-09-23-owner-nr89-nr90-unshelve-price-and-token-caps.md §1-3).
 const PRO_LLM = 10_000_000;
-const MAX_STT_MIN = 3_000;
+const MAX_STT_MIN = 3_600;
 // 2026-08-27: 100M → 15M (docs/decisions/2026-08-27-owner-quota-gauge-and-token-caps.md).
 // 2026-09-23: 15M → 50M (same ruling §1-3). MAX_STT_MIN stays 3,000 (§1-5).
 const MAX_LLM = 50_000_000;

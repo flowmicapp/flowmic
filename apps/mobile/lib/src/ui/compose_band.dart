@@ -50,6 +50,7 @@ import '../signaling/wire_payloads.dart' show ControlKeyKind, SendPolicy;
 // (that file's header: 「Do not add a second `.length` … anywhere else」), so the
 // strip and the live draft row cannot answer 「how many characters this passage has」 differently.
 import '../timeline/entry_metrics.dart' show textWordCount;
+import 'dock_key_label.dart';
 import 'haptics.dart';
 // NR-4 (e): the collapsed preview's voice-origin glyph is the SAME mic the dock
 // and the sheet draw — a second hand-drawn microphone anywhere is a bug
@@ -132,10 +133,11 @@ const double kDockPaddingTop = 10;
 /// The uniform gap between the dock's rows (`.dock{…gap:9px}`).
 const double kDockRowGap = 9;
 
-/// The policy chip's glyph-only face ([SendPolicyChip.compact]) — one touch
-/// target wide. Shared because row 1 (`_modePolicyRowRouted`) reserves exactly
-/// this much for it before it lets the mode segments have the rest.
-const double kSendPolicyChipCompactWidth = kComposeTouchTarget;
+/// Row 1 as a whole (`mode_policy_row.dart` wears it). The policy flash
+/// ([SendPolicyFlashChip]) floats above the dock's top border, and since the
+/// send chip may stand on row 1's second line, the row and not the chip is what
+/// tells it where that border is.
+const Key kModePolicyRowKey = ValueKey<String>('compose.modeRow');
 
 // ── VF-8 · tablet (mock frame A-TAB) ────────────────────────────────────────
 // `<div class="dock" style="flex-direction:row;gap:12px;align-items:stretch;
@@ -708,9 +710,10 @@ class _ComposeBandState extends State<ComposeBand> {
               // paddings recovers ~3dp a key, shrinking the word would undo
               // the rung the user raised (the ladder exists to make text
               // BIGGER), and shorter copy is off the table. So the word WRAPS:
-              // CJK breaks between glyphs, Latin at its spaces, and the
-              // engine hard-breaks a single over-wide word (measured in
-              // support/legibility.dart's `expectParagraphLegible`).
+              // CJK breaks between glyphs, Latin at its spaces. A
+              // single word wider than its key is the one exception: it was
+              // hard-broken inside (「Очистит / ь」 at 320dp), and now its
+              // letters get smaller instead ([DockKeyLabel], 2026-12-29).
               // The 44dp ruler is a FLOOR, not a cap — the key grows to hold
               // its second line (measured, ja at 360dp: the wrapped key is
               // 48 / 52 / 58dp at the large / xlarge / xxlarge rungs — at
@@ -723,12 +726,9 @@ class _ComposeBandState extends State<ComposeBand> {
               // ellipsis stays only as the >2-line last resort — nothing in
               // the nine locales reaches it; compose_row_one_fit_test.dart
               // asserts that per cell.
-              Text(
+              DockKeyLabel(
                 label,
-                key: ValueKey<String>('compose.ctrl.${kind.name}.label'),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                textAlign: TextAlign.center,
+                labelKey: ValueKey<String>('compose.ctrl.${kind.name}.label'),
                 // `.kt{font-size:10px;color:var(--sub)}`
                 style: TextStyle(color: FlowMicDockColors.sub, fontSize: 10),
               ),

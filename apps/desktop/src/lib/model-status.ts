@@ -41,6 +41,8 @@ export type ModelState = (typeof MODEL_STATES)[number];
 export interface ModelError {
   code: string;
   message: string;
+  /** With MODEL_DISK_FULL: the free space the rest of the pack takes. */
+  needed_bytes?: number;
 }
 
 /** §4's snapshot. Field names ARE the contract — they are not renamed on the way
@@ -136,6 +138,9 @@ export interface CatalogEntry {
   attribution: string;
   streaming: StreamingKind;
   bytes_total: number | null;
+  /** False = it does not work on this computer (book 06 §3.1 ⑪). The server
+   *  lists such a pack only when it is on the disk, so that it can be deleted. */
+  works_here: boolean;
 }
 
 export interface ModelsRootInfo {
@@ -143,6 +148,24 @@ export interface ModelsRootInfo {
   default_dir: string;
   configured: boolean;
 }
+
+/** One spoken language's answer, computed by the server out of the functions the
+ *  engine itself opens with (book 06 §3.1). The desktop renders it and never
+ *  works it out again: until LANG-MATCH this file carried a copy of the server's
+ *  preference order, and a copy is a second opinion. */
+export interface LanguageModelVerdict {
+  /** The model we suggest, downloaded or not. `null` = no model of ours is good
+   *  enough for this language. */
+  recommended: string | null;
+  /** The model that opens if this language is spoken now. `null` = none does. */
+  opens: string | null;
+  /** Whether `recommended` is worth offering to somebody `opens` already works
+   *  for (book 06 §3.1). Many of our suggestions are not. */
+  worth_replacing: boolean;
+}
+
+/** The verdict key for 「no language named」 (the routing table's fallback row). */
+export const ANY_LANGUAGE = '*';
 
 export interface ModelsStatus {
   /** The legacy top-level snapshot (the SenseVoice row) — kept so older
@@ -159,6 +182,11 @@ export interface ModelsStatus {
    *  card disables its control from this list; it is not the enforcement.
    *  Empty from a server that predates the field. */
   in_use_model_ids: string[];
+  /** Per bare spoken-language code, plus [ANY_LANGUAGE]. */
+  language_models: Record<string, LanguageModelVerdict>;
+  /** The language the built-in engine was last asked to recognise since the local
+   *  service started, or `null` if it has not been asked. */
+  last_spoken_lang: string | null;
 }
 
 function asCatalogEntry(v: unknown): CatalogEntry | null {
@@ -181,6 +209,7 @@ function asCatalogEntry(v: unknown): CatalogEntry | null {
     attribution: str(o.attribution),
     streaming,
     bytes_total: typeof total === 'number' && Number.isFinite(total) && total > 0 ? total : null,
+    works_here: o.works_here !== false,
   };
 }
 
@@ -226,6 +255,8 @@ export function asModelsStatus(v: unknown): ModelsStatus | null {
     configured: rootRaw.configured === true,
   };
   if (root.dir === '') return null;
+  const verdicts = asLanguageModels(o.language_models);
+  if (verdicts === null) return null;
   return {
     legacy,
     catalog,
@@ -237,7 +268,24 @@ export function asModelsStatus(v: unknown): ModelsStatus | null {
     in_use_model_ids: Array.isArray(o.in_use_model_ids)
       ? o.in_use_model_ids.filter((x): x is string => typeof x === 'string')
       : [],
+    language_models: verdicts,
+    last_spoken_lang: nonEmpty(o.last_spoken_lang),
   };
+}
+
+/** `null` when the field is missing or any row does not parse. The whole answer
+ *  is then refused, as for a broken catalog row: an empty map would read as
+ *  「no language has a model」, which is a statement, and nobody made it. */
+function asLanguageModels(v: unknown): Record<string, LanguageModelVerdict> | null {
+  if (v === null || typeof v !== 'object' || Array.isArray(v)) return null;
+  const id = (x: unknown): x is string | null => x === null || (typeof x === 'string' && x !== '');
+  const out: Record<string, LanguageModelVerdict> = {};
+  for (const [lang, raw] of Object.entries(v as Record<string, unknown>)) {
+    const o = (raw ?? {}) as { recommended?: unknown; opens?: unknown; worth_replacing?: unknown };
+    if (!id(o.recommended) || !id(o.opens) || typeof o.worth_replacing !== 'boolean') return null;
+    out[lang] = { recommended: o.recommended, opens: o.opens, worth_replacing: o.worth_replacing };
+  }
+  return out;
 }
 
 /** NR-7 — may this pack be deleted from the card?
@@ -259,20 +307,32 @@ export function snapshotForModel(status: ModelsStatus | null, modelId: string): 
   return status?.models.find((m) => m.model_id === modelId) ?? null;
 }
 
-/** Any pack ready = the built-in engine has something to open somewhere. The
- *  main-window notice keys on this (a machine with the French pack ready must
- *  not be nagged that "the model" is missing). */
-export function anyModelReady(status: ModelsStatus | null): boolean {
-  return status !== null && status.models.some((m) => m.state === 'ready');
+/** A pack that only draws the text while somebody speaks (book 06 §3.1 ⑧). It is
+ *  never what recognises the recording, so it can be downloaded and deleted, and
+ *  it can be neither 「in use」 nor chosen. */
+export function isPreviewPack(c: CatalogEntry): boolean {
+  return c.streaming === 'streaming';
 }
 
-/** Catalog rows claiming `lang`, in the order the card lists them:
- *  recommended → multilingual → lite → streaming(refused) last. */
+/** Any pack ready = the built-in engine has something to open somewhere. The
+ *  main-window notice keys on this (a machine with the French pack ready must
+ *  not be nagged that "the model" is missing). A preview pack opens nothing, and
+ *  neither does one that does not work on this computer. */
+export function anyModelReady(status: ModelsStatus | null): boolean {
+  return status !== null && status.models.some((m) =>
+    m.state === 'ready' && !status.catalog.some((c) => c.model_id === m.model_id && (isPreviewPack(c) || !c.works_here)));
+}
+
+/** Catalog rows claiming `lang`, in the order the card LISTS them: the one we
+ *  suggest first, then by the catalog's tiers, the preview packs after them, one that
+ *  cannot work here at the end. An order of display only: which row opens is
+ *  `language_models`' answer. */
 export function catalogRowsFor(status: ModelsStatus | null, lang: string): CatalogEntry[] {
   if (status === null) return [];
   const rows = status.catalog.filter((c) => c.spoken.includes(lang));
+  const best = status.language_models[lang]?.recommended ?? null;
   const rank = (c: CatalogEntry): number =>
-    c.streaming === 'streaming' ? 3 : { recommended: 0, multilingual: 1, lite: 2 }[c.tier];
+    c.model_id === best ? -1 : !c.works_here ? 4 : isPreviewPack(c) ? 3 : { recommended: 0, multilingual: 1, lite: 2 }[c.tier];
   return [...rows].sort((a, b) => rank(a) - rank(b));
 }
 
@@ -301,49 +361,31 @@ export function baseSpokenLang(tag: string): string {
   return dash === -1 ? raw : raw.slice(0, dash);
 }
 
-/** Rows a language may not be served by, this phase: the streaming packs the
- *  product lists honestly and refuses to load (`isLoadableThisPhase` on the
- *  server). Mirrored, and mirrored is the right word — if it drifts, this side
- *  will promise a model the engine will not open. */
-function loadableThisPhase(e: CatalogEntry): boolean {
-  return e.loader !== 'streaming-transducer' && e.streaming !== 'streaming';
+/** The verdict for a language tag as a routing row or a phone spells it. */
+export function verdictFor(status: ModelsStatus | null, language: string): LanguageModelVerdict | null {
+  return status?.language_models[namesNoLanguage(language) ? ANY_LANGUAGE : baseSpokenLang(language)] ?? null;
 }
 
+/** The fallback row, or a phone set to 「detect the language」. */
+export function namesNoLanguage(language: string): boolean {
+  return ['', ANY_LANGUAGE, 'auto'].includes(baseSpokenLang(language));
+}
+
+const entryOf = (status: ModelsStatus | null, id: string | null | undefined): CatalogEntry | null =>
+  status?.catalog.find((c) => c.model_id === id) ?? null;
+
 /**
- * The one pack to OFFER for `lang` — the head of [catalogRowsFor] once the rows
- * this phase refuses to load are removed, or `null` when the catalog has none.
+ * The one pack to OFFER for `language`, or `null` when we suggest none.
  *
- * 🔴 `null` IS A REAL ANSWER AND ITS CALLER MUST RENDER NOTHING. A language with
- * no loadable row is a card carrying a button that cannot do anything, which is
- * worse than no card. French, by contrast, HAS an answer and it is honestly the
- * multilingual pack — the catalog has no dedicated fr row and this function does
- * not invent one (owner ruling 2026-08-28: 「按目录真实答案给」).
- *
- * ⚠️ The refusal filter is the same mirror of the server's `isLoadableThisPhase`
- * that [readyPackForLang] uses, and it carries the same liability: offering a
- * streaming pack would download files the engine then declines to open.
+ * 🔴 `null` IS A REAL ANSWER AND ITS CALLER MUST NOT OFFER A DOWNLOAD FOR IT.
  */
-export function recommendedPackForLang(
-  status: ModelsStatus | null,
-  lang: string,
-): CatalogEntry | null {
-  return catalogRowsFor(status, baseSpokenLang(lang)).filter(loadableThisPhase)[0] ?? null;
+export function recommendedPackForLang(status: ModelsStatus | null, language: string): CatalogEntry | null {
+  return entryOf(status, verdictFor(status, language)?.recommended);
 }
 
 /**
- * WHICH pack would actually open if this language were spoken right now, or
- * `null` for "none would".
- *
- * 🔴 THIS IS A MIRROR OF `stt/sherpa/model-resolve.ts` AND THAT IS A LIABILITY
- * WORTH NAMING. The server owns the real answer; the desktop cannot ask it per
- * language, because the status endpoint reports FACTS (catalog / snapshots /
- * selection) rather than verdicts. So the §6 ladder is reproduced here —
- * selected row first if ready, then any ready row by tier — and the
- * reproduction is the risk: a change to the server's preference order not made
- * here turns this sentence into a confident wrong one. It is mirrored rather
- * than invented for the same reason `MODEL_STATES` is — the alternative is a
- * second opinion, and a second opinion on screen beside the first is how a user
- * learns to distrust both.
+ * WHICH pack would open if this language were spoken right now, or `null` for
+ * "none would". The server's verdict, looked up.
  *
  * ⚠️ `ready` still only certifies THE FILES (§3's closing warning). This
  * answers 「is there a pack to open」, never 「the engine will load」 — two
@@ -354,33 +396,7 @@ export function recommendedPackForLang(
  * refuses to merge.
  */
 export function readyPackForLang(status: ModelsStatus | null, language: string): CatalogEntry | null {
-  if (status === null) return null;
-  const raw = language.trim().toLowerCase();
-  const isReady = (e: CatalogEntry): boolean => snapshotForModel(status, e.model_id)?.state === 'ready';
-
-  if (raw === '' || raw === '*' || raw === 'auto') {
-    // No language named ⇒ any loadable pack may serve, the selected ones first
-    // and catalog order after — the server's wildcard arm, verbatim.
-    const selected = [...new Set(Object.values(status.selected_by_lang))];
-    return (
-      [
-        ...selected
-          .map((id) => status.catalog.find((c) => c.model_id === id))
-          .filter((c): c is CatalogEntry => c !== undefined),
-        ...status.catalog.filter((c) => !selected.includes(c.model_id)),
-      ]
-        .filter(loadableThisPhase)
-        .find(isReady) ?? null
-    );
-  }
-
-  const base = baseSpokenLang(language);
-  const rows = catalogRowsFor(status, base).filter(loadableThisPhase);
-  const selectedId = status.selected_by_lang[base];
-  const ordered = selectedId
-    ? [...rows.filter((r) => r.model_id === selectedId), ...rows.filter((r) => r.model_id !== selectedId)]
-    : rows;
-  return ordered.find(isReady) ?? null;
+  return entryOf(status, verdictFor(status, language)?.opens);
 }
 
 /**
@@ -440,7 +456,8 @@ function asError(v: unknown): ModelError | null {
   const code = str(o.code);
   const message = str(o.message);
   if (code === '' && message === '') return null;
-  return { code, message };
+  const needed = o.needed_bytes;
+  return { code, message, ...(typeof needed === 'number' && needed > 0 ? { needed_bytes: needed } : {}) };
 }
 
 /** Field-by-field narrowing of the §4 body.

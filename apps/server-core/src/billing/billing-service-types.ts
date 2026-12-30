@@ -168,7 +168,9 @@ export interface QuotaView {
   period: { start: string; end: string };
   /** owner 2026-08-14 — `used` is the ENFORCED number: OUTPUT tokens only, the
    *  same quantity quota-guard.ts reads. `used_in` is the reference meter —
-   *  recorded and shown, never charged against `limit`. Two fields on purpose:
+   *  recorded and shown, never charged against `limit`. (What is sent has a safety
+   *  ceiling of its own since 2026-12-28, `PlanLimits.llm_tokens_in`; it is not in this
+   *  view, because nobody who speaks within his minutes reaches it.) Two fields on purpose:
    *  until 2026-08-14 `used` was `in + out`, i.e. one value answering both
    *  "how much quota is left" and "how much has been processed in total", and
    *  the ruling split them. `used_in`

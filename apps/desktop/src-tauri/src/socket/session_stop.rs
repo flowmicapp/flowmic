@@ -53,9 +53,17 @@
 // POLLING_THREAD_CHECKPOINTS: `lifecycle::wire_open` (start and end),
 // `lifecycle::wire_error`, `lifecycle::wire_any` (after every incoming event's own
 // handler), and the two handshake ack callbacks in `pairing::emit_register` /
-// `pairing::emit_reconnect`. Still uncovered: the device-page ack callbacks in
-// `socket::outbound` (a sign-out has to land inside one of those), and the few
-// instructions between a checkpoint and the next `poll`.
+// `pairing::emit_reconnect`.
+//
+// NR-442: checkpoints alone never closed the gap. A close can also land where no handler
+// of ours runs: while the library answers a heartbeat, inside a device-page ack callback
+// (`socket::outbound`), or between a checkpoint and the next `poll`. A close that comes
+// from the service (Engine.IO packet "1") passes no checkpoint at all. A desktop left
+// open for seven days had seven such threads, each on a core of its own. The loop itself
+// ends now, for every way of closing: vendor/rust_socketio/FLOWMIC-PATCH.md. Before it
+// ends it runs `error` with [`CONNECTION_ENDED`], so a live session that ends this way
+// goes to the redial loop at once. The checkpoints stay: they write the log line, and
+// they end the thread before the library could dial again.
 
 use std::sync::{Arc, Mutex};
 
@@ -163,9 +171,13 @@ pub(super) fn end_polling_thread_unless_admitted(pairing: &Pairing, admit: Optio
 /// (registry copy, `src/client/client.rs` `poll_callback`), displayed as this string
 /// (`src/error.rs`, `#[error("EngineIO Error")]`).
 const TRANSPORT_LOST: &str = "EngineIO Error";
+/// NR-442 — `Error::StoppedEngineIoSocket`, which our copy of the library reports once
+/// before its polling thread ends (`report_stopped`). The published crate never reports it.
+const CONNECTION_ENDED: &str = "Underlying Engine.IO connection has closed";
 
 pub(super) fn is_transport_loss(payload: &Payload) -> bool {
-    matches!(payload, Payload::Text(v) if v.len() == 1 && v[0].as_str() == Some(TRANSPORT_LOST))
+    matches!(payload, Payload::Text(v) if v.len() == 1
+        && matches!(v[0].as_str(), Some(TRANSPORT_LOST | CONNECTION_ENDED)))
 }
 
 /// DN-2 — the transport under this session is gone. The library would redial it on
@@ -189,8 +201,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_error_the_library_would_redial_on_is_a_transport_loss() {
+    fn only_the_two_ends_of_a_connection_are_a_transport_loss() {
         assert!(is_transport_loss(&Payload::from("EngineIO Error".to_string())));
+        assert!(is_transport_loss(&Payload::from("Underlying Engine.IO connection has closed".to_string())));
         assert!(!is_transport_loss(&Payload::from("Received an ConnectError frame: x".to_string())));
         assert!(!is_transport_loss(&Payload::from("Got an invalid packet which did not follow the protocol format".to_string())));
     }

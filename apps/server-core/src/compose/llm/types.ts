@@ -16,12 +16,15 @@
 // the handler emits compose:error instead of injecting raw STT text).
 
 import type { LlmConfig } from '@flowmic/protocol';
+import { withinLimit } from './limit';
 
 export type { LlmConfig };
 
 /** Best-effort token accounting parsed off the provider's own stream. Absent
- *  fields stay 0 — the billing layer treats 0 as "unknown / unmetered", never
- *  fabricates a count. */
+ *  fields stay 0 — the billing layer treats 0 as "unknown / unmetered".
+ *  ⚠️ CORRECTED 2026-12-28 (book 22 §4.6): this ended 「never fabricates a count」. A
+ *  call that is cut off before the provider reports is estimated (./cut-off-usage.ts),
+ *  for the two ceilings only; the estimate is never a price and never a charge. */
 export interface LlmUsage {
   tokens_in: number;
   tokens_out: number;
@@ -73,7 +76,8 @@ export interface LlmDelta { kind: 'delta'; text: string }
  *  never a fabricated value). Additive + optional: the compose orchestrator
  *  ignores it, so no existing consumer changes. */
 export interface LlmDone { kind: 'done'; full: string; usage?: LlmUsage; model?: string; finish_reason?: LlmFinishReason }
-/** A failed answer can still cost tokens. Carry only usage the provider reported.
+/** A failed answer can still cost tokens. Carry the usage the provider reported, and
+ *  for a call that was cut off without it the estimate of ./cut-off-usage.ts.
  *  `status` (card LLM-FALLBACK): the HTTP status when the error IS a non-2xx
  *  response, absent for transport, stream-read and abort failures. The code
  *  alone cannot tell a 500 from a 400 (both map to LLM_TIMEOUT in the two
@@ -86,13 +90,24 @@ export type LlmStreamer = (opts: LlmStreamOpts) => AsyncGenerator<LlmEvent>;
 
 /** Shared SSE frame reader: yields the joined `data:` payload of each frame
  *  (handles multi-line data continuations + CRLF). Used verbatim by both
- *  protocol files so the transport parsing lives in exactly one place. */
-export async function* parseSseStream(body: ReadableStream<Uint8Array>): AsyncGenerator<string> {
+ *  protocol files so the transport parsing lives in exactly one place.
+ *  Every read ends at `signal` (./limit.ts); the body is then given up. After an
+ *  answer that ended in the ordinary way it is NOT: cancelling it there would throw
+ *  away a connection the next call can use. */
+export async function* parseSseStream(body: ReadableStream<Uint8Array>, signal: AbortSignal | undefined): AsyncGenerator<string> {
   const reader = body.getReader();
+  try {
+    yield* framesOf(reader, signal);
+  } finally {
+    if (signal?.aborted === true) reader.cancel().catch(() => { /* already gone */ });
+  }
+}
+
+async function* framesOf(reader: ReadableStreamDefaultReader<Uint8Array>, signal: AbortSignal | undefined): AsyncGenerator<string> {
   const decoder = new TextDecoder('utf-8');
   let buf = '';
   for (;;) {
-    const { value, done } = await reader.read();
+    const { value, done } = await withinLimit(reader.read(), signal);
     if (done) break;
     buf += decoder.decode(value, { stream: true });
     let idx: number;

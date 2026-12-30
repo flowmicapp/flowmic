@@ -292,32 +292,27 @@ mixin CloudStrings on AppStringsLeaves {
     }
   }
 
-  // ── the two-way quota gauge (owner 2026-08-27) ───────────────────────────
+  // ── the minutes gauge (owner 2026-08-27; minutes only since 2026-12-28) ──
   //
-  // 🔴 TWO LEAVES, AND THERE IS DELIBERATELY NO 「UNLIMITED」 THIRD. The ruling's
+  // 🔴 ONE LEAF, AND THERE IS DELIBERATELY NO 「UNLIMITED」 SECOND. The ruling's
   // own wording asks for one (「`limit` 为 null（豁免/∞）⇒ 该侧文字「不限」」), and
   // its parenthesis names the premise the server retired on 2026-08-07: ∞ no
   // longer crosses the wire as `null`, an exempt account gets the MAX tier's
   // finite ceiling, and a `null` can now ONLY mean 「we failed to compute it」
   // (`billing/billing-service.ts`, QuotaView, verbatim). A sentence saying
   // 「unlimited」 under a live gate that is in fact enforcing a number is the R11
-  // red line ⇒ that end of the gauge is absent instead, and there is no string
+  // red line ⇒ the gauge is absent instead, and there is no string
   // for it to render. The desktop card made the same call on the same day; if
   // an unbounded meter ever returns it needs a POSITIVE signal on the wire, and
   // a new leaf then.
   //
   // ⚠️ THE NUMBERS ARRIVE PRE-FORMATTED (ui/quota_gauge.dart), never as raw
-  // doubles: 「≤1 decimal」 and 「tokens are counted in millions」 are product
-  // rules, and a rule spelled out in nine translations is a rule with nine
-  // chances to drift.
+  // doubles: 「≤1 decimal」 is a product rule, and a rule spelled out in nine
+  // translations is a rule with nine chances to drift.
 
-  /// Left half: speech minutes spent against the month's allowance.
+  /// Speech minutes spent against the month's allowance.
   String quotaVoiceUsed(Object? used, Object? limit) =>
       _lfQuotaVoiceUsed(used, limit);
-
-  /// Right half: context tokens, in millions, against the month's allowance.
-  String quotaContextUsed(Object? used, Object? limit) =>
-      _lfQuotaContextUsed(used, limit);
 
   // ── when the allowance starts over (owner 2026-09-07) ────────────────────
   //

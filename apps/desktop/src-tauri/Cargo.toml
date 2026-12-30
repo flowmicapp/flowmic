@@ -1,6 +1,6 @@
 [package]
 name = "flowmic-desktop"
-version = "0.5.13"
+version = "0.5.17"
 description = "FlowMic desktop — Tauri 2 shell + Rust injection layer (SendInput / focus tracking / clipboard fallback / window enum) and the socket.io client to server-core."
 edition = "2021"
 # 🔴 RAISED 1.78 → 1.89 (W3, 2026-08-07). This is a CORRECTION, not a new
@@ -123,6 +123,9 @@ uuid = { version = "1", features = ["v4"] }
 # a whole release. The truth now: callers MAY be on a runtime thread, and every
 # such body goes through `socket::blocking::run_blocking` (that module's header
 # has the forensic evidence).
+#
+# Compiled from the patched copy in vendor/rust_socketio, see `[patch.crates-io]` at the
+# end of this file (NR-442).
 rust_socketio = "0.6"
 # Direct dependency ONLY for `tokio::task::block_in_place` +
 # `runtime::Handle::try_current`, both used in exactly one place
@@ -427,3 +430,9 @@ default = []
 # `app` pulls in the Tauri window shell (main.rs bin + lib::run). Off by
 # default so tests/examples stay on the lean injection+socket core.
 app = ["dep:tauri", "dep:tauri-plugin-shell", "dep:tauri-plugin-autostart", "dep:winreg", "dep:webview2-com", "dep:tauri-windows", "dep:gtk"]
+
+# The published crate, with one repair: its polling thread ends when its connection has
+# ended, instead of asking a dead socket for the next packet forever (NR-442). What was
+# changed and how to move to a newer release: vendor/rust_socketio/FLOWMIC-PATCH.md.
+[patch.crates-io]
+rust_socketio = { path = "vendor/rust_socketio" }

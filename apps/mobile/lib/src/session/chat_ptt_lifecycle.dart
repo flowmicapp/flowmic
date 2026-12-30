@@ -310,6 +310,10 @@ extension ChatPttLifecycle on ChatController {
   /// change (only a reconnect does), and with the recorder no longer running
   /// the ring replay refuses to send without a server session
   /// (`replayRefusalFor`).
+  /// One exception (NR-479): released while the link is just coming back,
+  /// `audio:stop` follows the missing sound as soon as the relay has answered,
+  /// at most the drop grace or the PROCESSING net later (`_onRingReplayed`,
+  /// ptt/ptt_edges.dart). Sent now it would have gone into a dead socket.
   ///
   /// ⚠️ Codex r3 #3 — NOT ONLY `isRecording`. A continuous recording that has
   /// outlived its link keeps the microphone open with the FSM `disconnected`

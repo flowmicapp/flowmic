@@ -49,6 +49,7 @@ import { answeringPool } from './stt-answering-engine.mjs';
 import {
   ROOT, startSaasServer, connect, ack, recordAll, saasJwt,
   mailFileDir, mailFileEnv, verifyRegisteredEmail, PASS, FAIL,
+  waitUntil, LIVENESS_CEILING_MS,
 } from './harness.mjs';
 
 const EMAIL = 'g24-budget@flowmic.test';
@@ -56,8 +57,10 @@ const EMAIL = 'g24-budget@flowmic.test';
 /** The seeded head-room, in ms of transcription. Small enough that the whole
  *  case runs in seconds; large enough that the heartbeat below fires several
  *  times inside it, because "the number moves" is the assertion that separates
- *  a live session reading from a stale account reading. */
-const SEEDED_BUDGET_MS = 1_500;
+ *  a live session reading from a stale account reading. 3 s and not 1.5: a relay
+ *  that gets no processor for 1.3 s right after the start sent no frame above
+ *  zero at all, and that was read as a defect. */
+const SEEDED_BUDGET_MS = 3_000;
 /** The while-streaming floor, overridden for this case only. Production is 10 s
  *  (DEFAULT_BUDGET_HEARTBEAT_MS); a golden that waited for it would spend half a
  *  minute proving something a shorter floor proves identically. */
@@ -197,6 +200,7 @@ export const G24 = {
       // a fixture with either of those is testing two things at once.
       rec.frames.length = 0;
       pcRec.frames.length = 0;
+      const usedBefore = usedMinutes();
       let s0 = 0;
       const pump0 = setInterval(() => mobile.emit('audio:chunk', { seq: s0 += 1, data_b64: pcm, ts_ms: Date.now() }), 80);
       try {
@@ -207,6 +211,11 @@ export const G24 = {
       } finally {
         clearInterval(pump0);
       }
+      // Section 3 OVERWRITES the ledger, so this press must have been charged by
+      // then. A charge that lands later is taken from the seeded head-room, and
+      // the start says 「100 ms left」 for a relay that did nothing wrong.
+      await waitUntil(() => usedMinutes() > usedBefore,
+        'the charge for the record-only press', LIVENESS_CEILING_MS);
       if (budgets(rec).length === 0) {
         return FAIL('positive control: the microphone got no budget frame either, so the zero below proves nothing');
       }

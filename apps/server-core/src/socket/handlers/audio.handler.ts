@@ -62,7 +62,8 @@ import { admitOperation } from './audio-start-operation';
 import { coverageRefOf, type RecordingCoverageRef } from '../../db/repos/recording-coverage.repo'; // NR-224
 import { hashedRoomId } from '../../http/presence-routes';
 import { armFinishWatchdog } from './audio-stop-watchdog';
-import { createPcMirrors } from './audio-pc-mirrors';
+import { opusSwitchedOn } from '../../stt/audio/opus-codec';
+import { createPcMirrors, discardTeller } from './audio-pc-mirrors';
 import { focusCategoryArg } from '../../compose/app-category'; import { readPolishWhen } from '../../stt/polish-need';
 
 /**
@@ -88,7 +89,7 @@ import { focusCategoryArg } from '../../compose/app-category'; import { readPoli
  * ⚠️ 更正（Codex item 4，2026-09-24）：原为 the WHOLE window. It is now the BASE — a flush cap scales with backlog
  * (RC-2) or leg audio (NR-50) — and the window adds that growth (./audio-stop-watchdog.ts).
  */
-const AUDIO_STOP_FINISH_WATCHDOG_MS = 20_000;
+export const AUDIO_STOP_FINISH_WATCHDOG_MS = 20_000;
 
 
 // card K-5's StartRefusalGate type and the refuseStart function (with the
@@ -537,7 +538,8 @@ export function registerAudioHandlers(socket: Socket, deps: AudioHandlerDeps): v
       // mirrors the edge the PC did see begin.
       const key = keyOf();
       if (key !== null && sessions && roomUuid !== null && auth.pairingId) {
-        state = sessions.put({ key, roomUuid, pairingId: auth.pairingId, socket, fannedOut });
+        const onDiscarded = discardTeller(store, roomUuid, auth.deviceId, (pc) => pc.emit('audio:stop', { discard: true })); // NR-360
+        state = sessions.put({ key, roomUuid, pairingId: auth.pairingId, socket, fannedOut, onDiscarded });
       } else {
         local.orchestrator?.dispose();
         local.orchestrator = null;
@@ -648,13 +650,14 @@ export function registerAudioHandlers(socket: Socket, deps: AudioHandlerDeps): v
   socket.on('audio:chunk', (payload: unknown) => {
     const parsed = safeParseEvent('audio:chunk', payload);
     if (!parsed.success) return;
+    if (!('data_b64' in parsed.data) && !opusSwitchedOn()) return; // 04 §3.3-f: switched off, so this is a frame we do not understand
     const state = current();
     if (!state?.orchestrator) return; // no live session → drop
     // NOT a silent discard: the user (or the OS lifecycle) explicitly asked for
     // this utterance to pause, so the engine must not be fed. The mobile keeps
     // its seq monotonic (08 §3) and audio:resume re-opens the feed.
     if (state.paused) return;
-    state.orchestrator.pushChunk(parsed.data.seq, parsed.data.data_b64, parsed.data.ts_ms);
+    state.orchestrator.pushChunk(parsed.data.seq, 'data_b64' in parsed.data ? parsed.data.data_b64 : parsed.data, parsed.data.ts_ms);
     // card S2-02 — push point 3 of 4, CHUNK-DRIVEN rather than on a timer: a
     // `setInterval` armed at audio:start would have to be disarmed on the six
     // teardown paths stt-session.ts `settle()` enumerates, and the one that is

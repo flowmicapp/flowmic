@@ -13,8 +13,8 @@
 // How a red file is found is declared per step in the lane table
 // (verify/run-delivery-fast.mjs, `rerun:`), not guessed from the command:
 //   vitest  — ` FAIL  <file> > …` lines; re-run `pnpm --filter <pkg> exec vitest run <file>`;
-//   flutter — the compact reporter's line whose failure count `-N` went up;
-//             re-run `flutter test --timeout 90s <file>` in apps/mobile;
+//   flutter — the compact reporter's lines that end in `[E]`; re-run
+//             `flutter test --timeout 90s <file>` in apps/mobile;
 //   alsoRun — targets a spec runs on every re-run of its step, whatever the
 //             log says (a step of several commands stops at its first red);
 //   scripts — `FAIL <file> (` lines from scripts/run-script-tests.mjs; re-run `node scripts/<file>`;
@@ -62,31 +62,38 @@ export const vitestRerun = (pkg) => ({
   command: (file) => ({ cmd: 'pnpm', args: ['--filter', pkg, 'exec', 'vitest', 'run', file] }),
 });
 
-/** Reads the compact reporter: the files whose line raised the failure count
- *  `-N`, how much of the count those lines account for, and the count on its
- *  closing `Some tests failed.` line (null when there is none: the tool died
- *  or never got that far). The reporter rewrites one line with `\r`, so the
- *  text is split on both. */
+/** Reads the compact reporter: the file of every failed test, how many failed
+ *  tests that names, and the count on its closing `Some tests failed.` line
+ *  (null when there is none: the tool died or never got that far).
+ *
+ *  Only a line that ends in `[E]` names the test that failed. Every other line
+ *  shows the OLDEST test still running (test_core 0.6.17, runner/reporter/
+ *  compact.dart `_onStateChange` and the one-second redraw), and flutter runs
+ *  several files at once: when a test fails, the count `-N` usually goes up
+ *  first beside the name of a file that is fine. Until 2026-12-28 that file was
+ *  taken for the red one, re-run and called "green alone".
+ *
+ *  A test that fails twice prints two `[E]` lines and counts once. Two tests of
+ *  one name in one file, a name with a line break, and `did not complete [E]`
+ *  make the numbers differ, and then the step stays red (rerunRedsAlone).
+ *  The reporter rewrites one line with `\r`, so the text is split on both. */
 function flutterParse(log) {
   const files = [];
-  let fails = 0;
-  let covered = 0;
+  const tests = new Set();
   let reported = null;
   for (const line of stripAnsi(log).split(/[\r\n]+/)) {
-    for (const m of line.matchAll(/\d\d:\d\d \+\d+(?: ~\d+)?(?: -(\d+))?: (?:(Some tests failed\.)|(?:loading )?(\S+?_test\.dart)\b)?/g)) {
-      const n = Number(m[1] ?? 0);
-      if (m[2]) reported = n;
-      if (n > fails && m[3]) {
-        files.push(m[3]);
-        covered += n - fails;
-      }
-      fails = Math.max(fails, n);
-    }
+    const m = /^\d\d+:\d\d \+\d+(?: ~\d+)? -(\d+): (.*?)\s*$/.exec(line);
+    if (!m) continue;
+    if (m[2] === 'Some tests failed.') reported = Number(m[1]);
+    const red = /^(?:\[[^\]]*\] )?(?:loading )?(\S+?_test\.dart)(?:: .*)? \[E\]$/.exec(m[2]);
+    if (!red) continue;
+    files.push(red[1]);
+    tests.add(m[2]);
   }
-  return { files: uniq(files), covered, reported };
+  return { files: uniq(files), covered: tests.size, reported };
 }
 
-/** Files whose test in the compact reporter raised the failure count. */
+/** Files with a failed test, from the compact reporter. */
 export function flutterRedFiles(log) {
   return flutterParse(log).files;
 }

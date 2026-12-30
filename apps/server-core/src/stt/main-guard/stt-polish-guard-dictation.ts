@@ -1,7 +1,8 @@
 // VERBATIM main 547fb222c apps/server-core/src/stt/stt-polish-guard-dictation.ts (fourth review, full proof).
 // Main's polish check, frozen: a line with no licensed term unit is accepted only if
-// this accepts it too (stt-polish-guard.ts checkMeaningPreserved). Only import paths
-// differ; test/stt-polish-guard-main-frozen.test.ts undoes them and checks the hash.
+// this accepts it too (stt-polish-guard.ts checkMeaningPreserved). Only import paths and
+// the "CHEAP" stretches differ; test/stt-polish-guard-main-frozen.test.ts undoes them and checks the hash.
+import { beforeSpaces, blankRanges, firstFrom, justBefore, kept, perStretch } from '../stt-guard-look-back'; // CHEAP import
 // ML-2 (2026-10-14): dictated punctuation and layout commands.
 //
 // A speaker who says "comma", "virgule", "Punkt", "てん", "마침표" or "новая
@@ -143,7 +144,9 @@ function role(h: Hit, quotesBefore: number): 'open' | 'close' | null {
   return null;
 }
 
-const wordSeq = (s: string): string => (s.normalize('NFC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).join(' ');
+// CHEAP
+const wordSeq = (s: string): readonly string[] => s.normalize('NFC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+// CHEAP end
 
 function pairedExcusal(converted: readonly Converted[], raw: string, polished: string): Set<Hit> {
   const out = new Set<Hit>();
@@ -154,46 +157,71 @@ function pairedExcusal(converted: readonly Converted[], raw: string, polished: s
     roles.set(c.h, role(c.h, quotes));
     if (c.h.kind === 'quote') quotes += 1;
   }
+// CHEAP
+  // Thousands of openings can stand before one closing: what lies between two
+  // commands, between two symbols and in a stretch is read once.
+  const closes = new Map<SymClass, number[]>([['quote', []], ['paren_close', []]]);
+  list.forEach((c, i) => { if (roles.get(c.h) === 'close') closes.get(c.h.kind)?.push(i); });
+  const between = kept((i: number) => wordSeq(raw.slice(list[i]!.h.end, list[i + 1]!.h.at)));
+  const upTo = [0]; // words said between the first command and each of the others
+  const wordsUpTo = (i: number): number => { while (upTo.length <= i) upTo.push(upTo[upTo.length - 1]! + between(upTo.length - 1).length); return upTo[i]!; };
+  const written = perStretch((from, to) => wordSeq(polished.slice(from, to)));
+  const symbolOf = (find: (s: string, re: RegExp) => number): ((re: RegExp) => (from: number, to: number) => number) =>
+    kept((re: RegExp) => perStretch((from, to) => { const k = find(polished.slice(from, to), re); return k < 0 ? -1 : from + k; }));
+  const firstOf = symbolOf((s, re) => s.search(re));
+  const lastOf = symbolOf((s, re) => { for (let k = s.length - 1; k >= 0; k -= 1) if (re.test(s[k]!)) return k; return -1; });
   for (const [i, o] of list.entries()) {
     if (roles.get(o.h) !== 'open') continue;
     const closeKind: SymClass = o.h.kind === 'quote' ? 'quote' : 'paren_close';
-    const c = list.slice(i + 1).find((x) => roles.get(x.h) === 'close' && x.h.kind === closeKind);
-    if (!c || (o.h.added !== true && c.h.added !== true)) continue;
-    const openRe = OPEN_SYMBOL[o.h.kind]!;
-    const closeRe = CLOSE_SYMBOL[closeKind]!;
-    let oi = -1;
-    for (let k = o.spanAt; k < o.spanEnd; k += 1) if (openRe.test(polished[k]!)) { oi = k; break; }
-    let ci = -1;
-    for (let k = c.spanEnd - 1; k >= c.spanAt; k -= 1) if (closeRe.test(polished[k]!)) { ci = k; break; }
+    const later = closes.get(closeKind)!;
+    const j = later[firstFrom(later, i + 1, (k) => k)];
+    const c = j === undefined ? undefined : list[j]!;
+    if (j === undefined || !c || (o.h.added !== true && c.h.added !== true)) continue;
+    const oi = firstOf(OPEN_SYMBOL[o.h.kind]!)(o.spanAt, o.spanEnd);
+    const ci = lastOf(CLOSE_SYMBOL[closeKind]!)(c.spanAt, c.spanEnd);
     if (oi < 0 || ci <= oi) continue;
     // The words between the commands, with any other converted command inside
     // cut out, are the words between the symbols.
-    let inner = raw.slice(o.h.end, c.h.at);
-    for (const x of list) {
-      if (x.h.at >= o.h.end && x.h.end <= c.h.at) inner = inner.slice(0, x.h.at - o.h.end) + ' '.repeat(x.h.end - x.h.at) + inner.slice(x.h.end - o.h.end);
-    }
-    if (wordSeq(inner) !== wordSeq(polished.slice(oi + 1, ci))) continue;
+    const words = written(oi + 1, ci);
+    if (wordsUpTo(j) - wordsUpTo(i) !== words.length) continue;
+    let at = 0;
+    let equal = true;
+    for (let k = i; k < j && equal; k++) for (const w of between(k)) if (w !== words[at++]) { equal = false; break; }
+    if (!equal) continue;
     out.add(o.h);
     out.add(c.h);
   }
+// CHEAP end
   return out;
 }
 
 const CLOSING_QUOTE: ReadonlySet<string> = new Set(['end quote', 'close quote', 'unquote']);
 const OPENING_QUOTE: ReadonlySet<string> = new Set(['quote', 'open quote', 'begin quote']);
 
+// CHEAP
 /** A quotation is open, and not yet closed, before here (NR-262 R6): opening
- *  marks and opening quote commands, less closing ones; a straight " toggles. */
-function quoteOpened(before: string, earlier: readonly Hit[]): boolean {
-  let open = (before.match(/[“„«「『]/gu)?.length ?? 0) - (before.match(/[”»」』]/gu)?.length ?? 0);
-  if ((before.match(/"/gu)?.length ?? 0) % 2 === 1) open += 1;
-  for (const h of earlier) {
-    if (h.kind !== 'quote' || h.use !== 'command') continue;
-    if (OPENING_QUOTE.has(h.surface)) open += 1;
-    else if (CLOSING_QUOTE.has(h.surface)) open -= 1;
-  }
-  return open > 0;
+ *  marks and opening quote commands, less closing ones; a straight " toggles.
+ *  Asked at one place after another, so each reads on from the last. */
+function quotesOpen(text: string): (at: number, earlier: readonly Hit[]) => boolean {
+  let read = 0;
+  let seen = 0;
+  let open = 0;
+  let straight = 0;
+  return (at, earlier) => {
+    const more = text.slice(read, at);
+    read = at;
+    open += (more.match(/[“„«「『]/gu)?.length ?? 0) - (more.match(/[”»」』]/gu)?.length ?? 0);
+    straight += more.match(/"/gu)?.length ?? 0;
+    for (; seen < earlier.length; seen++) {
+      const h = earlier[seen]!;
+      if (h.kind !== 'quote' || h.use !== 'command') continue;
+      if (OPENING_QUOTE.has(h.surface)) open += 1;
+      else if (CLOSING_QUOTE.has(h.surface)) open -= 1;
+    }
+    return open + (straight % 2) > 0;
+  };
 }
+// CHEAP end
 
 /** Every occurrence of a command word, each read as a command, a noun of the
  *  sentence, or a decimal mark. */
@@ -202,19 +230,32 @@ function hits(text: string, language: string | undefined): Hit[] {
   const commandAt = new Set([...text.matchAll(m.cmd)].map((x) => x.index));
   // A comma or point between two numbers is a decimal mark (trois virgule
   // cinq, drei Komma fünf): the numbers gate owns it, this file ignores it.
-  const numsByLang = new Map<string, ReturnType<typeof wordNumbers>>();
+// CHEAP
+  const numsByLang = new Map<string, { starts: Set<number>; ends: Set<number> }>();
+// CHEAP end
   const numberAt = (i: number, dir: -1 | 1, lang: string): boolean => {
     let nums = numsByLang.get(lang);
-    if (nums === undefined) { nums = wordNumbers(text, lang); numsByLang.set(lang, nums); }
+// CHEAP
+    if (nums === undefined) {
+      const said = wordNumbers(text, lang);
+      nums = { starts: new Set(said.map((n) => n.at)), ends: new Set(said.map((n) => n.end)) };
+      numsByLang.set(lang, nums);
+    }
     const side = dir < 0 ? text.slice(0, i).trimEnd() : text.slice(i).trimStart();
-    if (dir < 0 ? /\d$/u.test(side) : /^\d/u.test(side)) return true;
+    if (/\d/u.test(side.charAt(dir < 0 ? side.length - 1 : 0))) return true;
+// CHEAP end
     const pos = dir < 0 ? side.length : text.length - side.length;
-    return nums.some((n) => (dir < 0 ? n.end === pos : n.at === pos));
+// CHEAP
+    return (dir < 0 ? nums.ends : nums.starts).has(pos);
+// CHEAP end
   };
   const session = language ?? 'en';
   const homographs = ENGLISH_HOMOGRAPHS[session] ?? [];
   const out: Hit[] = [];
+// CHEAP
+  const quoted = quotesOpen(text);
   for (const x of text.matchAll(m.bare)) {
+// CHEAP end
     const g = x.slice(1).findIndex((v) => v !== undefined);
     const kind = m.kinds[g]!;
     const lang = m.langs[g]!;
@@ -225,8 +266,9 @@ function hits(text: string, language: string | undefined): Hit[] {
     // not read at all (ENGLISH_HOMOGRAPHS) — except between two numbers, where
     // only the command makes sense ("à 4 colon 30" is 4:30).
     if (lang === 'en' && homographs.includes(surface) && !(numberAt(at, -1, lang) && numberAt(end, 1, lang))) continue;
-    const before = text.slice(0, at);
-    const nounMarked = CONTENT_BEFORE[lang]?.test(before) === true;
+// CHEAP
+    const nounMarked = CONTENT_BEFORE[lang]?.test(justBefore(text, at)) === true;
+// CHEAP end
     let use: Hit['use'] = 'command';
     // Set when one of the NR-262 readings (not main's noun markers) makes a
     // command phrase a word of the sentence.
@@ -235,7 +277,9 @@ function hits(text: string, language: string | undefined): Hit[] {
     else if (!commandAt.has(at) || nounMarked || CONTENT_AFTER[lang]?.test(text.slice(end))) use = 'content';
     // en: a closing quote command with no quotation opened before it is the
     // word ("Send end quote by Friday" is the final price; round 2).
-    else if (lang === 'en' && kind === 'quote' && CLOSING_QUOTE.has(surface) && !quoteOpened(before, out)) { use = 'content'; demoted = true; }
+// CHEAP
+    else if (lang === 'en' && kind === 'quote' && CLOSING_QUOTE.has(surface) && !quoted(at, out)) { use = 'content'; demoted = true; }
+// CHEAP end
     out.push({ kind, lang, surface, at, end, use, numeric: m.numeric[g] === true, added: m.added[g] === true, demoted });
   }
   // ML-2 review: "Ganamos por dos puntos", "Le CAC a perdu deux points hier"
@@ -244,15 +288,27 @@ function hits(text: string, language: string | undefined): Hit[] {
   // sentence (the dictated list: "Liste des courses deux points du pain
   // virgule ..."). Otherwise it is a noun phrase: its number stays under the
   // numbers gate, and losing it is a lost word.
-  return out.map((h, i) => {
-    if (h.numeric !== true || h.use !== 'command') return h;
-    const lead = text.slice(0, h.at).trimEnd();
-    const clauseStart = lead.length === 0 || /[.!?;:\n]$/u.test(lead);
-    const stop = text.slice(h.end).search(/[.!?\n]/u);
-    const sentenceEnd = stop < 0 ? text.length : h.end + stop;
-    const listFollows = out.slice(i + 1).some((o) => o.use === 'command' && o.numeric !== true && o.at < sentenceEnd);
-    return clauseStart || listFollows ? h : { ...h, use: 'content' as const };
-  });
+// CHEAP
+  // From the last to the first: the next mark that ends a sentence and the next
+  // other command are known by then.
+  let sentenceEnd = text.length;
+  let from = text.length;
+  let nextOther = Infinity;
+  for (let i = out.length - 1; i >= 0; i--) {
+    const h = out[i]!;
+    const other = h.use === 'command' && h.numeric !== true;
+    if (h.numeric === true && h.use === 'command') {
+      const stop = text.slice(h.end, from).search(/[.!?\n]/u);
+      if (stop >= 0) sentenceEnd = h.end + stop;
+      from = h.end;
+      const lead = beforeSpaces(text, h.at);
+      const clauseStart = lead === 0 || /[.!?;:\n]/u.test(text[lead - 1]!);
+      if (!clauseStart && !(nextOther < sentenceEnd)) out[i] = { ...h, use: 'content' as const };
+    }
+    if (other) nextOther = h.at;
+  }
+  return out;
+// CHEAP end
 }
 
 const HALO = /[\s,.;:!?，。、；：！？…¿¡．—–]/u;
@@ -264,9 +320,14 @@ export interface SpanHunk { rawStart: number; rawEnd: number; polStart: number; 
 /** Where input offset `r` lands in the output. A span's left edge takes in a
  *  changed region that starts at it; its right edge stops before one. */
 function toPol(r: number, hunks: readonly SpanHunk[], right: boolean): number {
-  let shift = 0;
-  for (const h of hunks) {
+// CHEAP
+  // Of the regions that begin before `r` only the last can reach it.
+  const first = Math.max(0, firstFrom(hunks, r, (h) => h.rawStart) - 1);
+  let shift = first === 0 ? 0 : hunks[first - 1]!.polEnd - hunks[first - 1]!.rawEnd;
+  for (let k = first; k < hunks.length; k++) {
+    const h = hunks[k]!;
     if (h.rawStart > r) break;
+// CHEAP end
     if (h.rawStart === h.rawEnd && h.rawStart === r) {
       if (!right) return h.polStart;
       shift = h.polEnd - h.rawEnd;
@@ -359,7 +420,24 @@ export function dictationEdits(
   const said = (list: readonly Hit[], surface: string): number => list.filter((h) => h.surface === surface && h.use !== 'number').length;
   for (const surface of new Set(ph.map((h) => h.surface))) if (said(ph, surface) > said(rh, surface)) return refuse('dictation-word');
   if (rh.length === 0) return { refused: null, chars: 0, words: 0, excused: [], commands };
+// CHEAP
   const excused: [number, number][] = [];
+  // Many commands can point at one stretch of the output, and it can be the
+  // whole text: what is asked of a stretch is read once.
+  const symbolsIn = perStretch((from, to) => { const s = polished.slice(from, to); return kept((k: SymClass) => count(SYM[k], s)); });
+  const commandsIn = perStretch((from, to) => {
+    const found = hits(polished.slice(from, to), language);
+    const surfaces = new Map<string, number>();
+    for (const h of found) surfaces.set(h.surface, (surfaces.get(h.surface) ?? 0) + 1);
+    return { surfaces, words: new Set(found.filter((h) => h.use !== 'number').map((h) => h.surface)) };
+  });
+  /** Does nothing but spaces and punctuation follow the periods of this stretch? */
+  const periodsEndText = perStretch((from, to) => {
+    const x = polished.slice(from, to).matchAll(SYM.period).next().value; // the first: what follows it follows the others
+    return x === undefined || /^[\s\p{P}]*$/u.test(polished.slice(from + x.index + x[0].length));
+  });
+  const decimals = ph.filter((p) => p.use === 'number');
+// CHEAP end
   // A decimal mark said as a word (drei Komma fünf) whose symbol, or another
   // spoken decimal mark, the output has where it was, between the same
   // numbers (3,5 / drei Punkt fünf): the numbers gate owns its value.
@@ -373,15 +451,19 @@ export function dictationEdits(
     while (end < raw.length && /[\p{L}\p{N}]/u.test(raw[end]!)) end += 1;
     const from = toPol(at, hunks, false);
     const to = toPol(end, hunks, true);
-    const where = polished.slice(from, to);
-    const marked = count(SYM[h.kind], where) > 0
+// CHEAP
+    const next = decimals[firstFrom(decimals, from, (p) => p.at)];
+    const marked = symbolsIn(from, to)(h.kind) > 0
+// CHEAP end
       // Round 3: where the session's locale writes comma decimals, "dos punto
       // cinco" -> "2,5" and "drei Komma fünf" -> "3.5" are one value written
       // either way (the numbers gate compares the value); not in English.
       // Only the session language's own decimal words: an English "comma" in an
       // Italian session is the legal "comma" (paragraph), "articolo 5 comma 3".
-      || (h.lang === language && COMMA_DECIMAL.has(language) && count(SYM.comma, where) + count(SYM.period, where) > 0)
-      || ph.some((p) => p.use === 'number' && p.at >= from && p.end <= to);
+// CHEAP
+      || (h.lang === language && COMMA_DECIMAL.has(language) && symbolsIn(from, to)('comma') + symbolsIn(from, to)('period') > 0)
+      || (next !== undefined && next.end <= to);
+// CHEAP end
     if (marked) excused.push([h.at, h.end]);
   }
   // By surface, not kind (NR-262 review): "el punto final" -> "el punto
@@ -405,8 +487,10 @@ export function dictationEdits(
   for (const g of groups) {
     const spanAt = toPol(g.at, hunks, false);
     const spanEnd = toPol(g.end, hunks, true);
-    const span = polished.slice(spanAt, spanEnd);
-    const kept = hits(span, language);
+// CHEAP
+    const symbols = symbolsIn(spanAt, spanEnd);
+    const left = commandsIn(spanAt, spanEnd);
+// CHEAP end
     const allowed = new Set<SymClass>(g.cmds.map((h) => h.kind));
     // A line break may close the sentence before it ("done—new line, please"
     // -> "done." plus the break): measured on en-pun-01 / en-pun-03.
@@ -416,24 +500,32 @@ export function dictationEdits(
     // live calls and the whole conversion was refused. The break must still
     // be there (the count check below), so a comma never stands in for it.
     if (allowed.has('newline')) { allowed.add('period'); allowed.add('comma'); }
-    const halo = raw.slice(g.at, g.end);
-    for (const k of POSITION_CLASSES) if (count(SYM[k], withoutWords(halo, g)) > 0) allowed.add(k);
+// CHEAP
+    const own = withoutWords(raw.slice(g.at, g.end), g);
+    for (const k of POSITION_CLASSES) if (count(SYM[k], own) > 0) allowed.add(k);
+// CHEAP end
     // A command left as words must be the same words: a command word the
     // input did not say here ("open quote" -> "close quote", "Anführungszeichen
     // auf" -> "zu", "begin quote" -> "quote") is a change, not a conversion.
     const said = new Set(g.cmds.map((h) => h.surface));
-    if (kept.some((h) => h.use !== 'number' && !said.has(h.surface))) return refuse('dictation');
+// CHEAP
+    if ([...left.words].some((surface) => !said.has(surface))) return refuse('dictation');
+// CHEAP end
     const convertedByKind = new Map<SymClass, number>();
     const convertedHits: Hit[] = [];
     for (const surface of said) {
       const cmds = g.cmds.filter((h) => h.surface === surface);
-      const converted = cmds.length - Math.min(cmds.length, kept.filter((h) => h.surface === surface).length);
+// CHEAP
+      const converted = cmds.length - Math.min(cmds.length, left.surfaces.get(surface) ?? 0);
+// CHEAP end
       if (converted === 0) continue;
       const kind = cmds[0]!.kind;
       convertedByKind.set(kind, (convertedByKind.get(kind) ?? 0) + converted);
       for (const h of cmds.slice(0, converted)) convertedHits.push(h);
     }
-    for (const [kind, converted] of convertedByKind) if (count(SYM[kind], span) < converted) return refuse('dictation');
+// CHEAP
+    for (const [kind, converted] of convertedByKind) if (symbols(kind) < converted) return refuse('dictation');
+// CHEAP end
     // Every converted command of this group has its symbol at its place.
     for (const h of convertedHits) converted.push({ h, spanAt, spanEnd });
     // Every command of the group was left as words: a comma or a period added
@@ -445,10 +537,11 @@ export function dictationEdits(
       // A period only where it ends the text: one in the middle splits the
       // sentence ("We will not quote the old price" -> "We will not. Quote the
       // old price.").
-      const final = [...span.matchAll(SYM.period)].every((x) => /^[\s\p{P}]*$/u.test(polished.slice(spanAt + x.index + x[0].length)));
-      if (final) allowed.add('period');
+// CHEAP
+      if (periodsEndText(spanAt, spanEnd)) allowed.add('period');
     }
-    for (const k of POSITION_CLASSES) if (!allowed.has(k) && count(SYM[k], span) > 0) return refuse('dictation');
+    for (const k of POSITION_CLASSES) if (!allowed.has(k) && symbols(k) > 0) return refuse('dictation');
+// CHEAP end
   }
   // Excused: a converted phrase main's content check excused, or an `added`
   // one that is half of a verified pair (pairedExcusal). An unpaired `added`
@@ -475,13 +568,17 @@ export function dictationEdits(
     while (at > 0 && HALO.test(raw[at - 1]!)) at -= 1;
     while (end < raw.length && HALO.test(raw[end]!)) end += 1;
     const spanAt = toPol(at, hunks, false);
-    const span = polished.slice(spanAt, toPol(end, hunks, true));
-    if (!hits(span, language).some((k) => k.surface === h.surface)) continue; // its loss is the content check's
+// CHEAP
+    const spanEnd = toPol(end, hunks, true);
+    if (!commandsIn(spanAt, spanEnd).surfaces.has(h.surface)) continue; // its loss is the content check's
+// CHEAP end
     const allowed = new Set<SymClass>(['comma']);
     const halo = raw.slice(at, h.at) + ' '.repeat(h.end - h.at) + raw.slice(h.end, end);
     for (const k of POSITION_CLASSES) if (count(SYM[k], halo) > 0) allowed.add(k);
-    if ([...span.matchAll(SYM.period)].every((x) => /^[\s\p{P}]*$/u.test(polished.slice(spanAt + x.index + x[0].length)))) allowed.add('period');
-    for (const k of POSITION_CLASSES) if (!allowed.has(k) && count(SYM[k], span) > 0) return refuse('dictation');
+// CHEAP
+    if (periodsEndText(spanAt, spanEnd)) allowed.add('period');
+    for (const k of POSITION_CLASSES) if (!allowed.has(k) && symbolsIn(spanAt, spanEnd)(k) > 0) return refuse('dictation');
+// CHEAP end
   }
   return { refused: null, chars, words, excused, commands };
 }
@@ -489,9 +586,9 @@ export function dictationEdits(
 /** A group's input span with its command words cut out: the punctuation the
  *  transcript itself put there. */
 function withoutWords(halo: string, g: { at: number; cmds: Hit[] }): string {
-  let out = halo;
-  for (const h of [...g.cmds].reverse()) out = out.slice(0, h.at - g.at) + ' '.repeat(h.end - h.at) + out.slice(h.end - g.at);
-  return out;
+// CHEAP
+  return blankRanges(halo, g.cmds.map((h) => [h.at - g.at, h.end - g.at]));
+// CHEAP end
 }
 
 /** `text` with every word said as a command blanked to spaces (same length,
@@ -504,11 +601,9 @@ export function maskCommands(text: string, language: string | undefined): string
   // "послезавтра" next to a converted command through under smooth, which
   // main refused as a dropped clause).
   const english = englishMask(language);
-  let out = text;
-  for (const h of hits(text, language)) {
-    if (h.use === 'command' && (english || h.lang !== 'en')) out = out.slice(0, h.at) + ' '.repeat(h.end - h.at) + out.slice(h.end);
-  }
-  return out;
+// CHEAP
+  return blankRanges(text, hits(text, language).filter((h) => h.use === 'command' && (english || h.lang !== 'en')).map((h) => [h.at, h.end]));
+// CHEAP end
 }
 
 /**

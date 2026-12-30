@@ -81,7 +81,7 @@ const bool kRetainFromFirstFrameDefault = true;
 ///      that simply worked now has an exit:
 ///      apps/mobile/lib/src/session/live_settle.dart:58 `settleLiveRecording`,
 ///      called from `_settleSpan` in
-///      apps/mobile/lib/src/session/chat_utterance_settle.dart:262;
+///      apps/mobile/lib/src/session/chat_utterance_settle.dart:321;
 ///   ⑤ the coverage / cleanup policy (A7-1, card CV-1; owner ruling
 ///      2026-09-06) — one predicate decides what proof licenses a delete, and
 ///      both the live path and the recovery leg ask it:

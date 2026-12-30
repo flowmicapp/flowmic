@@ -238,6 +238,62 @@ describe('card SEAM-2 review P3 — only a single added 「.」/「。」 goes, 
   });
 });
 
+// Card V6-SEAM — stt-rt-v6 closes a row cut mid-sentence with a full stop; the adapter says when the vendor doubts it
+// (`FinalResult.closing_stop_doubted`, packages/stt-cloud/test/soniox-closing-stop.test.ts). Book 06 §2.2.
+describe('card V6-SEAM — the full stop the vendor itself doubts at a row cut', () => {
+  // REVERSE CONTROL (SAW RED): the `stripDoubtedStop` line removed from `repairRowEnd` ⇒ these four and the cut below red.
+  it.each([
+    ['is on the 12th, at.', 'en', 'is on the 12th, at'],
+    ['遇到过服务中断，而且。', 'zh-CN', '遇到过服务中断，而且'],
+    ['書き込みを分けてから。', 'ja', '書き込みを分けてから'],
+    ['die Änderungen aus dem. ', 'de', 'die Änderungen aus dem '],
+  ])('%j is opened when doubted, and only then', (row, lang, want) => {
+    expect(repairRowEnd(row, lang, true)).toEqual({ text: want, open: true, stripped: true });
+    expect(repairRowEnd(row, lang)).toEqual({ text: row, open: false, stripped: false });
+  });
+
+  it.each([
+    ['a question mark', 'and then we?', 'en'],
+    ['the dot of an abbreviation', 'we meet at 3 p.m.', 'en'],
+    ['a German ordinal', 'wir treffen uns am 3.', 'de'],
+    ['more than one mark', 'and then we?.', 'en'],
+    ['two stops', 'and then we..', 'en'],
+    ['a row of nothing but the stop', '.', 'en'],
+    ['a row that does not end on a stop', 'and then we', 'en'],
+  ])('kept although doubted: %s', (_name, row, lang) => {
+    expect(repairRowEnd(row, lang, true)).toEqual({ text: row, open: false, stripped: false });
+  });
+
+  // REVERSE CONTROLS (SAW RED): `trailingDictatedCommand` no longer asked in `repairRowEnd` ⇒ en and de red;
+  // `SPOKEN_MARK_NAME` no longer asked in `stripDoubtedStop` ⇒ the Chinese ones and the joined まる red.
+  it.each([
+    ['please send the report period.', 'en'],
+    ['Bitte schicken Sie den Bericht Punkt.', 'de'],
+    ['レポートを送ってください、句点。', 'ja'],
+    ['レポートを送ってくださいまる。', 'ja'],
+    ['请把报告发给我句号。', 'zh-CN'],
+    ['請把報告發給我句號。', 'zh-TW'],
+  ])('kept although doubted: %s ends on a dictated mark', (row, lang) => {
+    expect(repairRowEnd(row, lang, true)).toEqual({ text: row, open: false, stripped: false });
+  });
+
+  it('a row that would end on a letter outside joinSafeEnd keeps its stop, and is still logged open', () => {
+    expect(repairRowEnd('и вечером мы.', 'ru', true)).toEqual({ text: 'и вечером мы.', open: true, stripped: false });
+  });
+
+  it('the row cut, its log line and the next row all read the same verdict', () => {
+    const c = new OpenSeamCarry();
+    const row = 'is on the 12th, at.';
+    expect(c.cutRow(row, 'pause', true, 'en', 4, true)).toBe('is on the 12th, at');
+    expect([c.logField(), c.finalField(), c.continuation('The usual time')]).toEqual([{ seam_open: true }, { seam_open: true }, { seam_from: 4 }]);
+    expect(c.cutRow(row, 'sentence', true, 'en', 5, true), 'other cut reasons are not covered').toBe(row);
+    expect(c.cutRow(row, 'pause', false, 'en', 6, true), 'nor is an engine that closes its own finals').toBe(row);
+    expect(c.untouchedRow(row, 'pause', true, 'en', true), 'a long recording is measured, not repaired').toBe(row);
+    expect(c.logField()).toEqual({ seam_open: true });
+    expect(seamOpenLogField(row, 'pause', true, 'en', true)).toEqual({ seam_open: true });
+  });
+});
+
 interface FixtureSeam { id: string; lang: string; kind: 'mid' | 'end'; tail: string; head: string; ref_head: string | null; n: number }
 const FIXTURE = JSON.parse(readFileSync(new URL('./fixtures/seam2-pol2a-seams.json', import.meta.url), 'utf8')) as { seams: FixtureSeam[] };
 

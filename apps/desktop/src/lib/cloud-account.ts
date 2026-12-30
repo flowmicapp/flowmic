@@ -51,7 +51,7 @@ export { resetLine } from './cloud-account-reset';
 // ④ The quota gauge moved out at the 800-line cap (NR-109); re-exported so this
 // module stays the card's one import.
 import { quotaGauge, type QuotaGauge } from './cloud-account-gauge';
-export { formatTokensM, gaugePct, quotaGauge, type GaugeSide, type QuotaGauge } from './cloud-account-gauge';
+export { gaugePct, quotaGauge, type GaugeMinutes, type QuotaGauge } from './cloud-account-gauge';
 // ④-quater. Same reason as ④-ter above; not re-exported (no caller outside).
 import { payerNote } from './cloud-account-payer';
 
@@ -145,15 +145,6 @@ export interface LiveAccount {
    *  not decide "whether it's exempt": that is `quota_exempt`'s job, and merging them is
    *  how one value ends up answering two questions. */
   limit_min: number | null;
-  /** QuotaView.llm.used — the ENFORCED token meter (output tokens only). ⚠️ NOT
-   *  `used_in`: the server split those two on 2026-08-14 precisely because one
-   *  number was answering both "how much quota is left" and "how much was
-   *  processed" (billing-service.ts QuotaView). The gauge shows what is charged. */
-  used_tokens: number | null;
-  /** QuotaView.llm.limit. Same single meaning as [limit_min]: `null` can only mean
-   *  "couldn't be read" — see [quotaGauge] for why that is NOT rendered as
-   *  "unlimited". */
-  limit_tokens: number | null;
   /** `QuotaView.period.end` as ms since epoch — the instant this allowance starts
    *  over (owner 2026-09-07: wherever a quota is shown, say when it resets).
    *
@@ -187,7 +178,7 @@ export interface LiveAccount {
    *  billing/plans.ts `INFINITY_ALLOWED`), not a read failure — there is
    *  nothing on this wire to distinguish the two, which mirrors
    *  `QuotaView`'s own note that a bare `null` limit is now only reachable by
-   *  a read failure for the DIFFERENT (finite-only) minutes/token meters. */
+   *  a read failure for the DIFFERENT (finite-only) minutes meter. */
   mobile_limit: number | null;
   /** WP-9 — the top-level `continuous_minutes` (sibling of `quota`, not
    *  inside it: it answers "how long may one sitting be", `quota.stt`
@@ -289,12 +280,10 @@ export function parseLiveAccount(raw: CloudAccountRaw): LiveAccount | null {
   if (plan === null) return null;
   const user = obj(obj(raw.me)?.user);
   const quota = obj(obj(summary?.quota)?.stt);
-  // owner 2026-08-27 (docs/decisions/2026-08-27-owner-quota-gauge-and-token-caps.md):
-  // the card now draws BOTH meters, so this is the round where `quota.llm` stops
-  // being parsed away. It has been on the wire since the summary route existed —
-  // the desktop simply never read it, which is why the card could only ever answer
-  // half of "how much of my plan have I used".
-  const llm = obj(obj(summary?.quota)?.llm);
+  // `quota.llm` is on the wire too and is deliberately NOT read (owner 2026-12-28,
+  // docs/decisions/2026-12-28-owner-price-minutes-and-local-recognition-order.md): only
+  // minutes are promised, the limit on AI processing is a silent safety limit, and no
+  // screen of this app shows how much of it an account has used.
   const devices = obj(summary?.devices);
   return {
     email: str(user?.email),
@@ -306,8 +295,6 @@ export function parseLiveAccount(raw: CloudAccountRaw): LiveAccount | null {
     sub_expires_at: str(plan.expires_at),
     used_min: num(quota?.used_min),
     limit_min: num(quota?.limit_min),
-    used_tokens: num(llm?.used),
-    limit_tokens: num(llm?.limit),
     // Read INDEPENDENTLY of the meters, exactly like the device limits below: an
     // older relay that answers the gauge but not the cycle must still draw a gauge.
     resets_at: utcDayMs(obj(obj(summary?.quota)?.period)?.end),
@@ -359,9 +346,8 @@ export interface AccountCard {
   planBadge: string | null;
   /** ③ "what justifies being this tier" chip — `null` when `source === 'none'` (nothing to say). */
   sourceBadge: string | null;
-  /** ④ "this month's usage" — the two-ended gauge (owner 2026-08-27). It replaced a
-   *  single `usageText` string that could only speak about minutes; the token meter
-   *  was on the wire the whole time and had nowhere to go. */
+  /** ④ "this cycle's minutes" — one bar and its sentence, or `null` when they could
+   *  not be read. */
   gauge: QuotaGauge | null;
   /** ⑤ subscription validity period. 🔴 `null` means THE ROW DOES NOT EXIST — free tiers have no
    *  subscription expiry, and rendering "—" would be answering a question that

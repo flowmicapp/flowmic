@@ -7,6 +7,8 @@
 import type { EventEmitter } from 'node:events';
 import { AUDIO_DEFAULTS, type ProcessingMode } from '@flowmic/protocol';
 import type { SttEngine, FinalResult, InterimResult } from './engines/base';
+import type { RecordingFailover } from './recording-failover';
+import type { StallWatchMode } from './stall-watch';
 
 export const DEFAULT_SOFT_SEGMENT_MS = 30_000;
 /**
@@ -55,6 +57,16 @@ export const DEFAULT_ENGINE_FLUSH_TIMEOUT_MS: number = AUDIO_DEFAULTS.engine_flu
  * 60 s. Before this it ended never.
  */
 export const LOCAL_MODEL_ENGINE_SPAWN_TIMEOUT_MS = 60_000;
+
+/**
+ * How long a cold open may spend CHECKING the model's files, apart from the 60 s
+ * above (06 §3.1 ⑧): the time to read a gigabyte says nothing about whether the
+ * load behind it hangs. Also a liveness bound: 1 GB in 120 s is a disk giving
+ * 9 MB/s. Both limits together have to stay below what the audio ring holds for
+ * audio no engine has heard (`unfedGraceMsFor`), or a wait would lose words;
+ * pinned by test/press-while-model-loads.test.ts.
+ */
+export const LOCAL_MODEL_CHECK_TIMEOUT_MS = 120_000;
 
 /**
  * The cold-open cap for one engine id, or `undefined` for "the default is
@@ -148,6 +160,12 @@ export interface OrchestratorOptions {
    *  its rows and its terminal final keep today's text, as on a long recording (`continuous`), the same pair the
    *  bridge's `segmentKeepsPreSeg1Contract` reads. Absent ⇒ the SEAM-2 seam repair runs (`seam-artifact.ts`). */
   seamRepair?: false;
+  /** card STT-FAILOVER — which route each leg of this recording is born on, and the one change it may make. The one writer is
+   *  `engine-factory.ts`, for a recording on the managed default while the operator's switch is on. Absent ⇒ one route, as before. */
+  failover?: RecordingFailover;
+  /** card NR-448 — `FLOWMIC_STT_STALL_WATCH` (`stall-watch.ts`), read once by `engine/stt-factory.ts`. 'on' also ends the
+   *  45 s change of a Soniox leg (card NR-446): the one without the other would be worse than today. Absent ⇒ off. */
+  stallWatch?: StallWatchMode;
   replayWindowMs?: number;
   /** caps on engine.open() (5_000 ms) / engine.flush() (3_000 ms). */
   engineSpawnTimeoutMs?: number;
@@ -202,7 +220,7 @@ export interface StartInput {
 }
 
 /** Per 06 §3 every engine IS an EventEmitter; narrow once for type-safe wiring. */
-export type EngineSubscriber = SttEngine & EventEmitter & { open?: () => Promise<void> };
+export type EngineSubscriber = SttEngine & EventEmitter;
 
 export type EngineHandlers = {
   interim: (e: InterimResult) => void;

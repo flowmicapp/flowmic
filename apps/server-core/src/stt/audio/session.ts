@@ -639,6 +639,12 @@ export class AudioSession extends EventEmitter {
     this.buffer.setRetentionPin(fedThroughSeq, graceMs);
   }
 
+  /** card NR-443 — the recording is over, however it ended: nothing will be replayed any more (`orchestrator-core.ts`
+   *  `close`, which every ending reaches through the bridge's `dispose`). */
+  releaseAudio(): void { this.buffer.clear(); }
+  /** What the ring holds now (book 06 §4.2 item 2). */
+  get heldAudioBytes(): number { return this.buffer.bytes; }
+
   stop(): void {
     if (this._state === 'closed' || this._state === 'auto_stopped') return;
     this.transition('processing');

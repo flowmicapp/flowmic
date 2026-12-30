@@ -211,6 +211,8 @@ export function rowToEntry(
   // written only by `onInjectResult`) — §5.4.
   ext.focus_process = row.focus_process ?? carried.focus_process ?? null;
   ext.focus_evidence = row.focus_evidence ?? carried.focus_evidence ?? null;
+  // `to_other_computer` (NR-424) stays out: an imported row cannot take it back, and without it
+  // the row says "input sent", which is true as well.
   // Desktop-local verdict code (doc 16 §4.2), restored through FPR metadata only.
   // An explicit null is authoritative: a later success cleared this old cause.
   ext.cached_cause = row.cached_cause !== undefined ? row.cached_cause : carried.cached_cause ?? null;

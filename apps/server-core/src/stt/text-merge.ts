@@ -13,10 +13,22 @@ import type { InterimShape } from './engines/base';
  *  left.endsWith(right.slice(0, k)). k=0 means no overlap. */
 export function overlapLen(left: string, right: string): number {
   const max = Math.min(left.length, right.length);
-  for (let k = max; k > 0; k--) {
-    if (left.endsWith(right.slice(0, k))) return k;
+  if (max === 0) return 0;
+  // Trying every k reads the text once per k when it repeats itself, so this reads it
+  // once (Knuth-Morris-Pratt): back[j] = the longest proper prefix of right[0, j] that also ends it.
+  const back = new Int32Array(max);
+  for (let j = 1, k = 0; j < max; j++) {
+    while (k > 0 && right.charCodeAt(j) !== right.charCodeAt(k)) k = back[k - 1]!;
+    if (right.charCodeAt(j) === right.charCodeAt(k)) k += 1;
+    back[j] = k;
   }
-  return 0;
+  let k = 0;
+  for (let i = left.length - max; i < left.length; i++) {
+    if (k === max) k = back[k - 1]!;
+    while (k > 0 && left.charCodeAt(i) !== right.charCodeAt(k)) k = back[k - 1]!;
+    if (left.charCodeAt(i) === right.charCodeAt(k)) k += 1;
+  }
+  return k;
 }
 
 /** Merge `next` into `accum` using overlap semantics:
@@ -118,10 +130,8 @@ export function mergeOverlapWithin(accum: string, next: string, maxChars: number
   if (next.length === 0) return accum;
   const cap = Math.min(maxChars, next.length, accum.length);
   if (next.length <= maxChars && accum.startsWith(next)) return accum; // all of `next` was re-heard
-  for (let k = cap; k >= OVERLAP_MIN_CHARS; k--) {
-    if (accum.endsWith(next.slice(0, k))) return accum + next.slice(k);
-  }
-  return accum + next;
+  const k = overlapLen(accum, next.slice(0, cap));
+  return accum + next.slice(k >= OVERLAP_MIN_CHARS ? k : 0);
 }
 
 /** Minimum shared prefix, in characters, before {@link mergeOnlineDraft} will

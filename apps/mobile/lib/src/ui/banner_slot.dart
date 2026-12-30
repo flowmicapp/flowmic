@@ -13,6 +13,7 @@ import 'package:flutter/material.dart';
 
 import '../settings/app_strings.dart';
 import 'banner_queue.dart';
+import 'chat_page_column.dart' show GivingPadding;
 import 'tokens.dart';
 
 /// Severity → the frozen palette. blocking reuses the demo's exact offline-banner
@@ -74,57 +75,65 @@ class BannerSlot extends StatelessWidget {
     final int overflow = queue.overflowCount;
     final _BannerFace face = _BannerFace.of(top.severity);
     final bool blocking = top.severity == BannerSeverity.blocking;
-    return Container(
-      margin: const EdgeInsets.fromLTRB(14, 10, 14, 0),
-      padding: blocking
-          ? const EdgeInsets.fromLTRB(13, 12, 8, 12)
-          : const EdgeInsets.fromLTRB(13, 10, 8, 10),
-      decoration: BoxDecoration(
-        color: face.fill,
-        border: Border.all(color: face.border),
-        borderRadius: BorderRadius.circular(13),
-      ),
-      child: Row(
-        children: <Widget>[
-          Icon(face.icon, size: blocking ? 17 : 14, color: face.ink),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              top.message,
-              // A blocking banner is the one the user MUST be able to read
-              // across the room: bigger, heavier, and with room to breathe.
-              style: TextStyle(
-                color: face.ink,
-                fontSize: blocking ? 13.5 : 12,
-                fontWeight: blocking ? FontWeight.w600 : FontWeight.w400,
-                height: 1.35,
+    // The blank gives way before anything on the page is pushed off a low
+    // screen (chat_page_column.dart); with room to spare it is the frozen one.
+    return GivingPadding(
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 0),
+      least: 4,
+      child: Container(
+        decoration: BoxDecoration(
+          color: face.fill,
+          border: Border.all(color: face.border),
+          borderRadius: BorderRadius.circular(13),
+        ),
+        child: GivingPadding(
+          padding: blocking
+              ? const EdgeInsets.fromLTRB(13, 12, 8, 12)
+              : const EdgeInsets.fromLTRB(13, 10, 8, 10),
+          least: 5,
+          child: Row(
+            children: <Widget>[
+              Icon(face.icon, size: blocking ? 17 : 14, color: face.ink),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  top.message,
+                  // A blocking banner is the one the user MUST be able to read
+                  // across the room: bigger, heavier, and with room to breathe.
+                  style: TextStyle(
+                    color: face.ink,
+                    fontSize: blocking ? 13.5 : 12,
+                    fontWeight: blocking ? FontWeight.w600 : FontWeight.w400,
+                    height: 1.35,
+                  ),
+                ),
               ),
-            ),
+              if (top.actionLabel != null)
+                _TextButtonlet(
+                  label: top.actionLabel!,
+                  ink: face.ink,
+                  onTap: top.onAction,
+                ),
+              if (overflow > 0)
+                _TextButtonlet(
+                  label: strings.bannerMore(overflow),
+                  ink: face.ink,
+                  onTap: () => _showAll(context),
+                ),
+              if (top.dismissible)
+                InkWell(
+                  // M2: with an action present, ✕ is a pure dismiss ([onDismiss]);
+                  // without one it fires the item's single callback as before.
+                  onTap: top.onDismiss ?? top.onAction,
+                  borderRadius: BorderRadius.circular(8),
+                  child: Padding(
+                    padding: const EdgeInsets.all(4),
+                    child: Icon(Icons.close, size: 14, color: face.ink),
+                  ),
+                ),
+            ],
           ),
-          if (top.actionLabel != null)
-            _TextButtonlet(
-              label: top.actionLabel!,
-              ink: face.ink,
-              onTap: top.onAction,
-            ),
-          if (overflow > 0)
-            _TextButtonlet(
-              label: strings.bannerMore(overflow),
-              ink: face.ink,
-              onTap: () => _showAll(context),
-            ),
-          if (top.dismissible)
-            InkWell(
-              // M2: with an action present, ✕ is a pure dismiss ([onDismiss]);
-              // without one it fires the item's single callback as before.
-              onTap: top.onDismiss ?? top.onAction,
-              borderRadius: BorderRadius.circular(8),
-              child: Padding(
-                padding: const EdgeInsets.all(4),
-                child: Icon(Icons.close, size: 14, color: face.ink),
-              ),
-            ),
-        ],
+        ),
       ),
     );
   }

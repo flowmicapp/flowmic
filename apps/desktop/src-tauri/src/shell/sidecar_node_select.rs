@@ -102,8 +102,12 @@ pub(super) fn remember_node(node: Option<String>, label: Option<String>, url: St
 /// ⚠️ Absent or unreadable credentials mean 「no token」 ⇒ registration is due.
 /// The safe failure: dialing the writer when we did not have to costs one round
 /// trip, while dialing a replica when we had to costs the user's pairing code.
-pub(super) fn cloud_registration_due() -> bool {
-    !crate::socket::credentials::Credentials::load(&chan::credentials_path(Channel::Cloud))
+pub(in crate::shell) fn cloud_registration_due() -> bool {
+    registration_due(&chan::credentials_path(Channel::Cloud))
+}
+
+pub(in crate::shell) fn registration_due(credentials: &std::path::Path) -> bool {
+    !crate::socket::credentials::Credentials::load(credentials)
         .map(|c| c.is_registered())
         .unwrap_or(false)
 }

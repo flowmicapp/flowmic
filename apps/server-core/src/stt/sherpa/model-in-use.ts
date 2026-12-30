@@ -122,9 +122,13 @@
 // instance already holding that recognizer keeps decoding until its session
 // ends — measured on 2026-09-15 to be byte-identical and crash-free, and it can
 // only be reached by a pack that stopped being the ladder's answer mid-session.
+//
+// 🔴 CORRECTION (LANG-MATCH, 2026-12-28): 「nothing can free it」 is too wide. The
+// addon has no free FUNCTION, but dropping the last reference and collecting
+// does release the native memory, and an idle recognizer is now dropped when
+// another model loads. Measurement and limits: sherpa/recognizer-cache.ts.
 
-import { CATALOG_SPOKEN_LANGS } from './model-catalog';
-import { resolveReadyModelForLanguage, type ResolveSeams } from './model-resolve';
+import { ANY_LANGUAGE, languageModelVerdicts, type LanguageModelVerdict, type ResolveSeams } from './model-resolve';
 
 /** WHY a pack may not be deleted. Machine-readable: the http route puts it on
  *  the refusal so the reason survives into the desktop card's technical fold
@@ -150,10 +154,17 @@ export async function modelsInUse(
   env: NodeJS.ProcessEnv = process.env,
   seams: ResolveSeams = {},
 ): Promise<Map<string, InUseReason>> {
+  return inUseFromVerdicts(await languageModelVerdicts(env, seams));
+}
+
+/** The same answer from verdicts somebody already has: the status route needs
+ *  both, and asking twice could answer twice. */
+export function inUseFromVerdicts(verdicts: Record<string, LanguageModelVerdict>): Map<string, InUseReason> {
   const out = new Map<string, InUseReason>();
-  for (const lang of CATALOG_SPOKEN_LANGS) {
-    const ready = await resolveReadyModelForLanguage(lang, env, seams);
-    if (ready !== null) out.set(ready.row.model_id, 'would_open');
+  for (const [lang, { opens }] of Object.entries(verdicts)) {
+    // The fallback row opens SOMETHING on every machine that has a model, so
+    // counting it would make the last model on disk undeletable.
+    if (opens !== null && lang !== ANY_LANGUAGE) out.set(opens, 'would_open');
   }
   return out;
 }

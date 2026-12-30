@@ -101,7 +101,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: linux-copy-render
-          path: .local/linux-copy-render/*.png
+          path: |
+            .local/linux-copy-render/*.png
+            .local/devices-signout-render/*.png
 
   desktop:
     name: Linux desktop build and Rust gates

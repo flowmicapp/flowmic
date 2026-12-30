@@ -25,6 +25,11 @@ try {
   assert.throws(() => releasePackages(metadata, 'app v1.0.0'), /Empty Rust/);
   assert.throws(() => releasePackages({ ...metadata, packages: [pkg('runtime', { source: null })] },
     'runtime v1.0.0'), /non-registry/);
+  const patched = pkg('rust_socketio', { version: '0.6.0', source: null });
+  assert.deepEqual(releasePackages({ ...metadata, packages: [pkg('app'), patched] },
+    'rust_socketio v0.6.0 (/local/vendor/rust_socketio)').map((p) => p.name), ['rust_socketio']);
+  assert.throws(() => releasePackages({ ...metadata, packages: [pkg('app'), { ...patched, version: '0.7.0' }] },
+    'rust_socketio v0.7.0'), /non-registry/);
 
   assert.throws(() => readCrateLicenses(pkg('runtime'), temp, {}), /No license text/);
   writeFileSync(join(temp, 'LICENSE-MIT'), 'MIT fixture\r\nCopyright A\r\n');

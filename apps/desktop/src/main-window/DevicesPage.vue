@@ -90,7 +90,7 @@ import {
   SIGN_OUT_CONFIRM_TTL_MS,
 } from '../lib/cloud-signout-gate';
 import { cloudPairBlock, formatPcid, initialPairTab, isLoopbackEndpoint, type PairingInfo } from '../lib/pairing';
-import { mergeWithCache, readPairedCache, writePairedCache, type PairedPresenceView } from '../lib/paired-mobiles';
+import { mergeWithCache, readPairedCache, writePairedCache, type PairedPresenceView } from '../lib/paired-mobiles'; import { localServiceStarting } from '../lib/conn-dot';
 import { joinEpochSum, presenceKey } from '../lib/per-channel-presence';
 import { localKv } from '../lib/storage';
 import { singleFlight } from '../lib/single-flight';
@@ -727,7 +727,7 @@ onUnmounted(() => {
                  of the timeline (0.2.26), so "are my records gone" is the first
                  thing a user asks here — and the old strip answered neither. -->
             <button v-if="!signOutConfirm.armed" class="btn ghost sm" @click="askClearKey"><Icon name="x" />{{ S.cloud_key_clear }}</button>
-            <div v-else class="pm-confirm">
+            <div v-else class="pm-confirm" @mousemove="askClearKey">
               <span class="pm-confirm-t" style="flex:1 0 100%;font-weight:700">{{ S.cloud_key_clear_q }}</span>
               <span class="pm-confirm-t" style="flex:1 0 100%">{{ S.cloud_key_clear_confirm }}</span>
               <div style="flex:1 0 100%">
@@ -770,7 +770,7 @@ onUnmounted(() => {
          physical handset (2026-07-29 polish D1) by PairedList.vue. This page
          still owns the fetch (loadPaired); the card owns the states, the
          grouping, the row actions and their release state machine binding. -->
-    <PairedList :view="pairedView" :reload="loadPaired" :flash-key="pairSuccess.flashKey.value" />
+    <PairedList :view="pairedView" :reload="loadPaired" :flash-key="pairSuccess.flashKey.value" :local-starting="localServiceStarting(sidecar?.phase ?? null)" />
 
     <!-- this PC — GA-10 made the name editable HERE and nowhere else (04 §3.7;
          owner's iron rule: "naming on the PC side can only be controlled by the

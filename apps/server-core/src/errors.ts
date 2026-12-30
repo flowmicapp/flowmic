@@ -11,7 +11,7 @@
 // duplicated here — the wire carries the code; the client renders zh-CN/en from
 // the protocol package. `errorPayload()` is the one shape every ack/emit uses.
 
-import { ERROR_CODES, type ErrorCode } from '@flowmic/protocol';
+import { ERROR_CODES, type ErrorCode, type TrialLimit } from '@flowmic/protocol';
 
 /** A failure whose `code` is a protocol-whitelisted, bilingual error code. */
 export class ServerError extends Error {
@@ -37,6 +37,8 @@ export interface ErrorPayload {
   message?: string;
   retryable?: boolean;
   retry_after_ms?: number;
+  /** `compose:start` only (docs/rebuild/04 §3.4-b): which limit of the website trial it was. */
+  trial_limit?: TrialLimit;
 }
 
 export function errorPayload(err: unknown): ErrorPayload {

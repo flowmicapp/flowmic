@@ -25,11 +25,14 @@ use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::forensic;
+use crate::sidecar::child_end::{end_child, EXIT_POLL, GONE_WITHIN};
+pub use crate::sidecar::child_end::wait_child_exit;
 use crate::sidecar::job;
 pub use crate::sidecar::node_runtime::resolve_node_exe;
 use crate::sidecar::node_runtime::annotate_node_version;
@@ -44,12 +47,11 @@ pub use crate::sidecar::port::{
 };
 
 pub const SIDECAR_HOST: &str = "127.0.0.1";
-/// Handshake window: FLOWMIC_LISTENING must appear within this (07 §5).
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(12);
+/// Handshake window: FLOWMIC_LISTENING must appear within this (07 §5). It was
+/// 12 s, and a busy disk took longer once in 35 starts.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 /// `/api/health` must return 200 within this (07 §5: 10 s).
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(10);
-/// Child-exit watchdog poll cadence (07 §5: 1.5 s detection).
-const EXIT_POLL: Duration = Duration::from_millis(250);
 const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_millis(1500);
 
 // ── path resolution ──────────────────────────────────────────────────────────
@@ -225,14 +227,37 @@ pub enum HandshakeOutcome {
     /// could only ever say 「child exited (code 1)」 — true, and useless: the one
     /// machine that hit it needed the sentence Node had already printed.
     Exited { code: Option<i32>, stderr: String },
-    /// Handshake window elapsed with the child still alive (it was killed).
-    Timeout,
+    /// Handshake window elapsed, or the app is quitting, with the child still
+    /// alive. It was killed; `gone` = and it is certain that it has ended.
+    Timeout { gone: bool },
     /// The spawn syscall itself failed (node missing, etc.).
     SpawnError { detail: String },
 }
 
 #[cfg(windows)]
 pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// glibc keeps most of what a released speech model used; with these it returns
+/// large blocks at once. They are read when a process starts and belong only to
+/// processes that load models, so they go on this spawn and not into our own
+/// environment (book 06 §3.1 ⑤). The preview gets the same three from
+/// `apps/server-core/src/stt/sherpa/model-process-env.ts`.
+#[cfg(target_os = "linux")]
+pub(crate) const MODEL_MEMORY_ENV: [(&str, &str); 3] = [
+    ("MALLOC_ARENA_MAX", "2"),
+    ("MALLOC_TRIM_THRESHOLD_", "131072"),
+    ("MALLOC_MMAP_THRESHOLD_", "131072"),
+];
+
+/// A value somebody set by hand stays.
+#[cfg(target_os = "linux")]
+pub(crate) fn add_model_memory_env(cmd: &mut Command, is_set: impl Fn(&str) -> bool) {
+    for (name, value) in MODEL_MEMORY_ENV {
+        if !is_set(name) {
+            cmd.env(name, value);
+        }
+    }
+}
 
 /// Spawn `node server.js --mode standalone --port <port>` (CREATE_NO_WINDOW), then
 /// watch its stdout for `FLOWMIC_LISTENING port=…`, its stderr for `EADDRINUSE`,
@@ -249,6 +274,7 @@ pub fn spawn_and_await_handshake(
     db_path: &Path,
     home: &Path,
     handshake_timeout: Duration,
+    stop: &AtomicBool,
 ) -> HandshakeOutcome {
     // Fail-loud: the secret + DB home MUST exist before the server boots, or it
     // will mint/resolve the secret against a different (cwd) path.
@@ -280,6 +306,8 @@ pub fn spawn_and_await_handshake(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(target_os = "linux")]
+    add_model_memory_env(&mut cmd, |name| std::env::var_os(name).is_some());
     #[cfg(unix)]
     super::parent_death::configure(&mut cmd);
     #[cfg(windows)]
@@ -425,11 +453,12 @@ pub fn spawn_and_await_handshake(
             );
             return HandshakeOutcome::Exited { code, stderr: tail };
         }
-        if Instant::now() >= deadline {
-            forensic::record("sidecar", "handshake: TIMEOUT — killing child");
-            let _ = child.kill();
-            let _ = child.wait();
-            return HandshakeOutcome::Timeout;
+        let stopped = stop.load(Ordering::SeqCst);
+        if stopped || Instant::now() >= deadline {
+            let gone = end_child(&mut child, GONE_WITHIN);
+            let why = if stopped { "the app is quitting" } else { "TIMEOUT" };
+            forensic::record("sidecar", &format!("handshake: {why} — killed child (gone={gone})"));
+            return HandshakeOutcome::Timeout { gone };
         }
     }
 }
@@ -512,26 +541,6 @@ pub fn parse_listening(line: &str) -> Option<u16> {
     None
 }
 
-/// The 1.5 s child-exit watchdog (07 §5): poll `try_wait` until the child dies or
-/// `timeout` elapses. `Some(code)` = it exited (with this code) within the window;
-/// `None` = still alive. Used both by the example's "亲杀 child" ("directly kill
-/// the child") verification and
-/// the app's Healthy-phase liveness watch.
-pub fn wait_child_exit(child: &mut Child, timeout: Duration) -> Option<Option<i32>> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return Some(status.code()),
-            Ok(None) => {}
-            Err(_) => return None,
-        }
-        if Instant::now() >= deadline {
-            return None;
-        }
-        std::thread::sleep(EXIT_POLL);
-    }
-}
-
 // ── the bring-up driver (runs the FSM against real IO) ────────────────────────
 
 /// Options for a full bring-up.
@@ -546,6 +555,9 @@ pub struct BringUpOptions {
     pub node_exe: String,
     pub handshake_timeout: Duration,
     pub health_timeout: Duration,
+    /// Set when the app quits: the service being started is ended and no other
+    /// one is started (`SidecarState::kill_child`).
+    pub stop: Arc<AtomicBool>,
 }
 
 impl Default for BringUpOptions {
@@ -562,6 +574,7 @@ impl Default for BringUpOptions {
             node_exe: resolve_node_exe(),
             handshake_timeout: HANDSHAKE_TIMEOUT,
             health_timeout: HEALTH_TIMEOUT,
+            stop: Arc::default(),
         }
     }
 }
@@ -613,6 +626,8 @@ pub fn bring_up(opts: &BringUpOptions) -> BringUp {
     // used to be thrown away at exactly this point.
     let mut stderr_tail_buf: Option<SharedStderrTail> = None;
     let mut stderr_reader_handle: Option<JoinHandle<()>> = None;
+    // Whether the last child that did not answer is known to have ended.
+    let mut last_gone = true;
 
     let mut action = m.start();
     loop {
@@ -639,6 +654,7 @@ pub fn bring_up(opts: &BringUpOptions) -> BringUp {
                     &opts.db_path,
                     &opts.home,
                     opts.handshake_timeout,
+                    &opts.stop,
                 ) {
                     HandshakeOutcome::Listening { child: c, port, stderr_tail: tail, stderr_reader: reader } => {
                         child = Some(c);
@@ -655,12 +671,27 @@ pub fn bring_up(opts: &BringUpOptions) -> BringUp {
                         let _ = m.on_event(Event::Spawned);
                         Event::ChildExited { code, stderr: Some(stderr) }
                     }
-                    HandshakeOutcome::Timeout => {
+                    HandshakeOutcome::Timeout { gone } => {
+                        last_gone = gone;
                         let _ = m.on_event(Event::Spawned);
                         Event::HandshakeTimeout
                     }
                     HandshakeOutcome::SpawnError { detail } => Event::SpawnFailed { detail },
                 }
+            }
+            Action::SecondStart { after } => {
+                // Listened but never answered: it is still running.
+                let gone = match child.take() {
+                    Some(mut c) => end_child(&mut c, GONE_WITHIN),
+                    None => last_gone && job::end_all(GONE_WITHIN),
+                };
+                (stderr_tail_buf, stderr_reader_handle) = (None, None);
+                let go = gone && !opts.stop.load(Ordering::SeqCst);
+                forensic::record("sidecar", &format!(
+                    "first start ended without an answer ({after}); gone={gone}; second start: {}",
+                    if go { "yes" } else { "no" },
+                ));
+                if go { Event::FirstIsGone } else { Event::NoSecondStart }
             }
             Action::AwaitHandshake => {
                 // Folded into the Spawn step above (spawn_and_await_handshake blocks

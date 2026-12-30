@@ -15,6 +15,7 @@ import type { FinalResult, SttEngine } from './engines/base';
 import { vadClosureSilenceBytes, PCM_BYTES_PER_MS } from './tuning-env';
 import { log } from '../log';
 import { errorPlace } from '../obs/no-text';
+import { fitEngineText } from './engine-text-limit';
 import { AUDIO_DEFAULTS } from '@flowmic/protocol';
 
 export interface FlushFinalDeps {
@@ -46,7 +47,13 @@ export interface FlushFinalDeps {
    * Absent/false ⇒ unchanged behaviour.
    */
   withholdOnTimeout?: boolean;
+  /** cards STT-FAILOVER, NR-448 — end the wait, exactly as the cap would, once the engine has stopped answering. */
+  stall?: FlushStall;
 }
+
+/** `orchestrator-stall.ts` `flushStall`: asked every `pollMs` whether the engine's position has stood still for `ms`
+ *  (null = it is only being watched, and the answer is never yes). */
+export interface FlushStall { readonly ms: number | null; readonly pollMs: number; stalled(): boolean }
 
 /**
  * Same family the old 5s flush floor targeted (`startsWith('funasr')` /
@@ -356,7 +363,7 @@ export function raceFlushFinal(d: FlushFinalDeps): Promise<FlushOutcome> {
         finish(captured ?? empty);
       }, FUNASR_FLUSH_QUIESCENCE_MS);
     };
-    const onFinal = (e: FinalResult): void => { captured = e; postAttachFinals += 1; onActivity(); }; // last final wins
+    const onFinal = (e: FinalResult): void => { captured = { ...e, text: fitEngineText(e.text) }; postAttachFinals += 1; onActivity(); }; // last final wins
     const onInterim = (): void => { onActivity(); };
     const finish = (r: FinalResult): void => {
       if (settled) return;
@@ -365,6 +372,7 @@ export function raceFlushFinal(d: FlushFinalDeps): Promise<FlushOutcome> {
       engine.off('error', onError);
       if (activityExtended) engine.off('interim', onInterim);
       d.clearTimeoutFn(hardCapTimer);
+      if (stallTimer !== null) d.clearTimeoutFn(stallTimer);
       if (quiescenceTimer !== null) d.clearTimeoutFn(quiescenceTimer);
       // offlineAccum is authoritative. On timeout fallback only, if captured.text
       // is longer and contains offlineText as a prefix, use captured — the
@@ -398,7 +406,8 @@ export function raceFlushFinal(d: FlushFinalDeps): Promise<FlushOutcome> {
     engine.on('final', onFinal);
     engine.on('error', onError);
     if (activityExtended) engine.on('interim', onInterim);
-    const hardCapTimer = d.setTimeoutFn(() => {
+    let stallTimer: unknown = null;
+    const onCap = (stalled: boolean): void => {
       timedOut = true;
       // NR-50: say which of the two things is about to happen — the line used
       // to claim "using accumulated" on a path that now withholds them.
@@ -407,9 +416,16 @@ export function raceFlushFinal(d: FlushFinalDeps): Promise<FlushOutcome> {
       const withheld = captured === null && (engine.interimIsPreviewOnly === true || d.withholdOnTimeout === true);
       log.warn(withheld ? 'stt.flush timeout — WITHHOLDING the accumulated text: it is not the transcript' : 'stt.flush timeout — using accumulated offline finals', {
         engine: engine.id, cap_ms: d.timeoutMs, chars: d.getOfflineText().length, withheld,
+        ...(stalled ? { stalled_ms: d.stall!.ms } : {}),
       });
       finish(captured ?? empty);
-    }, d.timeoutMs);
+    };
+    const hardCapTimer = d.setTimeoutFn(() => onCap(false), d.timeoutMs);
+    if (d.stall) {
+      const { pollMs, stalled } = d.stall;
+      const poll = (): void => { if (stalled()) onCap(true); else stallTimer = d.setTimeoutFn(poll, pollMs); };
+      stallTimer = d.setTimeoutFn(poll, pollMs);
+    }
     // WP2-6a: stamp BEFORE the call, not in its `.then` — `.then` is "flush
     // settled", which is the other side of the split. Absence of engine (early
     // return above) is not a send, so it never reaches here.

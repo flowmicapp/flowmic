@@ -118,6 +118,8 @@ export const state = reactive({
     target: string;
     metrics: { chars: number; seconds: number } | null;
     confirmed: boolean;
+    /** NR-424: into a window that shows another computer. */
+    toOther: boolean;
   } | null,
   /** The truthful non-injected outcome (R6-R1 / RV-43 §4).
    *  cached = ok:false+mode:cached → 📥 "not injected · cached" (amber); otherwise

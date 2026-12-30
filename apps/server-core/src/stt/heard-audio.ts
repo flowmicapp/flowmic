@@ -41,12 +41,26 @@ export class HeardAudioLedger {
   /** Chunks handed to the CURRENT leg that it has not answered yet, in the leg's clock. */
   private pending: PendingChunk[] = [];
   private countedBytes = 0;
+  private lost = false;
 
   /** A fresh recording. */
-  reset(): void { this.accepted.reset(); this.counted.reset(); this.pending = []; this.countedBytes = 0; }
+  reset(): void { this.accepted.reset(); this.counted.reset(); this.pending = []; this.countedBytes = 0; this.lost = false; }
 
   /** The gate accepted [seq] (the same reading that decides the live push). */
   noteAccepted(seq: number): void { this.accepted.firstFeed(seq); }
+
+  /** Did the gate accept [seq]? Read by the replay, which starts a held leg on voice only (card SONIOX-VOCAB). */
+  wasAccepted(seq: number): boolean { return this.accepted.has(seq); }
+
+  /** card NR-443 — the ring no longer holds [from, to] and the next leg is about to be fed what is left. Voice in
+   *  there that no leg answered is in no transcript and never will be: the relay has nothing left to replay.
+   *  [cutOff]: a leg did answer it, and its text was then cut off for the next leg to write (`overdue-cut.ts`). */
+  noteEvicted(from: number, to: number, cutOff = false): void {
+    for (let seq = from; seq <= to && !this.lost; seq++) this.lost = this.accepted.has(seq) && (cutOff || !this.counted.has(seq));
+  }
+
+  /** Has voice of this recording been lost for good ({@link noteEvicted})? Read by the owed-voice verdict. */
+  get voiceLost(): boolean { return this.lost; }
 
   /** One chunk handed to the current leg; [legEndMs] is where it ends in that leg's fed-audio clock. */
   noteFed(seq: number, bytes: number, legEndMs: number): void { this.pending.push({ seq, bytes, endMs: legEndMs }); }

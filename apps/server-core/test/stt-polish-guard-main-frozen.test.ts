@@ -1,14 +1,17 @@
 // Fourth review, full proof (coordinator): with no licensed term unit in a line the
 // polish check accepts only what main 547fb222c accepts as well. Main's check is kept
 // as a frozen copy in src/stt/main-guard/ (every file main's check reads that this
-// branch changed, or that reads one that changed). This test undoes the only edit (the
-// import paths and a four-line header) and compares each file with main's bytes by hash
-// (`git show 547fb222c:apps/server-core/src/stt/<file>.ts | sha256sum`).
+// branch changed, or that reads one that changed). This test undoes the only edits (the
+// import paths, a four-line header, and the stretches between "// CHEAP" lines, which
+// give the same answer without reading the text once per character:
+// fixtures/main-guard-stretches.ts holds main's) and compares each file with main's
+// bytes by hash (`git show 547fb222c:apps/server-core/src/stt/<file>.ts | sha256sum`).
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { checkMeaningPreserved } from '../src/stt/stt-polish-guard';
+import { MAIN_STRETCHES } from './fixtures/main-guard-stretches';
 import { checkMeaningPreserved as mainCheck } from '../src/stt/main-guard/stt-polish-guard';
 
 const MAIN_SHA256: Record<string, string> = {
@@ -34,7 +37,11 @@ describe('main-guard is main 547fb222c byte for byte, import paths aside', () =>
     it(name, () => {
       const lines = readFileSync(join(DIR, `${name}.ts`), 'utf8').split('\n');
       expect(lines[0]).toBe(`// VERBATIM main 547fb222c apps/server-core/src/stt/${name}.ts (fourth review, full proof).`);
-      const restored = lines.slice(4).join('\n').replace(/from '(\.\.?\/[^']*)'/gu, (_m, p: string) =>
+      const stretches = [...(MAIN_STRETCHES[name] ?? [])];
+      const mains = lines.slice(4).filter((l) => !l.endsWith('// CHEAP import')).join('\n')
+        .replace(/^\/\/ CHEAP\n[\s\S]*?^\/\/ CHEAP end\n/gmu, () => stretches.shift() ?? 'a stretch this test does not know');
+      expect(stretches).toEqual([]);
+      const restored = mains.replace(/from '(\.\.?\/[^']*)'/gu, (_m, p: string) =>
         `from '${p.startsWith('../../') ? p.slice(3) : p.startsWith('../') ? `./${p.slice(3)}` : p}'`);
       expect(createHash('sha256').update(restored).digest('hex')).toBe(sha);
     });

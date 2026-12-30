@@ -33,7 +33,7 @@ use crate::forensic;
 use crate::socket::bridge;
 use crate::socket::channel::{self, Channel, CloudConfig, KEY_MALFORMED};
 use crate::socket::cloud_endpoint::{self, EndpointMigration};
-use crate::socket::refusal::{is_account_auth_failure, AuthFailureHook, RefusalAuthority};
+use crate::socket::refusal::{is_account_auth_failure, next_dial_can_register, AuthFailureHook, RefusalAuthority};
 use crate::socket::session_stop::withdraw_cloud_sessions;
 
 use super::sidecar_ctl;
@@ -230,7 +230,7 @@ pub fn emit_state(app: &AppHandle) {
 /// What pins the current claim is [`RefusalAuthority`]: the producer now has to
 /// say which conversation it belongs to, and the compiler makes it say so.
 pub(in crate::shell) fn handle_auth_failure_in(
-    (code, authority, refused_jwt): (&str, RefusalAuthority, Option<&str>),
+    (code, authority, refused_jwt, dialed_to_register): (&str, RefusalAuthority, Option<&str>, bool),
     update_cfg: impl FnOnce(&mut dyn FnMut(&mut CloudConfig)),
     mut on_withdraw: impl FnMut(),
     clear_slot: impl FnOnce(),
@@ -239,6 +239,9 @@ pub(in crate::shell) fn handle_auth_failure_in(
 ) {
     let account_code = is_account_auth_failure(code) || code == "auth:expired";
     let account_level = account_code && authority == RefusalAuthority::IdentityHandshake;
+    // Not kept as the account's answer: a stored refusal stops every later dial, also after a
+    // restart (`CloudConfig::readiness`), and here the next dial is the cure (NR-377).
+    let next_dial_cures = next_dial_can_register(code, authority, dialed_to_register);
     let mut accepted = false;
     update_cfg(&mut |c| {
         if !auth_failure_accepts_key(c.jwt.as_deref(), refused_jwt) {
@@ -248,7 +251,7 @@ pub(in crate::shell) fn handle_auth_failure_in(
         if account_level {
             c.clear_key(Some(code));
             on_withdraw();
-        } else {
+        } else if !next_dial_cures {
             c.auth_error = Some(code.to_string());
         }
     });
@@ -267,7 +270,7 @@ pub(in crate::shell) fn handle_auth_failure_in(
         "cloud",
         &format!(
             "relay refused identity ({code}) — account_level={account_level} \
-             (code_is_account={account_code} authority={authority:?})"
+             (code_is_account={account_code} authority={authority:?} next_dial_cures={next_dial_cures})"
         ),
     );
     eprintln!("[flowmic] cloud relay refused identity: {code}");
@@ -280,6 +283,8 @@ pub(in crate::shell) fn handle_auth_failure_in(
 
 pub fn auth_failure_hook(app: &AppHandle, refused_jwt: Option<String>, session_tag: u64) -> AuthFailureHook {
     let app = app.clone();
+    // Read before the handshake can drop the token: it decided which node this dial went to.
+    let dialed_to_register = sidecar_ctl::cloud_registration_due();
     Arc::new(move |code: &str, authority: RefusalAuthority| {
         let app = app.clone();
         let code = code.to_string();
@@ -287,7 +292,7 @@ pub fn auth_failure_hook(app: &AppHandle, refused_jwt: Option<String>, session_t
         std::thread::spawn(move || {
             let state: State<CloudState> = app.state();
             handle_auth_failure_in(
-                (&code, authority, refused_jwt.as_deref()),
+                (&code, authority, refused_jwt.as_deref(), dialed_to_register),
                 |apply| {
                     state.update(|c| apply(c));
                 },

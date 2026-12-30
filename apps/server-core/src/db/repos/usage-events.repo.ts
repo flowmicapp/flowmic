@@ -290,6 +290,10 @@ export interface UsageEventsRepo {
   /** Delete this account's events older than `cutoffMs` (exclusive). Returns
    *  how many rows went. The retention leg — see db/retention.ts. */
   purgeOlderThan(user_id: string, cutoffMs: number): number;
+  /** What was used at our cost in [fromMs, toMs), speech recognised and tokens sent to
+   *  the model, one row per account that is charged for it (billing/free-usage-alert.ts). Reads the whole table: it is asked
+   *  once an hour and the table holds 90 days. */
+  managedUseByAccount(fromMs: number, toMs: number): { user_id: string; stt_ms: number; tokens_in: number }[];
   /**
    * card MP-12 — 「how many presses did each of this account's site keys turn
    * away inside this window」, keyed by `integrator_key_id`.
@@ -397,6 +401,12 @@ export function makeUsageEventsRepo(db: DatabaseSync): UsageEventsRepo {
   const countStmt = db.prepare(
     'SELECT COUNT(*) AS n FROM usage_events WHERE user_id=? AND occurred_at<?',
   );
+  const managedUseStmt = db.prepare(
+    `SELECT user_id, SUM(CASE WHEN kind='stt' THEN stt_ms ELSE 0 END) AS stt_ms,
+            SUM(CASE WHEN kind='llm' THEN tokens_in ELSE 0 END) AS tokens_in FROM usage_events
+      WHERE occurred_at>=? AND occurred_at<? AND outcome='ok' AND is_byok=0
+      GROUP BY user_id`,
+  );
   // card MP-12. `outcome='quota_refused'` is the literal `recordQuotaRefusal`
   // writes (billing/usage-tracker.ts) and `UsageEventOutcome` types — asked as a
   // value rather than 「every row that is not ok」, so a third outcome added later
@@ -484,6 +494,10 @@ export function makeUsageEventsRepo(db: DatabaseSync): UsageEventsRepo {
         out.set(r.key_id as string, toNum(r.n));
       }
       return out;
+    },
+    managedUseByAccount(fromMs, toMs) {
+      return (managedUseStmt.all(fromMs, toMs) as { user_id: string; stt_ms: unknown; tokens_in: unknown }[])
+        .map((r) => ({ user_id: r.user_id, stt_ms: toNum(r.stt_ms), tokens_in: toNum(r.tokens_in) }));
     },
     purgeOlderThan(user_id, cutoffMs): number {
       // COUNT first: node:sqlite's `changes` is reliable here, but the sweep

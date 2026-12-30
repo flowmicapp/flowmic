@@ -48,7 +48,9 @@ import {
 } from '../pool/select-route';
 import type { EngineFactory, Routing } from './engine-router';
 import { loadPool, type LoadedPool } from './pool-config';
-import { makeRouteHealthRegistry, type RouteHealthRegistry } from './pool-health';
+import { makeRouteHealthRegistry, probeRouteLiveness, type RouteHealthRegistry } from './pool-health';
+import { poolForLanguage, readFailoverConfig } from './failover-config';
+import { RouteCircuit } from './route-circuit';
 
 export interface PoolRoutingDeps {
   /** Parsed pool. Injected so a caller can supply a fixture without touching
@@ -60,6 +62,19 @@ export interface PoolRoutingDeps {
   /** Override the health registry entirely (tests, and the failover drill). */
   health?: RouteHealthRegistry;
   env?: NodeJS.ProcessEnv;
+}
+
+/** One route picked for one leg. */
+export interface PickedRoute { readonly id: string; readonly routing: Routing }
+
+/** card STT-FAILOVER (book 06 §4.1) — what the recording side needs; null while the switch is off. */
+export interface PoolFailover {
+  readonly stallMs: number;
+  readonly circuit: RouteCircuit;
+  /** What {@link PoolManagedDefault.resolve} picks, with the route's id. */
+  pick(language: string): PickedRoute | null;
+  /** The best route for [language] that is not [routeId] and not left out; null = there is none, nothing to change to. */
+  other(language: string, routeId: string): PickedRoute | null;
 }
 
 export interface PoolManagedDefault {
@@ -92,6 +107,7 @@ export interface PoolManagedDefault {
   /** Exposed for the ops/forensic side and for the failover drill. */
   health: RouteHealthRegistry | null;
   pool: LoadedPool;
+  failover: PoolFailover | null;
 }
 
 /** Build the credential for a managed session. Every group id `selectRoute` can
@@ -144,11 +160,16 @@ export function makePoolManagedDefault(deps: PoolRoutingDeps = {}): PoolManagedD
   // configured for this language yet" — a false
   // reason is worse than a late one.
   const probing = pool.source === 'pool-env';
-  const health = deps.health ?? (probing && deps.factory
+  // card STT-FAILOVER — with the switch on, `route-circuit.ts` answers 「is this route usable」 INSTEAD of the registry
+  // below: it knows timeouts and silence, not only the fatal codes, and it probes after a failure, not once a minute.
+  const config = readFailoverConfig(pool, deps.env ?? process.env);
+  const health = deps.health ?? (config === null && probing && deps.factory
     ? makeRouteHealthRegistry({ factory: deps.factory })
     : null);
+  const circuit = config !== null && deps.factory ? circuitFor(pool, deps.factory) : null;
+  const seenBy = (language: string): LoadedPool => (config === null ? pool : poolForLanguage(pool, language));
 
-  if (pool.source === 'pool-env' && health === null) {
+  if (pool.source === 'pool-env' && health === null && circuit === null) {
     // Fail LOUD. A configured pool whose health can never be measured is a pool
     // that will never fail over, and it would look identical to a working one.
     throw new Error(
@@ -157,16 +178,17 @@ export function makePoolManagedDefault(deps: PoolRoutingDeps = {}): PoolManagedD
     );
   }
 
-  const resolve = (language: string): Routing | null => {
+  const pick = (language: string): PickedRoute | null => {
     if (pool.pool.length === 0) return null;
 
     const first = resolvePoolRouting(
-      pool,
+      seenBy(language),
       language,
       // card B2-G — availability is per (route, language): see the doc on
       // `RouteHealthRegistry.isAvailable` for why a route rejected for one
       // language must not evict it for every other language sharing it.
-      health === null ? undefined : (r: PoolRoute) => health.isAvailable(r, language),
+      circuit !== null ? (r: PoolRoute) => !circuit.isOut(r.id, language)
+        : health === null ? undefined : (r: PoolRoute) => health.isAvailable(r, language),
     );
     let { routing, selection } = first;
 
@@ -182,7 +204,7 @@ export function makePoolManagedDefault(deps: PoolRoutingDeps = {}): PoolManagedD
       log.error('stt.pool every route failed liveness — proceeding with the configured intent so the provider states the real reason', {
         group_id: selection.group_id, detail: selection.detail, language,
       });
-      const retry = resolvePoolRouting(pool, language);
+      const retry = resolvePoolRouting(seenBy(language), language);
       routing = retry.routing;
       selection = retry.selection;
     }
@@ -270,8 +292,9 @@ export function makePoolManagedDefault(deps: PoolRoutingDeps = {}): PoolManagedD
         if (r !== null) health.refresh(route, r, language);
       }
     }
-    return routing;
+    return { id: selection.route.id, routing };
   };
+  const resolve = (language: string): Routing | null => pick(language)?.routing ?? null;
 
   const noRouteFor = (language: string): boolean => {
     // An EMPTY pool is not a refusal — nothing was configured, which is the one
@@ -282,5 +305,22 @@ export function makePoolManagedDefault(deps: PoolRoutingDeps = {}): PoolManagedD
     return resolvePoolRouting(pool, language).selection.outcome === 'refused';
   };
 
-  return { resolve, noRouteFor, health, pool };
+  const failover: PoolFailover | null = config === null || circuit === null ? null : {
+    stallMs: config.stallMs,
+    circuit,
+    pick,
+    other: (language, routeId) => {
+      const { routing, selection } = resolvePoolRouting(seenBy(language), language, (r) => r.id !== routeId && !circuit.isOut(r.id, language));
+      return selection.outcome === 'selected' && routing !== null ? { id: selection.route.id, routing } : null;
+    },
+  };
+  return { resolve, noRouteFor, health, pool, failover };
+}
+
+/** The circuit's probe: one real connection through the production adapter that has to be ANSWERED within the time a
+ *  recording would have waited for it. */
+function circuitFor(pool: LoadedPool, factory: EngineFactory): RouteCircuit {
+  return new RouteCircuit({
+    probe: (routeId, language) => probeRouteLiveness(factory, pool.routingOf(routeId)!, language, { openTimeoutMs: 3_000, answerWithinMs: 3_000 }),
+  });
 }

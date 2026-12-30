@@ -299,8 +299,9 @@ export class PinnedEndpoint {
     if (host !== checkedHost) throw new DialRefusedError(`host ${host} is not the checked host`);
   }
 
-  /** `ws` client pinned to the checked address; never follows a redirect. */
-  connectWs = (url: string, options: { headers?: Record<string, string> } = {}): WebSocket => {
+  /** `ws` client pinned to the checked address; never follows a redirect. A
+   *  message longer than `maxPayload` closes the connection with an error. */
+  connectWs = (url: string, options: { headers?: Record<string, string>; maxPayload?: number } = {}): WebSocket => {
     this.assertUrlHost(new URL(url));
     return new WebSocket(url, { ...options, lookup: this.lookup, followRedirects: false });
   };

@@ -5,8 +5,10 @@
 //     `source_lang`)
 //
 // WHO WRITES IT: exactly one action — the user picking a model for a language
-// on the desktop card (POST /api/stt/model/download with a `lang`). WHO READS
-// IT: model-resolve.ts, first rung of the §6 ladder.
+// on the desktop card (POST /api/stt/model/download with a `lang`), and only
+// once that model is on disk and verified (06 §3.1 ③: a download that fails or
+// is cancelled must leave the earlier pick as it was). WHO READS IT:
+// model-resolve.ts, first rung of the ladder.
 //
 // It lives beside the models-ROOT pointer in the FIXED app data dir, not under
 // the movable models root: a selection names model ids, which stay meaningful
@@ -16,7 +18,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { modelsRootPointerPath } from './model-manifest';
-import { catalogModelById, CATALOG_SPOKEN_LANGS, sherpaModelCanRecognize } from './model-catalog';
+import { catalogModelById, CATALOG_SPOKEN_LANGS, isPreviewModel, sherpaModelCanRecognize, worksHere } from './model-catalog';
 
 const SELECTION_FILE = 'stt-model-selection.json';
 
@@ -46,32 +48,46 @@ export function readModelSelection(env: NodeJS.ProcessEnv = process.env): Record
     if (typeof id !== 'string') continue;
     if (!CATALOG_SPOKEN_LANGS.includes(lang)) continue;
     const row = catalogModelById(id);
-    if (!row || !sherpaModelCanRecognize(lang, row)) continue;
+    if (!row || isPreviewModel(row) || !worksHere(row) || !sherpaModelCanRecognize(lang, row)) continue;
     out[lang] = id;
   }
   return out;
 }
 
-/**
- * Record "for `lang`, use `modelId`". THROWS on a pair the catalog cannot
- * honour — the http route turns that into a 400 instead of persisting a
- * selection that resolution would have to ignore forever.
- */
-export function writeModelSelection(lang: string, modelId: string, env: NodeJS.ProcessEnv = process.env): void {
+/** Refuse, by throwing, a pair the catalog cannot honour — the http route turns
+ *  that into a 400 before anything is downloaded or written. */
+export function assertSelectable(lang: string, modelId: string): void {
   if (!CATALOG_SPOKEN_LANGS.includes(lang)) {
     throw new Error(`'${lang}' is not a catalog spoken-language key`);
   }
   const row = catalogModelById(modelId);
   if (!row) throw new Error(`unknown model_id '${modelId}'`);
+  if (isPreviewModel(row)) throw new Error(`'${modelId}' only feeds the live preview`);
+  if (!worksHere(row)) throw new Error(`'${modelId}' does not work on this system`);
   if (!sherpaModelCanRecognize(lang, row)) {
     throw new Error(`model '${modelId}' does not claim language '${lang}'`);
   }
-  const next = { ...readModelSelection(env), [lang]: modelId };
+}
+
+function persist(next: Record<string, string>, env: NodeJS.ProcessEnv): void {
   const p = selectionPath(env);
   mkdirSync(join(p, '..'), { recursive: true });
   const tmp = `${p}.tmp`;
   writeFileSync(tmp, JSON.stringify({ selected_by_lang: next }, null, 2));
   renameSync(tmp, p);
+}
+
+/** Record "for `lang`, use `modelId`". Throws on a pair [assertSelectable] refuses. */
+export function writeModelSelection(lang: string, modelId: string, env: NodeJS.ProcessEnv = process.env): void {
+  assertSelectable(lang, modelId);
+  persist({ ...readModelSelection(env), [lang]: modelId }, env);
+}
+
+/** Back to automatic for one language: the user accepted the model we suggest,
+ *  so the choice table decides from now on, later changes to it included. */
+export function clearModelSelectionForLang(lang: string, env: NodeJS.ProcessEnv = process.env): void {
+  const { [lang]: gone, ...rest } = readModelSelection(env);
+  if (gone !== undefined) persist(rest, env);
 }
 
 /**
@@ -110,10 +126,6 @@ export function clearModelSelectionFor(
   for (const [lang, id] of Object.entries(current)) {
     if (id !== modelId) next[lang] = id;
   }
-  const p = selectionPath(env);
-  mkdirSync(join(p, '..'), { recursive: true });
-  const tmp = `${p}.tmp`;
-  writeFileSync(tmp, JSON.stringify({ selected_by_lang: next }, null, 2));
-  renameSync(tmp, p);
+  persist(next, env);
   return cleared;
 }

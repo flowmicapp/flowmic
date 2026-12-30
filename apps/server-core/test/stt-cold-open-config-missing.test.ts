@@ -47,7 +47,7 @@
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { SttSessionBridge } from '../src/engine/stt-session';
 import { SttEngineOrchestrator } from '../src/stt/orchestrator-core';
 import { makeEngineRouter, SttConfigMissingError, type Routing } from '../src/stt/engine-router';
@@ -194,7 +194,8 @@ describe('K-7: an async cold-open SttConfigMissingError reaches the phone', () =
         userId: 'u-cold-open-de', mode: 'realtime', sourceLang: 'de',
         onComplete: () => {},
       });
-      await settle();
+      // This one looks at the real disk, so on a busy machine 30 ms is not enough.
+      await vi.waitFor(() => { expect(emitted.some((e) => e.event === 'stt:error')).toBe(true); }, { timeout: 5_000 });
       const errs = emitted.filter((e) => e.event === 'stt:error');
       expect(errs.length).toBeGreaterThanOrEqual(1);
       expect(errs[0]!.payload).toMatchObject({ code: 'STT_CONFIG_MISSING', retryable: false });

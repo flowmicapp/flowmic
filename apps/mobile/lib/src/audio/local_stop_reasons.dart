@@ -21,7 +21,7 @@
 // Consumers (grep the constant names):
 //   · writer — `PttSession._onLinkLossEdge` (ptt/ptt_link_loss.dart);
 //   · sentence — `AppStrings.recordingAutoStoppedMessage`
-//     (settings/strings/recording_strings.dart).
+//     (settings/strings/recording_stop_strings.dart).
 
 /// The 3 s drop grace expired while the capture was live, AND the tail was
 /// confirmed by AudioCapture.tailRetentionConfirmed (NR-146).
@@ -64,3 +64,26 @@ const String kLocalStopReasonLinkLoss = 'local:link-loss';
 /// unit §4.B② — a modified client can ignore the ceiling, and what it burns is
 /// its own monthly quota, which the server does enforce.
 const String kLocalStopReasonContinuousCap = 'local:continuous-cap';
+
+/// NR-480 — the button had already been let go when the 3 s drop grace expired:
+/// the sentence was on its way to the relay and nothing will come back for it.
+/// Not kept on this phone (or not confirmed as kept) ⇒ it has to be said again.
+const String kLocalStopReasonReleasedLineLost = 'local:released-line-lost';
+
+/// Same edge, and the recording is confirmed on this phone
+/// (`AudioCapture.releaseRetentionConfirmed`). Which of the two kept sentences
+/// it is depends on whether this server can take the audio back
+/// (`session/recovery_gate.dart`): only then may the notice say it is waiting to
+/// be transcribed; otherwise [kLocalStopReasonLinkLossKept] is said.
+const String kLocalStopReasonReleasedLineLostWaiting =
+    'local:released-line-lost-waiting';
+
+/// The reasons whose cause is the lost line itself. Their notice is raised while
+/// 「Reconnecting」 holds the banner slot, so its time on screen starts when that
+/// banner is gone (`session/chat_transient_banner_timers.dart`).
+const Set<String> kLineLostStopReasons = <String>{
+  kLocalStopReasonLinkLossKept,
+  kLocalStopReasonLinkLoss,
+  kLocalStopReasonReleasedLineLost,
+  kLocalStopReasonReleasedLineLostWaiting,
+};

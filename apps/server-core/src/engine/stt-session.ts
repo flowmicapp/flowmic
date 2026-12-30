@@ -14,6 +14,7 @@
 import { randomUUID } from 'node:crypto';
 import type { SttOrchestrator } from './orchestrator';
 import { AudioSession } from '../stt/audio/session';
+import { OpusIntake, type AudioPiece } from '../stt/audio/opus-intake';
 import { VadGate } from '../stt/vad-gate';
 import type { SttEngineOrchestrator } from '../stt/orchestrator-core';
 import type { StartInput } from '../stt/orchestrator-types';
@@ -52,7 +53,8 @@ interface OInterim { text: string; confidence: number; language: string; segment
 // text and whose emptiness nothing else explained. Produced by
 // `stt/empty-final-cause.ts`; forwarded verbatim, never re-derived here.
 interface OFinal extends OInterim { is_segment: boolean; duration_ms: number; empty_reason?: string; pause_before_ms?: number; seam_open?: true; seam_from?: number } // seam_*: card SEAM-2, internal
-interface OError { code: string; message: string; retryable: boolean; unheard_from_ms?: number } // unheard_from_ms: card RC4-S5 (owed-voice-verdict.ts)
+interface OError { code: string; message: string; retryable: boolean; unheard_from_ms?: number; sentence_follows?: true } // unheard_from_ms: card RC4-S5 (owed-voice-verdict.ts); sentence_follows: NR-478, internal, never on the wire
+import type { StillReady } from '../stt/decode-beat';
 import { engineStatusProgress, type EngineStatusPayload as OStatus } from '../stt/engine-session'; // NR-96: the one copy site for the retry fields
 
 const BYTES_PER_MS = 32; // 16 kHz mono s16le
@@ -81,10 +83,13 @@ export class SttSessionBridge implements SttOrchestrator {
   private readonly isByok: boolean;
   private readonly gated: boolean;
   private readonly startPromise: Promise<void>;
+  /** The seam's `opening` (engine/orchestrator.ts). Offline models only: they alone say `loading` (orchestrator-spawn.ts). */
+  opening = false;
   private readonly now: () => number;
   private totalAudioMs = 0; get receivedAudioMs(): number { return this.totalAudioMs; }
   private lastLevelMs = Number.NEGATIVE_INFINITY;
-  private billed = false;
+  private billed = false; get settled(): boolean { return this.billed; } // NR-360 — ended by itself, nothing left to discard
+  private readonly pieces: OpusIntake; // 04 §3.3-f — base64 PCM or Opus in, PCM out
   private readonly intake = new FrameTally(); // audit F3 — fed vs dropped frames; the counting rule is argued in stt-session-intake.ts
   private readonly receipt = new CoverageReceiptTally(); // card CV-1 — the terminal final's coverage receipt; every rule is in stt-session-receipt.ts
   private readonly failure = new EngineFailureLatch(); // NR-138 item 5 — is this session charged at all (book 22 §4.10)
@@ -137,12 +142,14 @@ export class SttSessionBridge implements SttOrchestrator {
   // Card SEG-1 — interims, finals and stt:error leave through this, so a
   // soft-segment final held for its polish is never overtaken (stt-session-outbox.ts).
   private readonly outbox = new OrderedOutbox(() => !this.disposed);
+  private heldNotice: (() => void) | null = null; // card NR-478 — see [[sayHeldNotice]]
   private readonly polishTiming: PolishTimingTally; // card INC-1c — observation only (stt-session-polish-timing.ts)
   private readonly speculation: PolishSpeculation | null; // card INC-1f — null unless armed (stt-session-speculation.ts)
   private readonly units: UnitPolish | null; // card POL-3 — null unless FLOWMIC_POLISH_STAGES=context arms it (stt-session-units.ts)
 
   constructor(private readonly deps: SttSessionDeps) {
     this.now = deps.now ?? Date.now;
+    this.pieces = new OpusIntake(this.now);
     this.polishTiming = new PolishTimingTally(this.now, deps.onPolishTiming);
     this.speculation = deps.polishSpeculative === true && deps.polish !== undefined && this.polishDelivery() === 'sync'
       ? new PolishSpeculation({ polish: deps.polish, meter: (p, r) => this.meterPolish(p, r), utteranceId: this.utteranceId, pure: (raw, language) => (deps.finalText ? deps.finalText(raw, { isSegment: true, language }) : raw) })
@@ -177,7 +184,8 @@ export class SttSessionBridge implements SttOrchestrator {
     // 🔴 card K-7 — "already surface via the 'error' handler" is true of EVERY
     // cold-open failure EXCEPT ONE, and the exception used to land here as a
     // bare `.catch(() => undefined)`. See [[onColdOpenRejection]].
-    this.startPromise = this.orchestrator.start(input).catch((err: unknown) => this.onColdOpenRejection(err));
+    this.startPromise = this.orchestrator.start(input).catch((err: unknown) => this.onColdOpenRejection(err))
+      .finally(() => { this.opening = false; });
   }
 
   /** 🔴 card K-7 — the async cold-open failure nobody was told about. Rule, account and
@@ -312,12 +320,13 @@ export class SttSessionBridge implements SttOrchestrator {
     o.on('error', (e: OError) => {
       const code = nonEmpty(e.code, 'STT_NETWORK_DROP');
       this.failure.noteError(code); // NR-138 item 5 — a SPOKEN engine error is a failure fact (the suppressed one below is not)
-      this.outbox.emit(() => this.deps.emitter.emit('stt:error', {
+      const say = (): void => this.deps.emitter.emit('stt:error', {
         code,
         message: nonEmpty(e.message, nonEmpty(e.code, 'STT engine error')),
         retryable: Boolean(e.retryable),
         ...(typeof e.unheard_from_ms === 'number' ? { unheard_from_ms: e.unheard_from_ms } : {}), // card RC4-S5
-      }));
+      });
+      if (e.sentence_follows === true) this.heldNotice = say; else this.outbox.emit(() => { this.sayHeldNotice(); say(); });
     });
     // Card ENG-4 (2026-08-15) — a refusal we deliberately do NOT put on the wire
     // (the vendor said "no audio received" about a recording our own gate found
@@ -331,8 +340,9 @@ export class SttSessionBridge implements SttOrchestrator {
       message: engineMessageForLog(e.message),
       note: 'our feed gate accepted 0 bytes — the phone says 「没有听到语音」 off the empty final instead',
     }));
-    o.on('engine-status', (e: OStatus) => {
-      if (e.status === 'ready') this.failure.noteRecovered(); // NR-138 item 5 — a recovered engine hands the verdict on
+    o.on('engine-status', (e: OStatus | StillReady | { provider: string; status: 'loading' }) => {
+      if (e.status === 'loading') this.opening = true;
+      if (e.status === 'ready' && !('still' in e)) this.failure.noteRecovered(); // NR-138 item 5 — a recovered engine hands the verdict on
       // Card SEG-1 — through the outbox: the phone clears its reconnect chip on any LATER interim
       // (engine_reconnect_state.dart), so a held interim released after this status would hide it.
       this.outbox.emit(() => this.deps.emitter.emit('stt:engine-status', { provider: nonEmpty(e.provider, 'unknown'), status: e.status, ...engineStatusProgress(e) }));
@@ -463,6 +473,10 @@ export class SttSessionBridge implements SttOrchestrator {
     }).finally(() => fill(frame));
   }
 
+  /** Card NR-478 (book 15 §2.0-d, block 2026-12-29) — say the gap notice kept back by `on('error')`, once: directly
+   *  before the sentence ([[emitFinal]]) or, when none comes, at the session's end ([[settle]]). */
+  private sayHeldNotice(): void { const say = this.heldNotice; this.heldNotice = null; say?.(); }
+
   /**
    * A2-5 — the ONE place a `stt:final` leaves this bridge, and the ONE place
    * `deliveredChars` moves.
@@ -479,6 +493,7 @@ export class SttSessionBridge implements SttOrchestrator {
    * gap between them is a measurement rather than a discrepancy.
    */
   private emitFinal(text: string, rest: Record<string, unknown>): void {
+    if (rest.is_segment !== true) this.sayHeldNotice(); // card NR-478
     this.deliveredChars += text.length;
     this.failure.noteDelivered(text); // NR-138 item 5 — a usable transcript reached the wire: bill normally
     this.seamHead.noteDelivered(text, rest); // card SEAM-2
@@ -579,11 +594,10 @@ export class SttSessionBridge implements SttOrchestrator {
   /** Codex item 4 — the seam's `fedAudioMs` (engine/orchestrator.ts), read straight off the orchestrator. */
   get fedAudioMs(): number { return this.orchestrator.fedAudioMs; }
 
-  pushChunk(seq: number, dataB64: string, tsMs: number): void {
+  pushChunk(seq: number, piece: AudioPiece, tsMs: number): void {
     if (this.disposed) { this.intake.noteBridgeDrop(); return; } // card CV-1: taken off the wire, went nowhere
-    let payload: Buffer;
-    try { payload = Buffer.from(dataB64, 'base64'); } catch { this.intake.noteBridgeDrop(); return; }
-    if (payload.length === 0) { this.intake.noteBridgeDrop(); return; }
+    const payload = this.pieces.toPcm(seq, piece); // from here on it is PCM, whichever way it travelled
+    if (payload === null || payload.length === 0) { this.intake.noteBridgeDrop(); return; }
     this.totalBytes += payload.length;
     const peak = peakSample16(payload);
     if (peak > this.peakSample) this.peakSample = peak;
@@ -673,6 +687,7 @@ export class SttSessionBridge implements SttOrchestrator {
    *  the relay (book 22 §6; relay 0.5.11 went down on the auto-stop ending, 2026-12-24). The hold is already back
    *  (`stt-session-allowance.ts` `settle`). */
   private settle(): void {
+    this.sayHeldNotice(); // card NR-478: no sentence came after all, or the session is torn down before it
     if (this.billed) return;
     this.billed = true;
     const durationMs = this.gated ? Math.min(this.vad.sessionMs, this.orchestrator.uniqueFedAudioMs) : this.totalAudioMs; // card RC-1b; Codex item 5: UNIQUE fed audio (book 22 §4.9 correction)
@@ -749,6 +764,7 @@ export class SttSessionBridge implements SttOrchestrator {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.pieces.close();
     // D7 ② — close the refine emitter ONLY on the non-finish paths above (the
     // socket is gone, or the utterance was superseded before it ever had a
     // terminal final). After finish() the socket is alive and the pending

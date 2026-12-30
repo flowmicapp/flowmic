@@ -134,6 +134,10 @@ export class RingBuffer {
     return this.entries.length;
   }
 
+  get bytes(): number {
+    return this.entries.reduce((n, e) => n + e.payload.length, 0);
+  }
+
   clear(): void {
     this.entries.length = 0;
   }

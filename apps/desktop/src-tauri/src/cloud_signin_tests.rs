@@ -471,6 +471,26 @@ fn nr112_a_callback_whose_request_line_arrives_late_still_lands() {
     assert!(got.starts_with("HTTP/1.1 200 OK"), "got: {got:.60}");
 }
 
+/// The port must REFUSE a connection; any other answer is not a closed port.
+///
+/// Asked again for about a second, because one connect right after the wait can
+/// still succeed although our listener is closed: a child process that another
+/// test starts at that instant can hold the socket for a moment. Measured with a
+/// script on Linux; this test was red once and never while we watched, so that
+/// red is explained by it, not proven. A listener that stays open still fails.
+fn assert_port_closes(port: u16) {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let give_up = Instant::now() + Duration::from_secs(1);
+    loop {
+        let got = TcpStream::connect_timeout(&addr, Duration::from_secs(3)).map(drop);
+        if matches!(&got, Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused) {
+            return;
+        }
+        assert!(Instant::now() < give_up, "the port stayed open after cancel: {got:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn nr112_cancel_refuses_a_late_callback_and_closes_the_port() {
     // 🔴 THE RACE: the connection is accepted BEFORE the person presses Cancel,
@@ -478,8 +498,7 @@ fn nr112_cancel_refuses_a_late_callback_and_closes_the_port() {
     // already passed, so only the re-check after the read stands between this
     // callback and a PC that signs itself in after being told to stop.
     let (port, state, cancel, h) = spawn_wait(60_000);
-    let st = state.clone();
-    let client = std::thread::spawn(move || send_callback(port, &st, Duration::from_millis(400)));
+    let client = std::thread::spawn(move || send_callback(port, &state, Duration::from_millis(400)));
     std::thread::sleep(Duration::from_millis(150)); // accepted, request not yet sent
     cancel.store(true, std::sync::atomic::Ordering::SeqCst);
     let end = h.join().unwrap();
@@ -487,7 +506,7 @@ fn nr112_cancel_refuses_a_late_callback_and_closes_the_port() {
     let got = client.join().unwrap().unwrap_or_default();
     assert!(!got.contains("OK-PAGE"), "the browser was told it signed in after cancel");
     // …and after the wait ends, nothing is listening at all.
-    assert_eq!(send_callback(port, &state, Duration::ZERO), None, "the port stayed open after cancel");
+    assert_port_closes(port);
 }
 
 #[test]

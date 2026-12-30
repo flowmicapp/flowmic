@@ -231,12 +231,14 @@ pub(super) struct Aim {
     target: Option<(u64, String, String)>,
     /// Whose lock it was ([`FocusStateMachine::lock_serial`]).
     lock: u64,
+    /// When it arrived.
+    at: Instant,
 }
 
 impl Aim {
     pub(super) fn take(fsm: &Mutex<FocusStateMachine>, intent: TargetIntent) -> Aim {
         let lock = fsm.lock().unwrap().lock_serial();
-        Aim { target: resolve_inject_target(fsm, intent), lock }
+        Aim { target: resolve_inject_target(fsm, intent), lock, at: Instant::now() }
     }
 }
 
@@ -678,7 +680,7 @@ pub(super) fn run_inject_at(
 // NR-287: the control:key runner lives in inject_ops_control.rs (VERBATIM move, 800-line cap).
 #[path = "inject_ops_control.rs"]
 mod control;
-pub(super) use control::run_control_key_at;
+pub(super) use control::{control_key_too_late, run_control_key_at};
 #[cfg(test)]
 use control::run_control_key;
 #[cfg(test)]
@@ -696,3 +698,6 @@ mod elevated_tests;
 #[cfg(test)]
 #[path = "inject_ops_claim_tests.rs"]
 mod claim_tests;
+#[cfg(test)]
+#[path = "inject_ops_late_key_tests.rs"]
+mod late_key_tests;

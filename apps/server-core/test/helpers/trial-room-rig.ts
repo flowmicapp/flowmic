@@ -24,6 +24,10 @@ export interface TrialRig {
   handle: BootstrapHandle;
   /** One entry per request the model stand-in received: the user text it was sent. */
   modelCalls: string[];
+  /** The same requests as they came over the wire, byte for byte. */
+  modelBodies: string[];
+  /** What the model stand-in answers from here on. */
+  modelAnswer: { text: string; finish: string };
   post(path: string, body: unknown, headers?: Record<string, string>): Promise<{ status: number; body: Record<string, any> }>;
   connect(auth?: Record<string, unknown>): Promise<ClientSocket>;
   /** Identity + room, as the website card makes them. */
@@ -102,9 +106,11 @@ function listen(srv: Server): Promise<number> {
 }
 
 export async function startTrialRig(
-  opts: { dbPath?: string; payer?: string; env?: Record<string, string>; overrides?: BootstrapOverrides } = {},
+  opts: { dbPath?: string; payer?: string; env?: Record<string, string>; overrides?: BootstrapOverrides; mode?: 'saas' | 'standalone' } = {},
 ): Promise<TrialRig> {
   const modelCalls: string[] = [];
+  const modelBodies: string[] = [];
+  const modelAnswer = { text: 'We meet this afternoon.', finish: 'stop' };
   const model = createServer((req, res) => {
     if (req.url?.endsWith('/audio/transcriptions')) {
       req.resume();
@@ -116,9 +122,9 @@ export async function startTrialRig(
     req.on('end', () => {
       const messages = (JSON.parse(raw) as { messages: { role: string; content: string }[] }).messages;
       const asked = messages.filter((m) => m.role === 'user').map((m) => m.content).join('\n');
-      if (asked !== 'ping') modelCalls.push(asked); // the relay's own probe at start
+      if (asked !== 'ping') { modelCalls.push(asked); modelBodies.push(raw); } // the relay's own probe at start
       res.writeHead(200, { 'content-type': 'text/event-stream' });
-      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'We meet this afternoon.' }, finish_reason: 'stop' }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: modelAnswer.text }, finish_reason: modelAnswer.finish }] })}\n\n`);
       res.write(`data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 50, completion_tokens: 6 } })}\n\n`);
       res.end('data: [DONE]\n\n');
     });
@@ -152,7 +158,7 @@ export async function startTrialRig(
 
   const sockets: ClientSocket[] = [];
   const handle = await startServer(loadConfig({
-    mode: 'saas', secret: SECRET, port: 0, dbPath: opts.dbPath ?? ':memory:', mockBilling: false,
+    mode: opts.mode ?? 'saas', secret: SECRET, port: 0, dbPath: opts.dbPath ?? ':memory:', mockBilling: false,
     trustedProxies: [], demoPayerUserId: opts.payer ?? DEMO_PAYER,
   }), opts.overrides ?? {});
   const db = handle.db;
@@ -162,7 +168,7 @@ export async function startTrialRig(
   const url = `http://127.0.0.1:${handle.port}`;
 
   const rig: TrialRig = {
-    url, handle, modelCalls,
+    url, handle, modelCalls, modelBodies, modelAnswer,
     async post(path, body, headers = {}) {
       const res = await fetch(`${url}${path}`, {
         method: 'POST',

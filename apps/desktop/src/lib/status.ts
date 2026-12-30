@@ -42,6 +42,12 @@ const INJECTED_UNCONFIRMED: StatusBadge = {
   glyph: '✓', get label() { return S.st_delivered; }, cls: 'st-g', dot: 'g',
 };
 
+/** NR-424: `injected` into a window that shows another computer. Weaker than both of the above,
+ *  and it wins over a readable box: that box belongs to the program, not to the other computer. */
+const SENT_OTHER: StatusBadge = {
+  glyph: '✓', get label() { return S.st_sent_other; }, cls: 'st-g', dot: 'g',
+};
+
 /** The badge for a delivery status (defensive default → cached, never blank).
  *
  *  🔴 `evidence` splits `injected` in two and NOTHING ELSE (owner 2026-08-07 A-3,
@@ -54,9 +60,10 @@ const INJECTED_UNCONFIRMED: StatusBadge = {
  *  「已确认」("confirmed"), so `undefined` and `'unknown'` and `'not_editable'` all land on delivered.
  *  They are three DIFFERENT facts (see [[FocusEvidence]]) that happen to share one
  *  rendering, which is not the same as being collapsed into one value. */
-export function statusBadge(status: HistoryStatus, evidence?: FocusEvidence | null, code?: string | null): StatusBadge {
+export function statusBadge(status: HistoryStatus, evidence?: FocusEvidence | null, code?: string | null, toOther = false): StatusBadge {
   if (status === 'cached' && code === 'INJECT_SUBMISSION_UNCERTAIN') return UNCERTAIN;
   if (status === 'injected') {
+    if (toOther) return SENT_OTHER;
     return evidence === 'editable' ? BADGES.injected : INJECTED_UNCONFIRMED;
   }
   return BADGES[status] ?? BADGES.cached;
@@ -68,6 +75,7 @@ export function statusBadge(status: HistoryStatus, evidence?: FocusEvidence | nu
  *
  *  · `injected` + `editable`  → `✓ 已注入 → 微信（已确认可输入）`
  *  · `injected` + anything else, INCLUDING absent → `✓ 已送入 → 微信（未确认）`
+ *  · `injected` + `toOther`   → `✓ 已送往远程电脑 → rustdesk` (NR-424; the word itself says what is known)
  *  · `cached`   → `⏳ 未注入 · 已缓存 → chrome`  (never an evidence parenthetical:
  *                 nothing was sent, so there is no landing to be confident about;
  *                 its cause rides the hover tooltip — cachedCauseTooltip — not
@@ -102,8 +110,9 @@ export function statusLine(
   evidence?: FocusEvidence | null,
   namedReason?: string | null,
   code?: string | null,
+  toOther = false,
 ): string {
-  const b = statusBadge(status, evidence, code);
+  const b = statusBadge(status, evidence, code, toOther);
   // The reason slot is `failed`'s alone (§C-2): `cached` already carries 「· 已缓存」
   // inside its badge word and explains itself on the tooltip, and putting a second
   // ` · ` clause here would give one row two explanations — the exact charge the
@@ -116,7 +125,7 @@ export function statusLine(
   // The parenthetical rides `injected` alone (§C-2). It is NOT appended to `cached`
   // /`failed`: those rows sent nothing, and 「未注入（未确认）」("not injected (unconfirmed)") would invite the
   // reading 「不确定有没有注进去」("uncertain whether it went in or not") — the one thing we DO know about them.
-  const ev = status === 'injected'
+  const ev = status === 'injected' && !toOther
     ? (evidence === 'editable' ? S.ev_confirmed : S.ev_unconfirmed)
     : '';
   return `${b.glyph} ${b.label}${reason}${arrow}${ev}`;

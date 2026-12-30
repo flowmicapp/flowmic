@@ -152,7 +152,8 @@ void onSttStalledRouted(ChatController c, SttStall stall) {
   // does not leave a stranded 「转录中」 ("transcribing") row (there will never be a committed
   // row to replace it), and raise the visible notice — a PTT press that
   // yielded nothing must be said out loud, never silently swallowed.
-  c._liveText = '';
+  // NR-478: with its final still to come the draft stays — it is that sentence.
+  if (!stall.finalFollows) c._liveText = '';
   // ── ENG-3 (fix-030) — THE EMPTY-FINAL RACE ─────────────────────────────────
   // On the measured P0 runs the server sends BOTH: a named terminal `stt:error`
   // (the engine could not open) and then an empty terminal `stt:final` (the

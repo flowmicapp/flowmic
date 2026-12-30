@@ -58,6 +58,8 @@ export class SupersededLegError extends Error {
  *  so a failure can name WHICH leg failed (the ladder closes that one, never
  *  "whatever is current"). `leg` stays null until the engine exists. */
 export interface SpawnAttempt { leg: unknown }
+/** A rung's dial between its first byte and its verdict; `opened` rejects as the rung's own wait does (cap included). */
+export interface DialUnderWay { opened: Promise<void>; attempt: SpawnAttempt }
 
 /** The ladder's `engine-status` payload. The last three fields are NR-96
  *  (book 15 §2.7, protocol `SttEngineStatusSchema`): the retry budget, put on
@@ -89,7 +91,7 @@ export interface EngineStatusPayload {
  *  sees; this is its one copy site for all four.
  *  card RC-3b — and for `replayed_ms`, the fifth, for the same reason. */
 type ProgressKey = 'retry_count' | 'retry_max' | 'retry_in_ms' | 'attempt_timeout_ms' | 'replayed_ms';
-export function engineStatusProgress(e: Partial<EngineStatusPayload>): Pick<EngineStatusPayload, ProgressKey> {
+export function engineStatusProgress(e: Partial<Omit<EngineStatusPayload, 'status'>>): Pick<EngineStatusPayload, ProgressKey> {
   const out: Pick<EngineStatusPayload, ProgressKey> = {};
   for (const k of ['retry_count', 'retry_max', 'retry_in_ms', 'attempt_timeout_ms', 'replayed_ms'] as const) {
     const v = e[k];
@@ -118,6 +120,13 @@ export interface EngineSessionHooks {
   emitError(payload: { code: string; message: string; retryable: boolean }): void;
   /** Soft-segment timer disarm on terminal failure. */
   clearSoftSegmentTimer(): void;
+  /** card STT-FAILOVER — asked first about every failure (`orchestrator-failover.ts` `takeOverEngineError`): 'taken' =
+   *  another route is being dialled and no rung is due; otherwise the error to act on. Absent ⇒ the ladder decides alone. */
+  takeOver?(err: Error, leg: unknown): Error | 'taken';
+  /** Has this leg (default: the current one) answered any audio? Then its failure is a new one, with a whole budget.
+   *  Asked, a leg that only OPENED does not refill the budget: a service that accepts and then refuses or stays silent
+   *  would be redialled for ever. null or absent ⇒ opening counts, as it always did. */
+  legAnswered?(leg?: unknown): boolean | null;
   /** True once the orchestrator has been closed; the ladder MUST NOT emit any
    *  further status/error events past this gate. */
   isTerminated(): boolean;
@@ -139,8 +148,10 @@ export interface EngineSessionLadderOptions {
    *  waits follow {@link unboundedReconnectDelayMs}. An error the ENGINE
    *  declared `retryable:false` still ends it at once (L2): that sentence is
    *  true, and retrying cannot make it false. Bounded by the session's own
-   *  ceiling and the user's stop. */
-  unbounded?: boolean;
+   *  ceiling and the user's stop.
+   *  card NR-443 — and a PRESS of a client that is told about losses (book 06 §4.2 item 1). A function, because that is
+   *  known only after the orchestrator is built (`engine/stt-factory.ts`). */
+  unbounded?: () => boolean;
   setTimeoutFn?: (fn: () => void, ms: number) => unknown;
   clearTimeoutFn?: (handle: unknown) => void;
 }
@@ -156,8 +167,10 @@ export class EngineSessionReconnectLadder {
   private readonly maxRetries: number;
   private readonly backoff: readonly number[];
   private readonly attemptTimeoutMs: number | undefined;
-  private readonly unbounded: boolean;
+  private readonly isUnbounded: () => boolean;
   private _gaveUp = false;
+  private dialing: DialUnderWay | null = null;
+  private dialTaken = false;
   private readonly _setTimeout: (fn: () => void, ms: number) => unknown;
   private readonly _clearTimeout: (handle: unknown) => void;
 
@@ -168,7 +181,7 @@ export class EngineSessionReconnectLadder {
     this.backoff = options.reconnectBackoffMs ?? DEFAULT_BACKOFF_MS;
     this.maxRetries = options.maxRetries ?? DEFAULT_MAX_RETRIES;
     this.attemptTimeoutMs = options.attemptTimeoutMs;
-    this.unbounded = options.unbounded === true;
+    this.isUnbounded = options.unbounded ?? ((): boolean => false);
     this._setTimeout = options.setTimeoutFn ?? ((fn, ms) => setTimeout(fn, ms));
     this._clearTimeout = options.clearTimeoutFn ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>));
   }
@@ -233,38 +246,72 @@ export class EngineSessionReconnectLadder {
     // 🔴 card RC-1 — a leg somebody else closed while it opened is not a failure;
     // that somebody owns what comes next. No rung, no frame, nothing closed.
     if (err instanceof SupersededLegError) return;
+    if (this.hooks.legAnswered?.(leg) === true) this.proven();
+    const verdict = this.hooks.takeOver ? this.hooks.takeOver(err, leg) : err;
+    if (verdict === 'taken') { this.clearReconnectTimer(); return; }
+    this.climb(verdict, leg);
+  }
+
+  /** The ladder itself: one rung, or the terminal verdict. Called directly only when another route was tried and did not
+   *  open (`orchestrator-failover.ts` `changeRouteNow`), with the error that route was tried for. */
+  climb(err: Error, leg?: unknown): void {
+    if (this.hooks.isTerminated() || this._gaveUp) return;
     const permanent = isPermanentEngineError(err);
     if (permanent !== null) {
       this.failTerminal(permanent.message, permanent.code);
       return;
     }
-    if (!this.unbounded && this._retryCount >= this.maxRetries) {
+    const unbounded = this.isUnbounded();
+    if (!unbounded && this._retryCount >= this.maxRetries) {
       this.failTerminal('Engine reconnect exhausted');
       return;
     }
     const attempt = this._retryCount;
     this._retryCount += 1;
-    const delay = this.unbounded
+    const delay = unbounded
       ? unboundedReconnectDelayMs(this.backoff, attempt) // card RC-1: capped, never exhausted
       : engineReconnectDelayMs(this.backoff, attempt); // the same rule the worst case sums
     // NR-96: the budget rides the frame — the SAME `delay` the timer below is
     // armed with, the SAME cap `attemptReconnect` races. Read, not restated.
     // card RC-1: an unbounded ladder has no total, and `retry_max` absent IS
     // how the frame says so (book 04 `stt:engine-status` row).
-    this.hooks.emitStatus({
-      provider: this.hooks.currentEngineId(),
-      status: 'reconnecting',
-      retry_count: this._retryCount,
-      ...(this.unbounded ? {} : { retry_max: this.maxRetries }),
-      retry_in_ms: delay,
-      ...(this.attemptTimeoutMs !== undefined ? { attempt_timeout_ms: this.attemptTimeoutMs } : {}),
-    });
+    this.announce(this._retryCount, delay, this.attemptTimeoutMs);
     // 🔴 card RC-1 — close the leg that FAILED, never 「whatever is current」: this
     // line used to close the current engine unconditionally, i.e. the fresh leg a
     // rollover or another rung had just started (root cause §1.4 step 2).
     void this.hooks.closeEngine(leg);
+    this._retryCount = attempt + 1; // that close may have refilled the budget ({@link legEnds}); this failure counts all the same
     this.clearReconnectTimer(); // one rung in flight, never two timers racing each other
     this.reconnectTimer = this._setTimeout(() => { void this.attemptReconnect(); }, delay);
+  }
+
+  /** The `reconnecting` frame. card STT-FAILOVER sends it too, for the dial of another route: attempt 1, no wait. */
+  announce(retryCount: number, retryInMs: number, attemptTimeoutMs: number | undefined): void {
+    this.hooks.emitStatus({
+      provider: this.hooks.currentEngineId(),
+      status: 'reconnecting',
+      retry_count: retryCount,
+      ...(this.isUnbounded() ? {} : { retry_max: this.maxRetries }),
+      retry_in_ms: retryInMs,
+      ...(attemptTimeoutMs !== undefined ? { attempt_timeout_ms: attemptTimeoutMs } : {}),
+    });
+  }
+
+  /** The current leg has answered audio (`EngineSessionHooks.legAnswered`): the budget is whole. */
+  proven(): void { this._retryCount = 0; }
+
+  /** card NR-443 — a leg is about to be closed, for whatever reason: a pause, a row cut, a failure. Had it answered,
+   *  the budget is whole; asked only about failures, a press whose legs ended normally went on from the old count. */
+  legEnds(leg: unknown): void { if (this.hooks.legAnswered?.(leg) === true) this.proven(); }
+
+  /** A leg serves again: the frame says what it was handed. The budget is whole, unless the leg still has to prove itself. */
+  recovered(replayedMs: number | void): void {
+    if ((this.hooks.legAnswered?.() ?? null) === null) this.proven();
+    this.hooks.emitStatus({
+      provider: this.hooks.currentEngineId(),
+      status: 'ready',
+      ...(typeof replayedMs === 'number' ? { replayed_ms: replayedMs } : {}),
+    });
   }
 
   /** Disarm any pending reconnect timer. Idempotent. */
@@ -280,6 +327,10 @@ export class EngineSessionReconnectLadder {
     return this.reconnectTimer !== null;
   }
 
+  /** card NR-443 — the recording is ending while a rung's dial is under way: the terminal path takes it over, and the
+   *  rung does nothing more with it. That dial is the last one (`orchestrator-terminal.ts` `settleOwedVoice`). */
+  takeDialUnderWay(): DialUnderWay | null { this.dialTaken = this.dialing !== null; return this.dialing; }
+
   private async attemptReconnect(): Promise<void> {
     if (this.hooks.isTerminated()) return;
     this.reconnectTimer = null;
@@ -290,21 +341,20 @@ export class EngineSessionReconnectLadder {
       // `reconnectSpawnError` passes on as a retryable failure: it counts as one
       // rung and the ladder climbs (or gives up) exactly as for a refused dial.
       const spawn = this.hooks.spawnEngine(attempt);
-      await (this.attemptTimeoutMs === undefined
+      const opened = this.attemptTimeoutMs === undefined
         ? spawn
-        : raceSpawnTimeout(spawn, this.attemptTimeoutMs, this._setTimeout, this._clearTimeout));
+        : raceSpawnTimeout(spawn, this.attemptTimeoutMs, this._setTimeout, this._clearTimeout);
+      this.dialing = { opened, attempt };
+      await opened;
+      if (this.dialTaken) return;
       // card RC-3b — what the replay ACTUALLY handed the new leg, read off the
       // feed itself, on the frame that says the leg is back: the phone has no
       // other way to know how much of its outage the relay still held.
-      const replayedMs = this.hooks.replayBufferTail();
-      this._retryCount = 0;
-      this.hooks.emitStatus({
-        provider: this.hooks.currentEngineId(),
-        status: 'ready',
-        ...(typeof replayedMs === 'number' ? { replayed_ms: replayedMs } : {}),
-      });
+      this.recovered(this.hooks.replayBufferTail());
     } catch (err) {
-      this.handleEngineError(reconnectSpawnError(err), attempt.leg);
+      if (!this.dialTaken) this.handleEngineError(reconnectSpawnError(err), attempt.leg);
+    } finally {
+      if (this.dialing?.attempt === attempt) this.dialing = null;
     }
   }
 

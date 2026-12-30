@@ -139,6 +139,21 @@
       "params": []
     },
     {
+      "key": "aiTrialTextTooLong",
+      "leaf": "_lfAiTrialTextTooLong",
+      "params": []
+    },
+    {
+      "key": "aiTrialVisitorSpent",
+      "leaf": "_lfAiTrialVisitorSpent",
+      "params": []
+    },
+    {
+      "key": "aiTrialDaySpent",
+      "leaf": "_lfAiTrialDaySpent",
+      "params": []
+    },
+    {
       "key": "aiErrorCode__2",
       "leaf": "_lfAiErrorCode__2",
       "params": []
@@ -3619,14 +3634,6 @@
       "params": []
     },
     {
-      "key": "quotaContextUsed",
-      "leaf": "_lfQuotaContextUsed",
-      "params": [
-        "used",
-        "limit"
-      ]
-    },
-    {
       "key": "quotaResetsAt__1",
       "leaf": "_lfQuotaResetsAt__1",
       "params": []
@@ -4383,6 +4390,11 @@
     {
       "key": "statusNoAnswerYet",
       "leaf": "_lfStatusNoAnswerYet",
+      "params": []
+    },
+    {
+      "key": "statusUnsent",
+      "leaf": "_lfStatusUnsent",
       "params": []
     },
     {
@@ -6212,6 +6224,11 @@
     {
       "key": "floatRefusalOverlay",
       "leaf": "_lfFloatRefusalOverlay",
+      "params": []
+    },
+    {
+      "key": "floatRefusalOverlayRestricted",
+      "leaf": "_lfFloatRefusalOverlayRestricted",
       "params": []
     },
     {

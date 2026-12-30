@@ -425,7 +425,7 @@ export const ERROR_CODES = {
   SETTINGS_SCHEMA_INVALID:   { zh_CN: '设置内容不合法。',                      en: 'Settings payload invalid.' },
 
   // Quota / plan
-  QUOTA_EXCEEDED:            { zh_CN: '当前周期套餐用量已达上限。',            en: 'Plan quota exceeded for the current cycle.' },
+  QUOTA_EXCEEDED:            { zh_CN: '因为达到上限，这次请求未能执行：可能是这个计费周期的套餐分钟数用完了，也可能是触发了防滥用安全限制。', en: 'This request did not go through because a limit was reached: either your plan\'s minutes for this billing cycle are used up, or our abuse-prevention limit stopped it.' },
   PLAN_UPGRADE_REQUIRED:     { zh_CN: '该功能需要升级到 Pro。',                en: 'This feature requires Pro upgrade.' },
   PCS_LIMIT_EXCEEDED:        { zh_CN: '已达套餐电脑数量上限。',                en: 'Plan PC limit reached.' },
   MOBILES_LIMIT_EXCEEDED:    { zh_CN: '已达套餐手机数量上限。',                en: 'Plan mobile limit reached.' },

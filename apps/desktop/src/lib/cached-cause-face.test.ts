@@ -213,7 +213,7 @@ describe('Timeline: the failed row names its reason INLINE (§C-2 reason slot)',
   it('TimelinePage really passes the failed reason into statusLine', () => {
     const page = src('../main-window/TimelinePage.vue');
     expect(page).toContain(
-      "statusLine(e.status, targetLabel(e), e.focus_evidence, failedCauseInline(e.status, e.cached_cause, INJECT_FAIL_REASON_FULL), e.control_outcome === 'submission_uncertain' ? 'INJECT_SUBMISSION_UNCERTAIN' : e.cached_cause)",
+      "statusLine(e.status, targetLabel(e), e.focus_evidence, failedCauseInline(e.status, e.cached_cause, INJECT_FAIL_REASON_FULL), e.control_outcome === 'submission_uncertain' ? 'INJECT_SUBMISSION_UNCERTAIN' : e.cached_cause, e.to_other_computer)",
     );
   });
 });

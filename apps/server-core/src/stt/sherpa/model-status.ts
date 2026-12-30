@@ -30,8 +30,11 @@
 //      the app (useless for a truncated file) — §3's 「不许合并」.
 
 import { existsSync, statSync } from 'node:fs';
+import { open } from 'node:fs/promises';
 import { join } from 'node:path';
+import { dropCheckRecord, flushFiles, readCheckRecord, writeCheckRecord } from './model-check-record';
 import { isModelComplete } from './model-fetch';
+import { NotEnoughSpace } from './model-part';
 import { SHERPA_MODEL_FILES, SHERPA_REPO, type ModelFile } from './model-manifest';
 
 /** §3's five states. */
@@ -52,7 +55,7 @@ export type ModelErrorCode =
   | 'MODEL_SOURCE_UNREACHABLE'
   /** Bytes arrived and failed the size or SHA-256 gate. Retrying a mirror can help; loading it never can. */
   | 'MODEL_INTEGRITY_MISMATCH'
-  /** The disk filled up mid-write. */
+  /** No room: seen before the first byte, before unpacking, or mid-write. */
   | 'MODEL_DISK_FULL'
   /** We are not allowed to write where the model goes. */
   | 'MODEL_WRITE_DENIED'
@@ -69,6 +72,8 @@ export interface ModelStatusError {
    * that printed this field would be showing the user 「HTTP 503」.
    */
   message: string;
+  /** With MODEL_DISK_FULL: how much free space the rest of this pack takes. */
+  needed_bytes?: number;
 }
 
 /**
@@ -216,29 +221,78 @@ export function deriveModelState(input: {
 }
 
 /**
- * A stat-keyed memo over [isModelComplete].
+ * A stat-keyed memo over [isModelComplete], and its copy on disk
+ * (model-check-record.ts) for the next start of the app.
  *
- * WHY IT EXISTS: `ready` costs a 229 MB SHA-256, and the settings card polls
- * this once a second. WHY IT IS SAFE TO SKIP: the key is every manifest file's
- * (size, mtimeMs) — any write to any of them changes it and the answer is
- * recomputed from the bytes. WHAT IT CANNOT SEE: a file replaced with different
- * contents of identical length AND identical mtime, which is why the `force` flag
- * exists and why the settings card has a 「re-verify」 button wired to it. The
- * memo is an optimisation of WHEN we read the bytes, never a substitute for
- * reading them.
+ * WHY IT EXISTS: `ready` costs a SHA-256 over the whole pack, and the settings
+ * card polls this once a second. WHY IT IS SAFE TO SKIP: the key names every
+ * manifest file with its size, time and number on the disk — any write to any of
+ * them changes it and the answer is recomputed from the bytes. WHAT IT CANNOT
+ * SEE: bytes that go bad on the disk without being written, which is why the
+ * `force` flag exists and why the settings card has a 「re-verify」 button wired
+ * to it. The memo is an optimisation of WHEN we read the bytes, never a
+ * substitute for reading them.
  */
 export class ModelVerificationCache {
   private key: string | null = null;
   private verdict = false;
+  /** The files `verdict` is about are on the disk itself, so they may be noted. */
+  private onDisk = false;
+  /** The check that is running, shared by everybody who asks meanwhile: it reads
+   *  the whole pack, and a poll per second would start one per second. `full` =
+   *  it reads the bytes; only that kind answers the button. */
+  private running: { answer: Promise<boolean>; full: boolean } | null = null;
 
   constructor(private readonly files: readonly ModelFile[] = SHERPA_MODEL_FILES) {}
 
   async verifyComplete(dir: string, force = false): Promise<boolean> {
-    const key = this.stampOf(dir);
-    if (!force && this.key === key) return this.verdict;
-    this.verdict = await isModelComplete(dir, this.files);
-    this.key = this.stampOf(dir); // re-stamped AFTER the read: hashing takes seconds and the file may have changed under us
-    return this.verdict;
+    const stamp = this.stampOf(dir);
+    if (!force && this.key === stamp) return this.verdict;
+    if (this.running === null || (force && !this.running.full)) {
+      const full = force || readCheckRecord(dir) !== stamp;
+      const mine = { answer: Promise.resolve(false), full };
+      mine.answer = this.check(dir, full).finally(() => { if (this.running === mine) this.running = null; });
+      this.running = mine;
+    }
+    return this.running.answer;
+  }
+
+  private async check(dir: string, full: boolean): Promise<boolean> {
+    const before = this.stampOf(dir);
+    // A file somebody else holds is not a wrong file: it cannot be used now, and
+    // that is not remembered. Asked of every file first, or a held small one
+    // would cost a full read of the big ones on every poll.
+    if (await this.somethingHeld(dir)) return false;
+    let verdict = true;
+    let onDisk = true; // a note is only ever written about such files
+    if (full) {
+      try {
+        verdict = await isModelComplete(dir, this.files);
+      } catch {
+        return false; // it was taken while we were reading
+      }
+      onDisk = verdict && await flushFiles(dir, this.files);
+    }
+    // Hashing takes seconds. If a file changed under us the answer is about
+    // neither state: give it, and do not remember it.
+    if (this.stampOf(dir) === before) {
+      this.verdict = verdict;
+      this.onDisk = onDisk;
+      this.key = before;
+      if (full) { if (onDisk) writeCheckRecord(dir, before); else dropCheckRecord(dir); }
+    }
+    return verdict;
+  }
+
+  private async somethingHeld(dir: string): Promise<boolean> {
+    for (const f of this.files) {
+      try {
+        await (await open(join(dir, f.path), 'r')).close();
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -258,15 +312,30 @@ export class ModelVerificationCache {
   /** Forget the memo (used after a download completes or a file is removed). */
   invalidate(): void {
     this.key = null;
+    this.running = null;
+  }
+
+  /** Something says the files may be wrong although they look untouched. */
+  distrust(dir: string): void {
+    this.invalidate();
+    dropCheckRecord(dir);
+  }
+
+  /** Every byte has just been checked by somebody else: the download. `onDisk` =
+   *  what `flushFiles` said about them; left out when nothing was written since. */
+  noteChecked(dir: string, onDisk = this.onDisk): void {
+    this.key = this.stampOf(dir);
+    this.verdict = true;
+    this.onDisk = onDisk;
+    if (onDisk) writeCheckRecord(dir, this.key);
   }
 
   private stampOf(dir: string): string {
     return this.files
       .map((f) => {
-        const p = join(dir, f.path);
         try {
-          const st = statSync(p);
-          return `${f.path}:${st.size}:${st.mtimeMs}`;
+          const st = statSync(join(dir, f.path), { bigint: true });
+          return `${f.path}:${f.sha256 ?? '-'}:${st.size}:${st.mtimeNs}:${st.ino}`;
         } catch {
           return `${f.path}:absent`;
         }
@@ -337,13 +406,15 @@ export class RateSampler {
 export function classifyDownloadError(err: unknown): ModelStatusError {
   const message = err instanceof Error ? err.message : String(err);
   const sys = systemCodeOf(err);
-  if (sys === 'ENOSPC') return { code: 'MODEL_DISK_FULL', message };
+  if (sys === 'ENOSPC' || err instanceof NotEnoughSpace) return { code: 'MODEL_DISK_FULL', message };
   if (sys === 'EACCES' || sys === 'EPERM' || sys === 'EROFS') return { code: 'MODEL_WRITE_DENIED', message };
   if (sys !== null) return { code: 'MODEL_SOURCE_UNREACHABLE', message }; // ENOTFOUND / ECONNREFUSED / ETIMEDOUT / EAI_AGAIN …
   if (/sha256 mismatch|size \d+ != \d+|integrity gate/i.test(message)) {
     return { code: 'MODEL_INTEGRITY_MISMATCH', message };
   }
-  if (/HTTP \d{3}|fetch failed|empty body|missing member|tar extraction/i.test(message)) {
+  // Not "unreachable": the archive arrived. What tar disliked is not known here.
+  if (/tar extraction/i.test(message)) return { code: 'MODEL_DOWNLOAD_FAILED', message };
+  if (/HTTP \d{3}|fetch failed|empty body|missing member/i.test(message)) {
     return { code: 'MODEL_SOURCE_UNREACHABLE', message };
   }
   return { code: 'MODEL_DOWNLOAD_FAILED', message };

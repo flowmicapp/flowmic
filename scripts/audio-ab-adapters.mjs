@@ -397,7 +397,7 @@ function readEnvFile(path) {
 
 /**
  * @param {object} config
- *   model            — override the model id (default: from soniox.env, else stt-rt-v5)
+ *   model            — override the model id (default: from soniox.env, else stt-rt-v6)
  *   pace             — 'realtime' (default) | 'fast'
  *   languageHints    — default ['zh','en']
  *   extraConfig      — merged into the config frame. THIS IS THE A/B KNOB:
@@ -407,7 +407,7 @@ function readEnvFile(path) {
 export function sonioxAdapter(config = {}) {
   const env = readEnvFile(SONIOX_ENV);
   const apiKey = config.apiKey ?? env.FLOWMIC_MANAGED_STT_API_KEY ?? process.env.FLOWMIC_MANAGED_STT_API_KEY ?? '';
-  const model = config.model ?? env.FLOWMIC_MANAGED_STT_MODEL ?? 'stt-rt-v5';
+  const model = config.model ?? env.FLOWMIC_MANAGED_STT_MODEL ?? 'stt-rt-v6';
   const pace = config.pace ?? 'realtime';
   const languageHints = config.languageHints ?? ['zh', 'en'];
   const extraConfig = config.extraConfig ?? {};

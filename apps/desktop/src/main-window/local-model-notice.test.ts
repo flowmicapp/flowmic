@@ -41,6 +41,7 @@ import {
   type ModelState,
   type ModelsStatus,
 } from '../lib/model-status';
+import { withVerdicts } from '../lib/model-verdict-test-support';
 import { model } from './settings-model';
 import { setLocale } from '../lib/strings';
 
@@ -87,7 +88,7 @@ function wireSnap(state: ModelState, over: Record<string, unknown> = {}): Record
  *  round-tripped through the real narrowing so the fixture cannot drift. */
 function mkStatus(state: ModelState, over: { models?: Record<string, unknown>[] } = {}): ModelsStatus {
   const legacy = wireSnap(state);
-  const s = asModelsStatus({
+  const s = asModelsStatus(withVerdicts({
     ...legacy,
     catalog: [{
       model_id: LEGACY_ID,
@@ -105,7 +106,7 @@ function mkStatus(state: ModelState, over: { models?: Record<string, unknown>[] 
     spoken_langs: ['en', 'zh', 'fr', 'es', 'de', 'ja', 'ko', 'ru'],
     models_root: { dir: 'C:\\FlowMic\\models', default_dir: 'C:\\FlowMic\\models', configured: false },
     busy_model_id: state === 'downloading' ? LEGACY_ID : null,
-  });
+  }));
   if (s === null) throw new Error('fixture failed the wire narrowing — fix the fixture, not the test');
   return s;
 }

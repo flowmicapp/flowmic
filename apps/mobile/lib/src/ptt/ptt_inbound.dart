@@ -282,6 +282,13 @@ extension PttSessionInbound on PttSession {
             // FR-M1 — WHERE THE REFUSAL HAPPENED, which this frame cannot say
             // either. Same fact and same read as the engine-status line below.
             engineOnComputer: serverChannel.value == ServerChannel.lan,
+            // NR-478 — this code says a stretch is missing, not that the sentence
+            // is over: its final follows, empty or not (docs/rebuild/
+            // 15-TRANSCRIPTION-FINALS.md). A long recording and a recovery
+            // attempt have their own rules for the same frame.
+            finalFollows: e.code == kSttSegmentNotTranscribed &&
+                !openSessionIsRecovery &&
+                articles.liveArticleId == null,
           );
         } else if (e != null) {
           // 🔴 P2-4 (2026-09-02 audit) — THIS ARM USED TO DROP THE FRAME

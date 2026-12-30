@@ -95,14 +95,14 @@ Future<({int status, String body})> _post(
 }
 
 /// Upload the current trail to [endpoint] (the PC's base URL, e.g.
-/// `http://192.168.1.5:41879`). [deviceLabel] names the phone in the PC's log.
+/// `http://192.168.1.5:41879`). The computer puts `device` into
+/// the heading of its log, so it is the system's name and nobody's (NR-423).
 ///
 /// [token] is the current pairing token when one exists. Absence must NOT block
 /// the upload — the valuable case is often exactly when pairing is broken; the
 /// PC then marks the block `[phone-unverified]` instead of `[phone]`.
 Future<DiagUploadResult> uploadDiagnostics({
   required String? endpoint,
-  required String deviceLabel,
   required String? token,
   // D2LAN-B3 — nullable so the production poster can be built WITH [pin]; a
   // default value has to be a constant and the pin is not. Tests inject their
@@ -138,7 +138,7 @@ Future<DiagUploadResult> uploadDiagnostics({
     return const DiagUploadResult(DiagUploadOutcome.noEndpoint);
   }
   final String payload = jsonEncode(<String, Object?>{
-    'device': deviceLabel,
+    'device': Platform.operatingSystem,
     'lines': lines,
   });
 

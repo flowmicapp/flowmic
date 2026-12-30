@@ -13,12 +13,15 @@
 
 import { pathToFileURL } from 'node:url';
 import { loadConfig, type LoadConfigOverrides } from './config';
-import { startServer, SERVER_VERSION } from './bootstrap';
+import { startServer, SERVER_VERSION, STANDALONE_USER_ID } from './bootstrap';
 import { installProcessGuards } from './error-handling';
 import { initLogFile, log } from './log';
 import { errorPlace } from './obs/no-text';
 import { SERVER_CORE_BUILD_STAMP } from './build-stamp';
 import { installParentWatchdog } from './parent-watchdog';
+import { nativeWorkRunning } from './stt/engines/sherpa-addon';
+import { STREAM_PREVIEW } from './stt/engines/sherpa-stream-preview';
+import { armLocalWarmup } from './stt/local-warmup';
 
 /** Parse `--mode <m>`, `--port <n>`, `--db <path>` (and `--key=value`) into
  *  loadConfig overrides. CLI beats env; anything unrecognized is ignored. */
@@ -55,6 +58,15 @@ export function parseArgv(argv: readonly string[]): LoadConfigOverrides {
   return out;
 }
 
+/** `process.exit` waits for a model that is loading or decoding, for seconds, and
+ *  nothing can interrupt that. Everything of ours is closed by now, so we do not
+ *  wait (06 §3.1 ⑧). */
+export function leave(code: number): void {
+  STREAM_PREVIEW.stop();
+  if (nativeWorkRunning()) process.kill(process.pid, 'SIGKILL');
+  process.exit(code);
+}
+
 async function main(): Promise<void> {
   // FIRST — before anything can log. Importing log.ts already installed the
   // stdio error guards (an EPIPE on a dangling pipe used to kill this process
@@ -71,7 +83,7 @@ async function main(): Promise<void> {
   installParentWatchdog(config.mode === 'standalone' && process.env.FLOWMIC_PARENT_PIPE === '1',
     process.stdin, () => {
       log.info('desktop lifetime pipe closed; exiting sidecar');
-      process.exit(0);
+      leave(0);
     });
   const handle = await startServer(config);
   // Line 1 — the legacy bare port (smoke harnesses key on /^(\d+)/).
@@ -79,6 +91,8 @@ async function main(): Promise<void> {
   // Line 2 — the sidecar handshake (07 §5). Emitted AFTER the bare line so the
   // `/^\d+/` first-line parse in the existing smokes is unaffected.
   process.stdout.write(`FLOWMIC_LISTENING port=${handle.port} mode=${config.mode} version=${SERVER_VERSION}\n`);
+
+  if (config.mode === 'standalone') armLocalWarmup({ settings: handle.db.settings, userId: STANDALONE_USER_ID });
 
   // ONE memoized close shared by the signal path and the fatal path below —
   // the RV-65 close() is a 5-step sequence whose steps (db.close in
@@ -102,10 +116,10 @@ async function main(): Promise<void> {
     closing = true;
     log.info('shutting down', { signal });
     void closeOnce().then(
-      () => process.exit(0),
+      () => leave(0),
       (err) => {
         log.error('shutdown error', { error: errorPlace(err) });
-        process.exit(1);
+        leave(1);
       },
     );
   };

@@ -49,7 +49,6 @@ void main() {
             signedIn: true,
             summary: const CloudSummary(
               minutes: CloudMeter(used: 0, limit: 900),
-              tokens: CloudMeter(used: 0, limit: 900),
               continuousMinutes: 30,
             ),
           ),

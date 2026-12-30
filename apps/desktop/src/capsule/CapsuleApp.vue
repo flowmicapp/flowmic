@@ -230,8 +230,7 @@ let armed = false;
 let startX = 0;
 let startY = 0;
 /** True once the OS owns a drag: from then on a `tauri://move` is the USER
- *  moving this window, not us. Cleared by `commitPos`, because that is the only
- *  other thing that can move it. */
+ *  moving this window, not us. Cleared by `commitPos` and when the capsule goes away. */
 let osDragging = false;
 /** Where the capsule was when the current OS drag started. */
 let dragBase: CapsulePos = { x: 0, y: 0 };
@@ -275,11 +274,9 @@ function onHeaderMove(e: PointerEvent): void {
 }
 function onHeaderUp(): void {
   armed = false;
-  // A drag that really started is ended by the OS, and this handler is usually
-  // NOT told: the move loop owns the mouse, so the releasing pointerup goes
-  // there. Where it does come back (a platform that returns the event to the
-  // page), settling here just makes the persist happen sooner — the debounce
-  // makes a second settle harmless.
+  // A drag that really started is ended by the OS, and this handler is usually NOT told.
+  // Where the pointerup does come back, settling here only makes the persist happen
+  // sooner — the debounce makes a second settle harmless.
   if (osDragging) scheduleSettle();
 }
 
@@ -329,16 +326,22 @@ async function settleDrag(): Promise<void> {
   appendForensic('capsule', `drag: settled at ${Math.round(p.x)},${Math.round(p.y)} — persisted`);
 }
 
+function endDrag(save: boolean): void {
+  osDragging = false;
+  if (!moveSettle) return;
+  clearTimeout(moveSettle);
+  moveSettle = null;
+  if (save) void settleDrag();
+}
+// Going away ends a drag: what moves the capsule after that is the system, not the user.
+watch(() => state.visible, (up) => { if (!up) endDrag(true); }, { flush: 'sync' });
+
 /** Commit a logical-px position: remember it AND command the window. This is
  *  the placement path (caret anchor / top-center / clamped restore), never the
  *  drag path — so it also takes manual control back, otherwise the move it is
  *  about to cause would be persisted as if the user had dragged there. */
 function commitPos(p: CapsulePos): void {
-  osDragging = false;
-  if (moveSettle) {
-    clearTimeout(moveSettle);
-    moveSettle = null;
-  }
+  endDrag(false);
   curPos.x = p.x;
   curPos.y = p.y;
   capsule.move(p.x, p.y);
@@ -538,7 +541,7 @@ watch(
 
 <template>
   <div class="wrap">
-    <!-- just injected (0.8s, click-through) -->
+    <!-- just injected (0.8 s, 3 s for another computer; click-through) -->
     <div v-if="state.form === 'just_injected'" class="caps-ok">
       <div class="crow">
         <span class="okic"><Icon name="check" /></span>
@@ -553,7 +556,7 @@ watch(
              card is one CSS-forced fixed-height row (lib/capsule-morph.ts
              CAPSULE_HEIGHT.just_injected is EXACT, not a model). Same word, consistent
              in both places; a difference in verbosity is not drift. -->
-        <span class="oktxt">{{ state.injected?.confirmed ? S.cap_injected : S.cap_delivered }} {{ S.to }} {{ state.injected?.target || targetText }}</span>
+        <span class="oktxt">{{ state.injected?.toOther ? S.cap_sent_other : state.injected?.confirmed ? S.cap_injected : S.cap_delivered }} {{ S.to }} {{ state.injected?.target || targetText }}</span>
         <span class="oksub" v-if="state.injected?.metrics">{{ state.injected.metrics.chars }} {{ S.cap_chars }} · {{ state.injected.metrics.seconds.toFixed(1) }} {{ S.cap_secs }}</span>
       </div>
     </div>

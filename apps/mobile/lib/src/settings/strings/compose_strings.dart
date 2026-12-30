@@ -522,7 +522,8 @@ mixin ComposeStrings on AppStringsLeaves {
         // what is true (the previous run owns the slot) and names no consequence.
         return _lfAiComposeError__6;
       case AiComposeFailure.serverError:
-        return _lfAiComposeError__7(aiErrorCode(outcome.code));
+        return _lfAiComposeError__7(
+            aiErrorCode(outcome.code, trialLimit: outcome.trialLimit));
     }
   }
 
@@ -551,7 +552,8 @@ mixin ComposeStrings on AppStringsLeaves {
       AiComposeFailure.aborted => _lfUtteranceComposeError__5,
       AiComposeFailure.busy => _lfUtteranceComposeError__6,
       AiComposeFailure.serverError =>
-        aiErrorCodeFor(outcome.code, neverSent: neverSent),
+        aiErrorCodeFor(outcome.code,
+            neverSent: neverSent, trialLimit: outcome.trialLimit),
     };
     return neverSent
         ? _lfUtteranceComposeErrorRecord__7(why)
@@ -562,10 +564,14 @@ mixin ComposeStrings on AppStringsLeaves {
   /// sent `LLM_INVALID_MODEL` does not say 「on the PC」: a light record has no
   /// PC, and the model it lacks is the relay's. Every other code's sentence
   /// names no PC and is reused as it is.
-  String aiErrorCodeFor(String? code, {required bool neverSent}) =>
+  String aiErrorCodeFor(
+    String? code, {
+    required bool neverSent,
+    TrialLimit? trialLimit,
+  }) =>
       neverSent && code == 'LLM_INVALID_MODEL'
           ? _lfAiErrorCodeRecord__2
-          : aiErrorCode(code);
+          : aiErrorCode(code, trialLimit: trialLimit);
 
   /// Readable text for the compose error codes the server can return. An
   /// UNKNOWN code falls to the same generic sentence as `null`
@@ -576,10 +582,19 @@ mixin ComposeStrings on AppStringsLeaves {
   /// refusal (compose.handler.ts `log.warn`), and
   /// `compose_error_copy_binding_test.dart` lists every code the compose path
   /// can send so a new one cannot arrive here unnoticed.
-  String aiErrorCode(String? code) {
+  ///
+  /// [trialLimit]: the same code also stops a visitor of the website trial at the
+  /// trial's own limits (book 22 §4.3). He has abused nothing, and what helps him is
+  /// a shorter text, tomorrow or an account, not an email.
+  String aiErrorCode(String? code, {TrialLimit? trialLimit}) {
     switch (code) {
       case 'QUOTA_EXCEEDED':
-        return _lfAiErrorCode__1;
+        return switch (trialLimit) {
+          null => _lfAiErrorCode__1,
+          TrialLimit.textTooLong => _lfAiTrialTextTooLong,
+          TrialLimit.visitorSpent => _lfAiTrialVisitorSpent,
+          TrialLimit.daySpent => _lfAiTrialDaySpent,
+        };
       case 'LLM_INVALID_MODEL':
         return _lfAiErrorCode__2;
       case 'LLM_AUTH_FAIL':

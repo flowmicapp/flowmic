@@ -16,5 +16,9 @@ mixin FloatStrings on AppStringsLeaves {
   String get floatRefusalMic => _lfFloatRefusalMic;
   String get floatRefusalNotifications => _lfFloatRefusalNotifications;
   String get floatRefusalOverlay => _lfFloatRefusalOverlay;
+
+  /// NR-367 — the same refusal on Android 15+ for a copy installed from a
+  /// downloaded file: `FloatCapabilities.overlayMayBeRestricted`.
+  String get floatRefusalOverlayRestricted => _lfFloatRefusalOverlayRestricted;
   String get floatRefusalService => _lfFloatRefusalService;
 }

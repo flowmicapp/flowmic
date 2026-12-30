@@ -148,6 +148,7 @@ extension _FloatSurfacePress on FloatSurface {
   }
 
   void _onControllerChanged() {
+    _continueOnceConnected();
     if (_disposed || !_active) return;
     if (_syncScheduled) return;
     _syncScheduled = true;

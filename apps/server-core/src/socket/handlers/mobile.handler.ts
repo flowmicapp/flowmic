@@ -26,7 +26,7 @@
 import type { Socket } from 'socket.io';
 import { safeParseEvent } from '@flowmic/protocol';
 import { pcPresence } from '../../room/pc-presence';
-import { RECOVERY_CAPABILITY_ACK, targetCapsAck } from './mobile-ack-fields';
+import { serverCapabilityAck, targetCapsAck } from './mobile-ack-fields';
 import type { PcRecord } from '../../db/repos/pc.repo';
 import { errorPayload } from '../../errors';
 import { logAuthRefusal } from '../../auth/refusal-log';
@@ -265,7 +265,7 @@ export function registerMobileHandlers(socket: Socket, deps: MobileHandlerDeps):
           // and held every recovery candidate until its socket next reconnected.
           // Pinned by test/admission-ack-capabilities.test.ts. No `targetCapsAck`:
           // a virtual PC declares no target capabilities, and absence IS that.
-          ...RECOVERY_CAPABILITY_ACK,
+          ...serverCapabilityAck(parsed.data.client_caps),
           pairing_id: mobile.id,
           mobile_token: token,
           pc_id: pc.id,
@@ -420,7 +420,7 @@ export function registerMobileHandlers(socket: Socket, deps: MobileHandlerDeps):
         });
       }
       safeAck(ack, {
-        ...RECOVERY_CAPABILITY_ACK, // card PR-1
+        ...serverCapabilityAck(parsed.data.client_caps), // card PR-1
         ...targetCapsAck(pc),       // card S2-01
         pairing_id: mobile.id,
         mobile_token: token,

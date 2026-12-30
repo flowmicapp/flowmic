@@ -72,16 +72,21 @@ const failures: FailureCase[] = [
     reply: () => response([antStart, antText, antDelta('end_turn')]) },
   { name: 'anthropic read failure', protocol: 'anthropic', code: 'LLM_TIMEOUT',
     reply: () => response([antStart, antText, antDelta('end_turn')], true) },
-  { name: 'anthropic input and initial output only', protocol: 'anthropic', code: 'LLM_TIMEOUT', counts: [37, 2],
+  { name: 'anthropic input and initial output only', protocol: 'anthropic', code: 'LLM_TIMEOUT', counts: [37, 3], // what was written: the first count (2), raised by what had arrived
     reply: () => response([antStart, antText]) },
   { name: 'openai read failure', protocol: 'openai-compatible', code: 'LLM_TIMEOUT',
     reply: () => response([oaiText, oaiUsage], true) },
   ...openaiFailures,
 ];
 
-async function compose(c: FailureCase, byok = false): Promise<void> {
+/** [canWrite] false: the row of the cycle refuses every change of what was sent. */
+async function compose(c: FailureCase, byok = false, canWrite = true): Promise<void> {
   const db = createDbConnection({ dbPath: ':memory:', encryptionKey: deriveKey('nr124-provider-usage-secret') });
   db.users.insert({ id: 'u1', display_name: 'U', plan: 'free' });
+  if (!canWrite) {
+    db.usage.increment('u1', PERIOD, { stt_minutes: 1 });
+    db.raw.exec("CREATE TRIGGER broken BEFORE UPDATE OF llm_tokens_in ON usage_records BEGIN SELECT RAISE(ABORT, 'disk'); END");
+  }
   try {
     const tracker = makeUsageTracker(db.usage, {
       mode: 'saas', periodKeyFor: () => PERIOD, usageEventsEnabled: true, events: db.usageEvents,
@@ -113,6 +118,12 @@ async function compose(c: FailureCase, byok = false): Promise<void> {
       expect(emitted.filter(e => e.event === 'compose:done')).toHaveLength(1);
     }
     const [input, output] = c.counts ?? [37, 41];
+    if (!canWrite) {
+      expect(record).toHaveBeenCalledOnce();
+      expect(record.mock.results[0]?.type).toBe('throw'); // it did fail
+      expect(db.usage.get('u1', PERIOD)?.llm_tokens_in).toBe(0);
+      return;
+    }
     expect(record).toHaveBeenCalledExactlyOnceWith('u1', { is_byok: byok }, input, output, {});
     const quota = db.usage.get('u1', PERIOD);
     expect(quota?.llm_tokens_in ?? 0).toBe(byok ? 0 : input);
@@ -141,10 +152,25 @@ describe('NR-124 provider usage survives failure', () => {
       else expect(result.usage).toEqual({ tokensIn: c.counts?.[0] ?? 37, tokensOut: c.counts?.[1] ?? 41 });
     });
   }
+  // The frame that ends the turn goes out also when the count cannot be written: without it
+  // the phone waits for its own timer.
+  const FINISHED: FailureCase = { name: 'stop', protocol: 'openai-compatible', code: '',
+    reply: () => response([oaiText, { choices: [{ finish_reason: 'stop' }] }, oaiUsage, '[DONE]']) };
+  it.each([
+    ['an answer that broke off', failures.find((c) => c.name === 'openai read failure')!],
+    ['an answer that our check refused', openaiFailures[0]!],
+    ['a good answer', FINISHED],
+  ])('🔴 the count cannot be written: the speaker still gets the end of %s', async (_what, c) => compose(c, false, false));
+
   it('BYOK records reported usage without charging quota', async () => compose(failures[0]!, true));
-  it('unreported usage writes no quota and no event', async () => compose({
-    name: 'unreported', protocol: 'anthropic', code: 'LLM_TIMEOUT', counts: [0, 0],
+  // Book 22 §4.6 (2026-12-28): this one wrote nothing before.
+  it('a call cut off without figures is committed once, as an estimate', async () => compose({
+    name: 'cut off', protocol: 'anthropic', code: 'LLM_TIMEOUT', counts: [4, 3],
     reply: () => response([antText]),
+  }));
+  it('an answer that ended, from a provider that reports nothing, writes no quota and no event', async () => compose({
+    name: 'unreported', protocol: 'openai-compatible', code: '', counts: [0, 0],
+    reply: () => response([oaiText, { choices: [{ finish_reason: 'stop' }] }, '[DONE]']),
   }));
   it('successful stop still commits exactly once', async () => compose({
     name: 'stop', protocol: 'openai-compatible', code: '',

@@ -146,11 +146,20 @@ export const ComposeDoneSchema      = z.object({
   // this: an older relay strips `request` silently and organizes without it.
   request_applied: z.literal(true).optional(),
 });
+/** 04 §3.4-b — which limit of the website trial refused a visitor without an account.
+ *  Which rule is which value: docs/rebuild/22 §4.3. */
+export const TRIAL_LIMITS = ['text_too_long', 'visitor_spent', 'day_spent'] as const;
+export type TrialLimit = (typeof TRIAL_LIMITS)[number];
+
 export const ComposeErrorSchema     = z.object({
   code: NonEmpty,
   message: NonEmpty,
   request_id: NonEmpty.optional(),
   entry_id: NonEmpty.optional(),
+  // 04 §3.4-b — only beside QUOTA_EXCEEDED, only from the trial's own gate. A value
+  // this build does not know counts as absent: the frame ends a run, so it must
+  // arrive whatever a later relay adds here.
+  trial_limit: z.enum(TRIAL_LIMITS).optional().catch(undefined),
 });
 
 // Sub-map spread into protocol-schemas.ts's EVENT_SCHEMAS registry so that

@@ -7,7 +7,7 @@
 //   node scripts/eval/speech-quality/run-dictation.mjs --score <f.jsonl>                                 # score only
 //
 // Inputs, each at Strict and Smooth:
-//   · every corpus item with `spoken_punct` (corpus.json + corpus-ml.json):
+//   · every corpus item with `spoken_punct` (corpus.json, corpus-ml.json, corpus-formats.json):
 //     source `stt` = that STT run's raw final `text`, source `ref` = the
 //     reference; both through the bundle's own final-text pipeline, so the
 //     English filler strip (EN-1) is part of what a build is measured on;
@@ -111,7 +111,7 @@ const langSet = args.lang ? new Set(String(args.lang).split(',')) : null;
 // --line-breaks measures a Notes utterance (delivery 'none').
 const lineBreaks = args['line-breaks'] === true || args['line-breaks'] === 'true';
 
-const corpusItems = ['corpus.json', 'corpus-ml.json']
+const corpusItems = ['corpus.json', 'corpus-ml.json', 'corpus-formats.json']
   .flatMap((f) => JSON.parse(readFileSync(join(HERE, f), 'utf8')).items)
   .filter((it) => it.spoken_punct && (!langSet || langSet.has(it.lang)));
 const controls = JSON.parse(readFileSync(join(HERE, 'dictation-controls.json'), 'utf8')).items

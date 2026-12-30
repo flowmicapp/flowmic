@@ -181,6 +181,7 @@ void _deliverRerun(
     durationMs: origin.durationMs,
     segmentsCount: origin.segmentsCount,
     origin: origin.origin,
+    keptUnsent: origin.keptUnsent, // NR-362: inherited with `delivery`
   );
   final TimelineEntry? ready = c.store.applyProcessed(row.id, processedText, mode);
   if (ready == null) return;
@@ -271,6 +272,7 @@ void _ucDoneBesideFrozen(
     durationMs: frozen.durationMs,
     segmentsCount: frozen.segmentsCount,
     origin: frozen.origin,
+    keptUnsent: frozen.keptUnsent,
   );
   final TimelineEntry? ready =
       c.store.applyProcessed(row.id, processedText, frozen.mode);
@@ -321,7 +323,7 @@ void _ucFailed(ChatController c, String entryId, AiComposeOutcome outcome) {
   c.store.applyInjectResult(
     correlationId: entryId,
     ok: false,
-    failureReason: outcome.code ?? outcome.reason.name,
+    failureReason: outcome.rowReason,
   );
   c._liveText = '';
   c._raiseUtteranceFailure(outcome, neverSent: _neverSentOf(c, entryId));

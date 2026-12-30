@@ -292,6 +292,7 @@ extension RecoveryJournalLegSettle on RecoveryJournalLeg {
     _AttemptResult r,
     RecoveryGateVerdict verdict,
   ) async {
+    if (r.newRowIds.isNotEmpty) _noteWordsOnRows(j); // each verdict commits
     try {
       await _finishVerdict(c, j, identity, r, verdict);
     } finally {
@@ -755,7 +756,10 @@ extension RecoveryJournalLegSettle on RecoveryJournalLeg {
       'unheard': unheard,
       'settling': c != null && sameRange && landed && !relayCalledShort && !unheard,
     });
-    if (c == null || !sameRange || !landed || relayCalledShort || unheard) return;
+    if (c == null || !sameRange || !landed || relayCalledShort || unheard) {
+      if (c != null && rowIds.isNotEmpty) await _noteLateRows(identity.recordingId);
+      return;
+    }
     final RetainedAudioJournal j = await _openJournal(identity.recordingId);
     try {
       await _finish(

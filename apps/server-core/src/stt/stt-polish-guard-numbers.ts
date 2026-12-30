@@ -34,6 +34,7 @@
 // 三点->两点, 五千->五百, 二十->十二, 15->50, fifteen->fifty, 3万->3千, 1.5->15,
 // 三四个->34个, 一个一个->一个, two three days->five days.
 
+import { blankRanges, justBefore } from './stt-guard-look-back';
 import { cutsCompatible, digitCuts, numberMark, signSurface } from './stt-polish-guard-number-marks';
 import { localNumberSurface, wordNumbers } from './stt-polish-guard-numwords';
 
@@ -173,7 +174,7 @@ function maskYidian(s: string, onLittle?: () => void): string {
   while (i < s.length) {
     const at = s.indexOf('一点', i);
     if (at < 0) { out += s.slice(i); break; }
-    const before = s.slice(0, at);
+    const before = justBefore(s, at);
     const after = s.slice(at + 2);
     // 十一点 / 第一点 continue a number and stay numeric.
     const time = NUMBER_BEFORE_RE.test(before) || YIDIAN_TIME_WORD_BEFORE.test(before)
@@ -187,7 +188,7 @@ function maskYidian(s: string, onLittle?: () => void): string {
 
 function maskQianwan(s: string): string {
   return s.replace(/千万/gu, (m, offset: number, whole: string) => {
-    const before = whole.slice(0, offset);
+    const before = justBefore(whole, offset);
     const after = whole.slice(offset + 2);
     const numeric = /[0-9零〇一幺二两三四五六七八九十百]$/u.test(before) || QIANWAN_NUMERIC_AFTER.test(after);
     return numeric ? m : MASK + MASK;
@@ -293,9 +294,8 @@ export function parseHanNumber(s: string): bigint | null {
     // appear when digits are read out one by one (二零, 幺三).
     if (ds.length === 2 && !/[零〇幺]/u.test(s)) return null;
     // Digit-by-digit reading: 二零二六 == 2026, 幺三八 == 138.
-    let v = 0n;
-    for (const d of ds) { if (d === undefined) return null; v = v * 10n + d; }
-    return v;
+    if (ds.includes(undefined)) return null;
+    return BigInt(ds.join('')); // not digit by digit: ten thousand of them are one number
   }
   for (const [unit, value] of HAN_BIG_UNIT) {
     const at = s.indexOf(unit);
@@ -306,7 +306,7 @@ export function parseHanNumber(s: string): bigint | null {
     if (lv === null) return null;
     let rv: bigint | null;
     if (right.length === 0) rv = 0n;
-    else if ([...right].length === 1 && HAN_DIGIT[right] !== undefined && HAN_DIGIT[right] !== 0n) rv = HAN_DIGIT[right]! * (value / 10n); // 三万二
+    else if (right.length === 1 && HAN_DIGIT[right] !== undefined && HAN_DIGIT[right] !== 0n) rv = HAN_DIGIT[right]! * (value / 10n); // 三万二
     else rv = parseHanNumber(right.replace(/^[零〇]+/u, ''));
     if (rv === null) return null;
     return lv * value + rv;
@@ -418,11 +418,12 @@ export function readNumbers(text: string, lang?: string, main = false): NumberRe
   // ML-1: number words of the session language (fr / es / de) and of the
   // scripts only one checked language writes (ru, ko). Before the English
   // reader, which would otherwise read the "six" of "vingt-six" on its own.
-  for (const w of wordNumbers(s, lang, main)) {
+  const spelled = wordNumbers(s, lang, main);
+  for (const w of spelled) {
     const mark = numberMark(surface, w.at, w.end);
     w.values.forEach((v, k) => add(w.at + k / 100, w.end, v.toString(), false, k === 0 ? mark : ''));
-    s = s.slice(0, w.at) + ' '.repeat(w.end - w.at) + s.slice(w.end);
   }
+  s = blankRanges(s, spelled.map((w) => [w.at, w.end]));
   for (const m of s.matchAll(main ? MAIN_EN_RUN_RE : EN_RUN_RE)) {
     const end = m.index + m[0].length;
     const mark = numberMark(surface, m.index, end);

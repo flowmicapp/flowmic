@@ -68,7 +68,7 @@ export const ANON_TOKEN_TTL_MS = 60 * 60 * 1000;
 export const ANON_BURST_MAX = 5;
 export const ANON_BURST_WINDOW_MS = 60_000;
 
-/** The three dials owner set on 2026-09-09 (ruling 4). Each is overridable by
+/** The three dials owner set on 2026-09-09 (ruling 4; the minutes on 2026-12-24). Each is overridable by
  *  env because they are dials — but each DEFAULT is the ruling, so a deployment
  *  that sets nothing gets what was decided rather than what was convenient.
  *
@@ -78,8 +78,13 @@ export const ANON_BURST_WINDOW_MS = 60_000;
  *  does. A request these gates let through gets whatever `TrialLedger.claim`
  *  says is left of that browser's one 120 s, which may be nothing at all. */
 export const ANON_MAX_PER_IP_PER_DAY = 10;
-export const ANON_DAILY_MINUTES = 600;
+export const ANON_DAILY_MINUTES = 200;
 export const ANON_MAX_ACTIVE_ROOMS = 200;
+
+/** Above ten times what was decided, a daily total is taken for a slip of the pen: the
+ *  allowance of the paying account follows these two numbers (book 22 §4.3). */
+export const ANON_DAILY_MINUTES_MOST = 2_000;
+export const TRIAL_COMPOSE_PER_DAY_MOST = 15_000;
 
 /** The same three for visitors whose request carries no ticket of the human check,
  *  and their calls to the model (book 22 §4.3). They apply on top of the ones
@@ -142,27 +147,39 @@ export function anonDialsFromEnv(env: NodeJS.ProcessEnv = process.env): {
   /** All 0 while the switch is off, so an identity made before it was thrown can do nothing more. */
   unchecked: { enabled: boolean; maxPerIpPerDay: number; maxActiveRooms: number; dailyMinutes: number; cyclePercent: number };
   pressesPerIdentity: number;
+  /** The daily totals that are set to something unusable, by name; their values never. */
+  unusable: readonly string[];
 } & TrialComposeDials {
   const num = (raw: string | undefined, fallback: number): number => {
     const n = Number(raw);
     return Number.isFinite(n) && n >= 0 ? n : fallback;
   };
+  const unusable: string[] = [];
+  const dailyTotal = (name: string, fallback: number, most: number): number => {
+    const raw = env[name];
+    if (raw === undefined) return fallback;
+    const n = raw.trim() === '' ? Number.NaN : Number(raw);
+    if (n >= 0 && n <= most) return n;
+    unusable.push(name);
+    return fallback;
+  };
   const unchecked = env.FLOWMIC_WEB_ANON_UNCHECKED_ENABLED === '1';
   const uncheckedNum = (raw: string | undefined, fallback: number): number => (unchecked ? num(raw, fallback) : 0);
   return {
+    unusable,
     // UNSET IS OFF. owner ruling 4: the switch is thrown on launch day, by a
     // person. A default of on would mean a deployment starts serving demos the
     // moment it is upgraded.
     enabled: (env.FLOWMIC_WEB_ANON_ENABLED ?? '') === '1',
     maxPerIpPerDay: num(env.FLOWMIC_WEB_ANON_MAX_PER_DAY, ANON_MAX_PER_IP_PER_DAY),
-    dailyMinutes: num(env.FLOWMIC_WEB_ANON_DAILY_MINUTES, ANON_DAILY_MINUTES),
+    dailyMinutes: dailyTotal('FLOWMIC_WEB_ANON_DAILY_MINUTES', ANON_DAILY_MINUTES, ANON_DAILY_MINUTES_MOST),
     maxActiveRooms: num(env.FLOWMIC_WEB_ANON_MAX_ACTIVE_ROOMS, ANON_MAX_ACTIVE_ROOMS),
     // Read by `trialLimits` (bootstrap-web-room-deps.ts), not by this route.
     composeMaxChars: num(env.FLOWMIC_WEB_ANON_COMPOSE_MAX_CHARS, TRIAL_COMPOSE_MAX_CHARS),
     composePerIdentity: num(env.FLOWMIC_WEB_ANON_COMPOSE_PER_IDENTITY, TRIAL_COMPOSE_PER_IDENTITY),
     composeMaxAround: num(env.FLOWMIC_WEB_ANON_COMPOSE_MAX_AROUND, TRIAL_COMPOSE_MAX_AROUND),
     composePerPage: num(env.FLOWMIC_WEB_ANON_COMPOSE_PER_PAGE, TRIAL_COMPOSE_PER_PAGE),
-    composePerDay: num(env.FLOWMIC_WEB_ANON_COMPOSE_PER_DAY, TRIAL_COMPOSE_PER_DAY),
+    composePerDay: dailyTotal('FLOWMIC_WEB_ANON_COMPOSE_PER_DAY', TRIAL_COMPOSE_PER_DAY, TRIAL_COMPOSE_PER_DAY_MOST),
     pressesPerIdentity: num(env.FLOWMIC_WEB_ANON_PRESSES_PER_IDENTITY, TRIAL_PRESSES),
     composeUncheckedPerDay: uncheckedNum(env.FLOWMIC_WEB_ANON_UNCHECKED_COMPOSE_PER_DAY, ANON_UNCHECKED.composePerDay),
     unchecked: {

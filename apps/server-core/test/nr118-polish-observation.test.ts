@@ -5,6 +5,7 @@ import { SttSessionBridge } from '../src/engine/stt-session';
 import { SttEngineOrchestrator } from '../src/stt/orchestrator-core';
 import type { SttEngine } from '../src/stt/engines/base';
 import * as shadow from '../src/stt/stt-polish-guard-v2';
+import * as liveGuard from '../src/stt/stt-polish-guard';
 import { logPolishGuard } from '../src/obs/polish-telemetry';
 import * as telemetry from '../src/obs/polish-telemetry';
 import * as deltas from '../src/stt/stt-polish-guard-deltas';
@@ -120,6 +121,42 @@ it('contains failure to schedule an observation', () => {
   const schedule = vi.spyOn(globalThis, 'setImmediate').mockImplementation(() => { throw new Error('synthetic'); });
   try { expect(() => logPolishGuard('甲', '甲', { ok: true }, {})).not.toThrow(); }
   finally { schedule.mockRestore(); }
+});
+
+// NR-468 (2026-12-29). On a long text the checks take tens of milliseconds, and the
+// log line used to run all of them a second time on the very same two texts.
+describe('the checks run once per answer', () => {
+  const line = () => vi.mocked(log.info).mock.calls.filter(([name]) => name === 'stt.polish.guard').map(([, f]) => f as Record<string, unknown>);
+
+  it.each([['accepted', '我去。', '我去。', 'ok'], ['refused', '我们三点开会', '我们两点开会', 'reject']])('%s answer', async (_name, raw, polished, verdict) => {
+    const checks = vi.spyOn(liveGuard, 'checkMeaningPreserved');
+    await deliver(raw, polished);
+    const live = checks.mock.calls.length;
+    await drain(); await drain(); await drain();
+    expect(line().length).toBeGreaterThan(0);
+    expect(line().map(f => f.verdict)).toEqual(line().map(() => verdict));
+    expect(live).toBe(line().length);
+    expect(checks).toHaveBeenCalledTimes(live); // the log lines added none
+  });
+
+  it.each([
+    ['我们三点开会', '我们两点开会', 'zh'], ['我们三点开会', '我们3点开会', 'zh'], ['他唱的很好', '他唱得很好', 'zh'],
+    ['我我我去公司', '我去公司', 'zh'], ['I can not go there', 'I can go there', 'en'], ['我去。', '我去。', 'zh'],
+  ])('the line says what a second pass would have said: %s', async (raw, polished, language) => {
+    const live = liveGuard.checkMeaningPreserved(raw, polished, {});
+    const again = shadow.checkMeaningPreservedV2(raw, polished, { language });
+    logPolishGuard(raw, polished, live, { language });
+    await drain();
+    expect(line()[0]).toMatchObject({ v2_verdict: again.ok ? 'ok' : 'reject', v2_family: telemetry.guardFamily(again.reason), v2_explained: again.explained });
+  });
+
+  it('a dictionary refusal was made before the checks ran, so there they run for the line', async () => {
+    const checks = vi.spyOn(liveGuard, 'checkMeaningPreserved');
+    logPolishGuard('我去。', '我去。', { ok: false, reason: 'dict-term-drift:' }, { language: 'zh' });
+    await drain();
+    expect(checks).toHaveBeenCalledTimes(1);
+    expect(line()[0]).toMatchObject({ v2_verdict: 'reject' });
+  });
 });
 
 // NR-371 (2026-12-23). `setImmediate` callbacks that are already queued all run

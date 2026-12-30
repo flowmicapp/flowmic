@@ -740,6 +740,7 @@ export class TimelineStore {
     // `Object.assign` of a partial: an absent key does not erase what a previous
     // verdict on this row observed.
     Object.assign(r, focusProvenanceOf(result));
+    r.to_other_computer = result.ok && result.to_other_computer === true;
     if (result.ok) {
       r.status = 'injected';
       // book 15 §2.5e-4: the row landed, so there is no cause left to explain. Cleared

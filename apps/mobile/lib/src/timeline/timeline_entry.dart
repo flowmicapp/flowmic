@@ -147,6 +147,7 @@ class TimelineEntry {
     this.pauseBeforeMs,
     this.utteranceId,
     this.retranscribedFrom,
+    this.keptUnsent = false,
   });
 
   /// 2026-09-03 (owner ruling Q2 b, design D7 ③) — the server-minted id of the
@@ -179,6 +180,16 @@ class TimelineEntry {
   /// Device-local payload key (`retranscribed_from`), not a projected column
   /// and not on the wire; absent on every other row.
   final String? retranscribedFrom;
+
+  /// NR-362 (doc 15 §2.8) — these words were written out after the press they
+  /// belong to had lost its way to the computer, and nobody chose to keep them
+  /// on the phone. Without it such a row reads 「record only」, which is what a
+  /// user's own choice looks like. Says nothing about WHY.
+  ///
+  /// Written once at build time, no [copyWith] parameter; it only matters while
+  /// [status] is `noted`. Device-local payload key (`kept_unsent`), absent when
+  /// false, not on the wire.
+  final bool keptUnsent;
 
   /// [entryType] values. The first pair mirrors `TimelineEntry.entry_type` in
   /// packages/protocol/src/types.ts — the SAME two values, deliberately not a
@@ -694,6 +705,7 @@ class TimelineEntry {
     // Same rule: which utterance settled this row is its identity.
     utteranceId: utteranceId,
     retranscribedFrom: retranscribedFrom,
+    keptUnsent: keptUnsent,
     // Null cannot clear — see [failureReason] field comment.
     failureReason: failureReason ?? this.failureReason,
     // `false` DOES clear (only null means 「不变」/ "unchanged") — a row put

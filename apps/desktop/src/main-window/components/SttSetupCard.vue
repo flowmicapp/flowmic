@@ -25,7 +25,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import { S } from '../../lib/strings';
-import { modelStore, startModelDownload } from '../../lib/model-client';
+import { acceptSuggestedModel, modelStore } from '../../lib/model-client';
 import { formatMbCoarse } from '../../lib/model-status';
 import { statedLanguageName } from '../../lib/spoken-langs';
 import { focusLocalModelCard } from '../../lib/model-card-focus';
@@ -43,16 +43,17 @@ async function downloadAndShow(): Promise<void> {
   const pack = view.value.pack;
   if (pack === null) return;
   startFailed.value = null;
-  // Passing the language is what makes 「下载完成后自动可使用」 true without a
-  // second step: the server records the per-language SELECTION at download
-  // start, so the resolve ladder picks this pack the moment its files land.
-  await startModelDownload(pack.model_id, view.value.language);
-  if (modelStore.actionError !== null) {
+  // The reader accepted our suggestion, they did not pick a pack
+  // by hand. No second step is needed either way: the pack we suggest is the
+  // first one the engine tries for this language once its files are here.
+  await acceptSuggestedModel(pack.model_id, view.value.language);
+  if (modelStore.nothingHappened) {
     startFailed.value = modelStore.actionError;
     return;
   }
   // Only now — a jump on a refused start would take the reader somewhere that
-  // shows nothing happening and let them conclude it worked.
+  // shows nothing happening and let them conclude it worked. With no answer in
+  // time we do go there: that card shows whether it runs.
   jumpToSettingsSection('stt');
   focusLocalModelCard(view.value.language);
 }

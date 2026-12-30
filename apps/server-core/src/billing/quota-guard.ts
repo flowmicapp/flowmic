@@ -21,7 +21,10 @@
 // now symmetric:
 //   · kind='llm' — the phone renders it: `aiErrorCode` in
 //     apps/mobile/lib/src/settings/strings/compose_strings.dart, case
-//     'QUOTA_EXCEEDED' → 「本月 AI 额度已用完」 ("this month's AI quota is used up") (four languages, NO upgrade CTA).
+//     'QUOTA_EXCEEDED' (nine languages, NO upgrade CTA). In clients after 0.5.13 it
+//     names the safety limit against abuse and the address to write to; older
+//     clients say the AI quota is used up. Pinned on the phone by
+//     apps/mobile/test/compose_error_copy_binding_test.dart.
 //   · kind='stt' — ALSO RENDERED, since QTA-1: `audio.handler.ts`'s
 //     `refuseStart` (not the ack — the phone's `audio:start` really is
 //     fire-and-forget, `ptt_session.dart`'s `transport.emit`, not
@@ -31,7 +34,7 @@
 //     (apps/mobile/lib/src/settings/strings/recording_strings.dart) —
 //     deliberately NOT routed through the generic engine-error sentence, so a
 //     healthy engine is never blamed for an account ceiling.
-// permanent_free's real 3,000-minute STT ceiling (owner's 2026-08-07 ruling)
+// permanent_free's real STT ceiling, max's minutes (owner's 2026-08-07 ruling),
 // is therefore a spoken refusal today, not a silent one.
 //
 // 0.2.38 (D1 §6.1-bis) — this guard used to take `{ effectivePlan }` and look the
@@ -39,7 +42,7 @@
 // asks for the NUMBERS. The difference is not cosmetic: `users.permanent_free` is
 // an EXEMPTION, not a tier, so it has no `Plan` to be expressed as — owner's
 // account resolves to `plan:'free'` on purpose (he bought nothing), and a guard
-// that re-derives limits from that tier would enforce free's 20 minutes on the one
+// that re-derives limits from that tier would enforce free's minutes on the one
 // account the flag exists to leave alone. Asking the single solver for the limits
 // removes the second derivation entirely.
 
@@ -50,6 +53,9 @@ import { continuousCapMsFrom } from './session-cap';
 import type { UsageRepo } from '../db/repos/usage.repo';
 
 export type QuotaKind = 'stt' | 'llm';
+
+/** One thing that is counted against one ceiling. */
+interface Budget { what: string; limit: number; used: number }
 
 export interface PlanLookup {
   /** EFFECTIVE limits for this user — post subscription-expiry, post unlock-all,
@@ -95,9 +101,10 @@ export function makeQuotaGuard(
   config: { mode: ServerMode; now?: () => number },
 ): QuotaGuard {
   const clock = config.now ?? Date.now;
-  function budget(user_id: string, kind: QuotaKind): { limit: number; used: number } {
+  /** What is spent against what, in the order in which it is asked. 'stt' has one
+   *  answer, 'llm' two: written, then sent. */
+  function budgets(user_id: string, kind: QuotaKind): Budget[] {
     const limits = planLookup.effectiveLimits(user_id);
-    const limit = kind === 'stt' ? limits.stt_minutes : limits.llm_tokens;
     const rec = usageRepo.get(user_id, planLookup.usagePeriodKey(user_id, clock()));
     // 🔴 owner 2026-08-14: the LLM budget accrues on OUTPUT tokens ONLY.
     // `llm_tokens_in` stays fully RECORDED (usage_records / usage_events / the ops
@@ -110,15 +117,22 @@ export function makeQuotaGuard(
     // docs/decisions/2026-08-14-owner-llm-token-budget-output-only.md. The pin
     // test 「INPUT tokens alone never consume the LLM budget」 (plan-view-
     // resolution.test.ts) is what turns a quiet re-sum here red.
-    const used = rec === null ? 0 : kind === 'stt' ? rec.stt_minutes : rec.llm_tokens_out;
-    return { limit, used };
+    // ⚠️ 2026-12-28 (owner; docs/decisions/2026-12-28-owner-plan-minutes-and-token-
+    // ceilings.md, book 22 §4.6): input has a safety ceiling OF ITS OWN, because what
+    // malicious use of it could cost us had no end (900,000 characters in one request,
+    // measured 2026-12-24). The two are still never added up, and the test named above
+    // pins that.
+    if (kind === 'stt') return [{ what: 'stt', limit: limits.stt_minutes, used: rec?.stt_minutes ?? 0 }];
+    return [
+      { what: 'llm', limit: limits.llm_tokens, used: rec?.llm_tokens_out ?? 0 },
+      { what: 'llm input', limit: limits.llm_tokens_in, used: rec?.llm_tokens_in ?? 0 },
+    ];
   }
   return {
     ensureQuota(user_id, kind): void {
       if (config.mode !== 'saas') return; // standalone NOOP
-      const { limit, used } = budget(user_id, kind);
-      if (!Number.isFinite(limit)) return;
-      if (used >= limit) {
+      for (const { what, limit, used } of budgets(user_id, kind)) {
+        if (!Number.isFinite(limit) || used < limit) continue;
         // The message names used/limit, no longer `plan=`: this guard no longer
         // knows the tier, and printing one it did not read would be a guess in a
         // diagnostic. The tier belongs to /api/cloud/subscription, which answers
@@ -127,7 +141,7 @@ export function makeQuotaGuard(
         // the code」 used to stand here and was false in both directions — no
         // client copy for 'stt' at all, and the 'llm' copy deliberately carries no
         // upgrade CTA. See the header for the two call sites and the open account.
-        throw new ServerError('QUOTA_EXCEEDED', `${kind} quota exceeded (used ${used}/${limit})`);
+        throw new ServerError('QUOTA_EXCEEDED', `${what} quota exceeded (used ${used}/${limit})`);
       }
     },
     /**
@@ -157,7 +171,7 @@ export function makeQuotaGuard(
 
     remainingSttMs(user_id): number {
       if (config.mode !== 'saas') return Number.POSITIVE_INFINITY;
-      const { limit, used } = budget(user_id, 'stt');
+      const { limit, used } = budgets(user_id, 'stt')[0]!;
       if (!Number.isFinite(limit)) return Number.POSITIVE_INFINITY;
       return Math.max(0, limit - used) * 60_000;
     },

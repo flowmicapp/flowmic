@@ -21,6 +21,7 @@ import {
   reinjectFeedback,
   type ReinjectFeedback,
 } from './capsule-reinject';
+import { vis } from './capsule-state';
 import type { RecentLine } from './recent-line';
 
 /** How long an outcome face stays on the row before it reverts to the verb. */
@@ -90,6 +91,8 @@ export function useRowReinject(ask = requestRowReinject) {
       );
     }
     injectStatus.value = { ...injectStatus.value, [l.id]: feedback };
+    // It landed: the capsule goes away once the check mark has stood its time.
+    if (feedback.tone === 'ok') vis.onLanded(REINJECT_FACE_MS, Date.now());
     const busy = new Set(injectBusy.value);
     busy.delete(l.id);
     injectBusy.value = busy;

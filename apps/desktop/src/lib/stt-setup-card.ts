@@ -39,8 +39,23 @@ import {
 } from './model-status';
 import { localKv } from './storage';
 
-/** The remembered dismissal. `'1'` = put away. Never travels the wire. */
+/** The remembered dismissal of the first-run GUESS (the machine's language).
+ *  `'1'` = put away. Never travels the wire. */
 export const K_STT_SETUP_CARD_DISMISSED = 'flowmic.ui.stt.setupCard.dismissed';
+
+/** LANG-MATCH — languages the reader put away after having actually SPOKEN
+ *  them, one code per line. A different fact from the key above: somebody who
+ *  waved away our guess on day one has not been asked about the French they
+ *  started dictating in March. */
+export const K_STT_SETUP_CARD_DISMISSED_SPOKEN = 'flowmic.ui.stt.setupCard.dismissedSpoken';
+
+function readDismissedSpoken(kv: DismissalKv): string[] {
+  try {
+    return (kv.get(K_STT_SETUP_CARD_DISMISSED_SPOKEN) ?? '').split('\n').filter((x) => x !== '');
+  } catch {
+    return [];
+  }
+}
 
 export function readSttSetupCardDismissed(kv: DismissalKv): boolean {
   try {
@@ -95,21 +110,34 @@ export function shouldShowSttSetupCard(input: {
  *  any 「has it been hydrated yet」 state. Tests drive it through
  *  [hydrateSttSetupCardDismissal] with their own seam. */
 const dismissed = ref(readSttSetupCardDismissed(localKv));
+const dismissedSpoken = ref<string[]>(readDismissedSpoken(localKv));
 
-export function sttSetupCardDismissed(): boolean {
-  return dismissed.value;
+/** Which language the card is about: the one last spoken to the built-in
+ *  engine, else the machine's. */
+function cardLanguage(status: ModelsStatus | null): { language: string; isGuess: boolean } {
+  const guess = machineSpokenLang(status?.spoken_langs);
+  const language = status?.last_spoken_lang ?? guess;
+  return { language, isGuess: language === guess };
 }
 
 /** Read the persisted bit out of `kv` and adopt it. The test seam, and the
  *  reset path: passing an empty kv puts the card back. */
 export function hydrateSttSetupCardDismissal(kv: DismissalKv): void {
   dismissed.value = readSttSetupCardDismissed(kv);
+  dismissedSpoken.value = readDismissedSpoken(kv);
 }
 
 /** Put the card away for good — persists AND updates the shared state, in that
  *  order, so a storage refusal cannot leave the two disagreeing about a bit
  *  that outlives the session. */
 export function dismissSttSetupCard(kv: DismissalKv = localKv): void {
+  const { language, isGuess } = cardLanguage(modelStore.status);
+  if (!isGuess) {
+    const next = [...new Set([...dismissedSpoken.value, language])];
+    kv.set(K_STT_SETUP_CARD_DISMISSED_SPOKEN, next.join('\n'));
+    dismissedSpoken.value = next;
+    return;
+  }
   writeSttSetupCardDismissed(kv);
   dismissed.value = true;
 }
@@ -125,9 +153,10 @@ export function sttSetupCardView(): {
   pack: CatalogEntry | null;
 } {
   const status = modelStore.status;
-  const language = machineSpokenLang(status?.spoken_langs);
+  const { language, isGuess } = cardLanguage(status);
+  const putAway = isGuess ? dismissed.value : dismissedSpoken.value.includes(language);
   return {
-    show: shouldShowSttSetupCard({ status, language, dismissed: dismissed.value }),
+    show: shouldShowSttSetupCard({ status, language, dismissed: putAway }),
     language,
     pack: recommendedPackForLang(status, language),
   };

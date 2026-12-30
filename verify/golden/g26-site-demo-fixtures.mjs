@@ -16,6 +16,7 @@
 
 import { createServer } from 'node:http';
 import { answeringPool } from './stt-answering-engine.mjs';
+import { waitUntil, LIVENESS_CEILING_MS } from './harness.mjs';
 
 /**
  * How much of the visitor's 120 s grant is left after seeding — the CAP.
@@ -54,21 +55,23 @@ export const SITE_ORIGIN = 'http://localhost:5173';
  * Card NR-31 — the FREE plan's monthly minutes, pushed onto this server through
  * the production override path (`FLOWMIC_PLAN_LIMITS`).
  *
- * 🔴 DELIBERATELY NOT 20. The default table says 20, so a fixture using it would
+ * 🔴 DELIBERATELY NOT 120. The default table says 120 (20 until 2026-12-28), so a fixture using it would
  * pass just as happily against a relay answering from a compiled-in literal —
  * the exact defect the field exists to remove from the web client. A number no
  * source file contains can only have come from the effective table.
- *
- * 🔴 IT IS ALSO THE POSITIVE CONTROL FOR THE CAP (section 8): the demo account
- * holds 43 minutes, the browser's cap is four seconds, so a `view()` that forgot
- * to take the lower of the two answers 2 580 000 rather than 4 000.
  *
  * ⚠️ THESE ASSERTIONS MOVED HERE FROM G29, which MP-6 retired: `mode:'trial'`
  * now exists in one room kind, so the site demo is the only surface that can
  * carry `free_plan_minutes` at all.
  */
 export const FREE_PLAN_MINUTES = 43;
-export const PLAN_MS = FREE_PLAN_MINUTES * 60_000;
+
+/** The site's daily ceiling here, and what the paying account may spend in one cycle:
+ *  twice that ceiling on each of 31 days (book 22 §4.3), whatever its plan says. Pinned,
+ *  not imported. Also the positive control for the cap (section 8): a `view()` that forgot
+ *  to take the lower of the two answers this number rather than 4 000. */
+export const DEMO_DAILY_MINUTES = 50;
+export const DEMO_ACCOUNT_MS = 31 * 2 * DEMO_DAILY_MINUTES * 60_000;
 
 /**
  * The browser's own uid and the instance id it derives, computed the way the
@@ -106,4 +109,13 @@ export function startSiteverifyStub() {
     });
     srv.listen(0, '127.0.0.1', () => resolve({ srv, port: srv.address().port }));
   });
+}
+
+/** The recording that used up the seeded head-room has been charged. The relay
+ *  does that a moment AFTER `audio:auto-stopped`; a press in between still finds
+ *  the head-room and is let in, by a relay that did nothing wrong. A charge that
+ *  never comes fails here by name. */
+export function demoRecordingCharged(spentMinutes) {
+  return waitUntil(() => spentMinutes() > (DEMO_ACCOUNT_MS - SEEDED_BUDGET_MS) / 60_000,
+    'the charge for the recording that used up the demo', LIVENESS_CEILING_MS);
 }

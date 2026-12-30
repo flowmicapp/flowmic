@@ -91,6 +91,9 @@ pub(in crate::socket) enum ControlOutcome {
     SendFailed,
     /// Input may have been partially submitted. The user must inspect the target.
     SubmissionUncertain,
+    /// NR-418: its time limit passed while another delivery was still going on. Never
+    /// attempted. The window has no sentence of its own for this one yet.
+    TooLate,
     /// This channel is not the capsule owner — another phone holds this machine.
     /// The keys were never attempted.
     ///
@@ -115,6 +118,7 @@ impl ControlOutcome {
             ControlOutcome::OsRefused => "os_refused",
             ControlOutcome::SendFailed => "send_failed",
             ControlOutcome::SubmissionUncertain => "submission_uncertain",
+            ControlOutcome::TooLate => "too_late",
             ControlOutcome::NotPrimary => "not_primary",
         }
     }
@@ -267,6 +271,7 @@ impl KeyReceipt {
             ControlOutcome::ForegroundRefused
             | ControlOutcome::OsRefused
             | ControlOutcome::SendFailed
+            | ControlOutcome::TooLate
             | ControlOutcome::NotPrimary => KeyReceipt::Refused(REASON_FAILED),
         }
     }

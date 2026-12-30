@@ -22,7 +22,9 @@ import {
   toLlmFinishReason,
 } from './types';
 import { mergeVendorBody, vendorRequestBody } from './vendor-body';
-import { DialRefusedError, userEndpointFetch } from '../../net/endpoint-dial';
+import { cutOffUsage, trackSent } from './cut-off-usage';
+import { headWithinLimit } from './limit';
+import { DialRefusedError, isUserSupplied, userEndpointFetch } from '../../net/endpoint-dial';
 
 /**
  * Sampling temperature for every LLM call THAT GOES THROUGH THIS STREAMER.
@@ -156,15 +158,22 @@ export async function* streamOpenAiCompatible(opts: LlmStreamOpts): AsyncGenerat
     ],
   }, vendor));
 
+  // Book 22 §4.6: a call cut off without figures is estimated, except with the user's own key.
+  const cutOff = (received: string, reported?: LlmUsage): { usage?: LlmUsage } => reported !== undefined
+    ? { usage: reported }
+    : isUserSupplied(opts.cfg) ? {} : { usage: cutOffUsage(opts, received) };
+
   let res: Response;
+  let call: ReturnType<typeof trackSent<Response>> | undefined;
   try {
     const init: RequestInit = { method: 'POST', headers: buildHeaders(opts.cfg.api_key), body };
     if (opts.signal) init.signal = opts.signal;
-    res = await fetchImpl(url, init);
+    call = trackSent(() => fetchImpl(url, init));
+    res = await headWithinLimit(call.response, opts.signal);
   } catch (err) {
     // NR-15: 「the specified model is unavailable」 is true of a refused address; a timeout is not.
     if (err instanceof DialRefusedError) return void (yield { kind: 'error', code: 'LLM_INVALID_MODEL', message: err.message });
-    yield { kind: 'error', code: 'LLM_TIMEOUT', message: (err as Error)?.message ?? 'fetch failed' };
+    yield { kind: 'error', code: 'LLM_TIMEOUT', message: (err as Error)?.message ?? 'fetch failed', ...(call?.reached() ? cutOff('') : {}) };
     return;
   }
 
@@ -177,7 +186,7 @@ export async function* streamOpenAiCompatible(opts: LlmStreamOpts): AsyncGenerat
   let finishReason: string | null = null;
   let sawDone = false;
   try {
-    for await (const frame of parseSseStream(res.body)) {
+    for await (const frame of parseSseStream(res.body, opts.signal)) {
       if (frame === '[DONE]') { sawDone = true; break; }
       let parsed: OaiStreamFrame;
       try { parsed = JSON.parse(frame) as OaiStreamFrame; } catch { continue; }
@@ -195,7 +204,7 @@ export async function* streamOpenAiCompatible(opts: LlmStreamOpts): AsyncGenerat
       }
     }
   } catch (err) {
-    yield { kind: 'error', code: 'LLM_TIMEOUT', message: (err as Error)?.message ?? 'stream read failed', ...(usage ? { usage } : {}), ...(finishReason !== null ? { finish_reason: telemetryFinishReason(finishReason) } : {}) };
+    yield { kind: 'error', code: 'LLM_TIMEOUT', message: (err as Error)?.message ?? 'stream read failed', ...cutOff(full, usage), ...(finishReason !== null ? { finish_reason: telemetryFinishReason(finishReason) } : {}) };
     return;
   }
 
@@ -207,7 +216,7 @@ export async function* streamOpenAiCompatible(opts: LlmStreamOpts): AsyncGenerat
   // Some compatible providers send only [DONE]; others send only stop.
   // With neither proof of completion, EOF is an interrupted answer.
   if (finishReason === null && !sawDone) {
-    return void (yield { kind: 'error', code: 'LLM_TIMEOUT', message: 'openai stream ended without finish_reason or [DONE]', ...(usage ? { usage } : {}), finish_reason: 'none' });
+    return void (yield { kind: 'error', code: 'LLM_TIMEOUT', message: 'openai stream ended without finish_reason or [DONE]', ...cutOff(full, usage), finish_reason: 'none' });
   }
 
   yield {

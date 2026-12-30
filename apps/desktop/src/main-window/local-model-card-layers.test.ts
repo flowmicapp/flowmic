@@ -57,6 +57,7 @@ vi.mock('@tauri-apps/api/event', () => ({ emit: vi.fn(), listen: vi.fn() }));
 import LocalModelCard from './components/LocalModelCard.vue';
 import { resetModelStoreForTest } from '../lib/model-client';
 import { asModelsStatus, type ModelsStatus } from '../lib/model-status';
+import { withVerdicts } from '../lib/model-verdict-test-support';
 import { LOCAL_MODEL_CARD_ID, resetModelCardFocusForTest } from '../lib/model-card-focus';
 import { S, setLocale } from '../lib/strings';
 
@@ -109,7 +110,7 @@ function mkStatus(over: {
   selected?: Record<string, string>;
 } = {}): ModelsStatus {
   const legacy = wireSnap(over.legacy);
-  const s = asModelsStatus({
+  const s = asModelsStatus(withVerdicts({
     ...legacy,
     catalog: over.catalog ?? [wireEntry()],
     models: over.models ?? [legacy],
@@ -117,7 +118,7 @@ function mkStatus(over: {
     spoken_langs: ['en', 'zh', 'fr', 'es', 'de', 'ja', 'ko', 'ru'],
     models_root: { dir: ROOT_DIR, default_dir: ROOT_DIR, configured: false },
     busy_model_id: legacy.state === 'downloading' ? (legacy.model_id as string) : null,
-  });
+  }));
   if (s === null) throw new Error('fixture failed the wire narrowing — fix the fixture, not the test');
   return s;
 }

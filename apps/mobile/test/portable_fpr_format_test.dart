@@ -179,7 +179,11 @@ void main() {
 
     test('🔴 source_ext is not a bin: the pocket + the promotions + the drops '
         'account for EVERY key TimelineEntry.toJson emits', () {
-      final Set<String> emitted = testRow(id: 'x', text: 'y').toJson().keys.toSet();
+      final Set<String> emitted = testRow(
+        id: 'x',
+        text: 'y',
+        keptUnsent: true, // the one key that is there only when true
+      ).toJson().keys.toSet();
       // Pins the documented table against reality. A new field on the row makes
       // this fail until somebody decides, in writing, where it goes.
       expect(
@@ -203,7 +207,11 @@ void main() {
     });
 
     test('the pocket really carries the phone-only fields', () {
-      final TimelineEntry row = testRow(id: 'loc_d_u3-1', text: 'z');
+      final TimelineEntry row = testRow(
+        id: 'loc_d_u3-1',
+        text: 'z',
+        keptUnsent: true,
+      );
       final Map<String, Object?> ext =
           fprRecordOfRow(row).toJson()['source_ext']! as Map<String, Object?>;
       for (final String k in kMobileSourceExtKeys) {

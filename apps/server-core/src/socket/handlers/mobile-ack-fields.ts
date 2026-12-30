@@ -1,7 +1,7 @@
 // SPEC-REF:
 //   docs/rebuild/04-PROTOCOL-SPEC.md §3.3-a (c) (the capabilities array)
 //   docs/strategy/2026-09-06-web-client-parity-privacy-image-and-ux-addendum.md §3
-//   ./mobile.handler.ts (the ONE caller — both acks spread these)
+//   ./mobile.handler.ts and ./mobile-reconnect.ts (the callers — every admission ack spreads these)
 //   ../../room/target-caps.ts (the column encoding this file reads through)
 //
 // The two field-spreads that ride the `mobile:pair` and `mobile:reconnect` acks.
@@ -13,9 +13,10 @@
 // 🔴 THEY ANSWER DIFFERENT QUESTIONS AND THAT IS WHY THERE ARE TWO OF THEM —
 // see targetCapsAck below.
 
-import { SERVER_RECOVERY_CAPABILITIES, type ServerCapabilityAckFields, type TargetCapsAckFields } from '@flowmic/protocol';
+import { CAPABILITY_AUDIO_CHUNK_OPUS, SERVER_RECOVERY_CAPABILITIES, type ServerCapabilityAckFields, type TargetCapsAckFields } from '@flowmic/protocol';
 import type { PcRecord } from '../../db/repos/pc.repo';
 import { parseTargetCaps } from '../../room/target-caps';
+import { opusCodecReady } from '../../stt/audio/opus-codec';
 
 // ── card PR-1 (04 SPEC §3.3-a (c)) — what THIS build may honestly claim ──────
 //
@@ -49,6 +50,20 @@ import { parseTargetCaps } from '../../room/target-caps';
 export const RECOVERY_CAPABILITY_ACK: ServerCapabilityAckFields = {
   capabilities: [...SERVER_RECOVERY_CAPABILITIES],
 };
+
+/**
+ * What this server says it can do, to THIS client: the list above, plus the one bit that
+ * is only said to a client that asked (04 SPEC §3.3-f).
+ *
+ * Only to a client that asked, so that every client built before compressed sound existed
+ * gets the ack it always got, byte for byte. And only while the operator's switch is on
+ * and the decoder works (`opusCodecReady` is both): a client that hears nothing sends PCM, which always works, while a
+ * claim we cannot honour would cost the recording.
+ */
+export function serverCapabilityAck(clientCaps: readonly string[] | undefined): ServerCapabilityAckFields {
+  if (clientCaps?.includes(CAPABILITY_AUDIO_CHUNK_OPUS) !== true || !opusCodecReady()) return RECOVERY_CAPABILITY_ACK;
+  return { capabilities: [...SERVER_RECOVERY_CAPABILITIES, CAPABILITY_AUDIO_CHUNK_OPUS] };
+}
 
 /**
  * What the TARGET behind a pairing can receive, for the `mobile:pair` and

@@ -46,6 +46,7 @@ import 'support/di.dart';
 import 'support/fakes.dart';
 import 'support/legibility.dart';
 import 'support/live_settle_rig.dart';
+import 'support/real_latin_font.dart';
 
 const Map<String, Object?> _frame = <String, Object?>{
   'retryable': false,
@@ -112,6 +113,11 @@ Future<ChatController> _press(
   // The value `ptt_channel_probe.dart` writes from `/api/health.mode`.
   controller.session.serverChannel.value = channel;
   await tester.pumpWidget(MaterialApp(
+    // A real face where there is one: under the square one no Latin mode word
+    // fits its line, so the dock is measured taller than on any phone.
+    theme: ThemeData(
+      fontFamily: usesRealLatinFace(locale) ? kRealLatinFamily : null,
+    ),
     home: ChatFlowPage(controller: controller, appSettings: settings),
   ));
   controller.session.fsm.onPttDown();
@@ -126,6 +132,8 @@ void _windDown(ChatController controller) {
 }
 
 void main() {
+  setUpAll(loadRealLatinFace);
+
   testWidgets('LAN, while holding: the red line on the row says it is the computer '
       'and what to do there, with no engine vocabulary', (WidgetTester tester) async {
     final FakeSocketTransport transport = FakeSocketTransport();

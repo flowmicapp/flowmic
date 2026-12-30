@@ -187,6 +187,8 @@ class Rc3Rig {
     // NR-137 round 4 — a timeline persistence a test controls (a refused
     // delete, a refused readback). Null: the ordinary in-memory one.
     TimelinePersistence? persistence,
+    // NR-479 — a relay with behaviour of its own (drop_rig.dart). Null: this one.
+    Rc3Relay? relay,
   }) async {
     final Directory tmp = await Directory.systemTemp.createTemp('flowmic-rc3-a-');
     final RetainedAudioStore store = RetainedAudioStore(dir: tmp, clock: () => 0);
@@ -196,7 +198,7 @@ class Rc3Rig {
     final Rc3Rig r = Rc3Rig._(tmp, store, fs,
         RetainedAudioSpill(store: store, retainFromFirstFrame: true, journalFs: fs));
     r._build(processingTimeout, recoveryTimeouts, recoveryClock, recoveryRetryTimer, retainAudio,
-        fixedRecordOnly, persistence);
+        fixedRecordOnly, persistence, relay ?? Rc3Relay());
     r.session.fsm.longStopCeiling = longStopCeiling;
     return r;
   }
@@ -215,8 +217,8 @@ class Rc3Rig {
 
   void _build(Duration processingTimeout, RecoveryTimeouts timeouts,
       int Function()? recoveryClock, Timer Function(Duration, void Function())? recoveryRetryTimer, bool retainAudio,
-      bool fixedRecordOnly, TimelinePersistence? persistence) {
-    relay = Rc3Relay();
+      bool fixedRecordOnly, TimelinePersistence? persistence, Rc3Relay relayUsed) {
+    relay = relayUsed;
     session = newTestSession(
       transport: relay,
       // Frame k is stamped k × 200 ms: the chunk clock IS the capture clock.

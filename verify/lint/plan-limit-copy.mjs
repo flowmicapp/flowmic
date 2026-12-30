@@ -69,7 +69,7 @@ const TIERS = ['free', 'pro', 'max'];
 /** Mirrors PLAN_LIMIT_KEYS in plans.ts. Held here so that a key ADDED there but
  *  not here fails the extraction below rather than being silently unpinned —
  *  which is precisely how `continuous_minutes` could have slipped in. */
-const LIMIT_KEYS = ['stt_minutes', 'llm_tokens', 'pcs', 'mobiles', 'history_days', 'continuous_minutes'];
+const LIMIT_KEYS = ['stt_minutes', 'llm_tokens', 'llm_tokens_in', 'pcs', 'mobiles', 'history_days', 'continuous_minutes'];
 
 const sha12 = (s) => createHash('sha256').update(s, 'utf8').digest('hex').slice(0, 12);
 

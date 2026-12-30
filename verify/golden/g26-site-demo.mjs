@@ -95,8 +95,8 @@ import {
 // file's header carries the seam and why it falls where it does.
 import {
   CAP_REMAINING_MS, SEEDED_BUDGET_MS, ACCOUNT_BUDGET_MS, ACCOUNT_EMAIL, DEMO_PAYER_EMAIL,
-  HEARTBEAT_MS, SITE_ORIGIN, FREE_PLAN_MINUTES, PLAN_MS, BROWSER_UID,
-  BROWSER_INSTANCE_ID, POOL, sleep, budgets, startSiteverifyStub,
+  HEARTBEAT_MS, SITE_ORIGIN, FREE_PLAN_MINUTES, DEMO_DAILY_MINUTES, DEMO_ACCOUNT_MS, BROWSER_UID,
+  BROWSER_INSTANCE_ID, POOL, sleep, budgets, startSiteverifyStub, demoRecordingCharged,
 } from './g26-site-demo-fixtures.mjs';
 
 // Waiting on facts rather than on the clock: `waitUntil` / `settleAfter` /
@@ -137,7 +137,7 @@ export const G26 = {
       FLOWMIC_DB_PATH: dbPath,
       FLOWMIC_STT_POOL: POOL,
       FLOWMIC_BUDGET_HEARTBEAT_MS: String(HEARTBEAT_MS),
-      FLOWMIC_WEB_ANON_ENABLED: '1',
+      FLOWMIC_WEB_ANON_ENABLED: '1', FLOWMIC_WEB_ANON_DAILY_MINUTES: String(DEMO_DAILY_MINUTES),
       FLOWMIC_TURNSTILE_SECRET: 'g26-secret',
       FLOWMIC_TURNSTILE_VERIFY_URL: `http://127.0.0.1:${turnstile.port}/siteverify`,
       FLOWMIC_TRIAL_IP_SALT: 'g26-salt',
@@ -345,7 +345,7 @@ export const G26 = {
       // number on the demo card is the visitor's cap. Were it the payer's, the
       // page would open showing 43 minutes.
       if (Math.abs(rc.budget.remaining_ms - CAP_REMAINING_MS) > 250) {
-        return FAIL(`the reconnect ack says ${rc.budget.remaining_ms} ms left, seeded ${CAP_REMAINING_MS} on the visitor's own grant (the demo account's month is ${PLAN_MS} ms — if that is what came back, the card is reading the payer instead of the cap)`);
+        return FAIL(`the reconnect ack says ${rc.budget.remaining_ms} ms left, seeded ${CAP_REMAINING_MS} on the visitor's own grant (the demo account's month is ${DEMO_ACCOUNT_MS} ms — if that is what came back, the card is reading the payer instead of the cap)`);
       }
 
       // ── 7 · the visitor's microphone pairs in ─────────────────────────────
@@ -456,7 +456,7 @@ export const G26 = {
         return FAIL(`the demo visitor was told mode=${parsedStart.data.mode}; the payer is a REAL account with a plan, so a demo that says 'plan' shows a subscription's face over a two-minute allowance`);
       }
       if (Math.abs(parsedStart.data.remaining_ms - CAP_REMAINING_MS) > 400) {
-        return FAIL(`the demo visitor was told ${parsedStart.data.remaining_ms} ms remain; the cap is ${CAP_REMAINING_MS} and the demo account's own month is ${PLAN_MS} — the lower of the two must win (budget-push.ts view)`);
+        return FAIL(`the demo visitor was told ${parsedStart.data.remaining_ms} ms remain; the cap is ${CAP_REMAINING_MS} and the demo account's own month is ${DEMO_ACCOUNT_MS} — the lower of the two must win (budget-push.ts view)`);
       }
       if (parsedStart.data.resets_at !== null) {
         return FAIL(`the trial frame carries resets_at=${parsedStart.data.resets_at} — a trial has no cycle to come back at (design §2.3), whatever the payer's own cycle says`);
@@ -484,7 +484,7 @@ export const G26 = {
       // The ceiling that ends a recording is the PAYER's (`stt-factory.ts` arms
       // the session deadline on `remainingSttMs(args.userId)`), so this is the
       // ledger that has to be seeded down for the run to finish in seconds.
-      seedUsedMs(demoPayerId, PLAN_MS - SEEDED_BUDGET_MS);
+      seedUsedMs(demoPayerId, DEMO_ACCOUNT_MS - SEEDED_BUDGET_MS);
       phoneRec.frames.length = 0;
       cardRec.frames.length = 0;
       await speak(phone, SEEDED_BUDGET_MS,
@@ -523,6 +523,7 @@ export const G26 = {
       // visitor's grant — `ensureQuota(auth.userId)`, and `auth.userId` is the
       // payer. The visitor still has cap left (section 11 proves that row never
       // moved), so a build refusing on the CAP would answer for nobody's money.
+      await demoRecordingCharged(() => spentMinutes(demoPayerId));
       phoneRec.frames.length = 0;
       phone.emit('audio:start', {
         sample_rate: 16_000, channels: 1, encoding: 'pcm_s16le',
@@ -777,7 +778,7 @@ export const G26 = {
       }
 
       return PASS(
-        `identity ${anonId} granted 120000 ms; demo room ${room.pcid} says mode:'trial' over HTTP and on the card's reconnect ack, reading the VISITOR's cap (${CAP_REMAINING_MS} ms) rather than the payer's ${PLAN_MS} ms month; `
+        `identity ${anonId} granted 120000 ms; demo room ${room.pcid} says mode:'trial' over HTTP and on the card's reconnect ack, reading the VISITOR's cap (${CAP_REMAINING_MS} ms) rather than the payer's ${DEMO_ACCOUNT_MS} ms month; `
         + `the browser's own microphone paired in and its started frame said mode:'trial' with the CAP as the number and free_plan_minutes=${FREE_PLAN_MINUTES} out of this server's FLOWMIC_PLAN_LIMITS (card NR-31, migrated from the retired G29); `
         + `the seconds landed on demo account ${demoPayerId} (owner §11), which is also what ran out -> audio:auto-stopped{quota_exhausted} with BOTH ends getting a mode:'trial' exhaustion frame and the next press refused QUOTA_EXCEEDED, `
         + "while the visitor's own usage_records were DEBITED as a ceiling and named in no usage_events row, and the trial_ledger stayed byte-identical (ms_granted is written once); "

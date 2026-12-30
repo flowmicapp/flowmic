@@ -15,7 +15,10 @@ export interface PolishPhase { phase: 'spec' | 'release'; span_idx: number; ctx_
 export async function observedPolishFinalText(text: string, selected: SelectedLlmConfig, deps: PolishDeps, utteranceId?: string, isSegment?: boolean, phase?: PolishPhase, stage?: PolishStage, afterHoldCap?: () => boolean): Promise<PolishResult> {
   // LLM-FALLBACK: undefined unless the switch is on and this is the managed default.
   const llmRoute = llmRouteFor(selected);
-  const result = await polishFinalText(text, selected.cfg, { ...deps, ...(utteranceId ? { utteranceId } : {}), ...(llmRoute ? { llmRoute } : {}) });
+  // LONG-WAIT: a row sent while the person is still speaking keeps nobody waiting ⇒ one question at a time.
+  const { bothAtOnce, ...rest } = deps;
+  const both = bothAtOnce === true && isSegment !== true && phase === undefined ? { bothAtOnce } : {};
+  const result = await polishFinalText(text, selected.cfg, { ...rest, ...both, ...(utteranceId ? { utteranceId } : {}), ...(llmRoute ? { llmRoute } : {}) });
   try {
     // Card POL-3: read when the answer is in. The stage-1 hold cap aborted this request
     // (engine/stt-session-units.ts) ⇒ the row timed out: `timeout`, not the `llm_error`
@@ -55,6 +58,9 @@ export async function observedPolishFinalText(text: string, selected: SelectedLl
       first_finish_reason: result.firstCall?.finishReason ?? null,
       first_reject: result.firstReject === undefined ? null
         : result.firstReject === 'empty-output' ? 'empty_output' : guardFamily(result.firstReject),
+      // LONG-WAIT (book 06 §5): absent on a row that did not take part. What it saved, on a row
+      // the strict answer won: smooth_ms + strict_ms - elapsed_ms.
+      ...(result.both ? { both_at_once: true, smooth_ms: result.both.smoothMs, strict_ms: result.both.strictMs, won: result.both.won, strict_cancelled: result.both.strictCancelled } : {}),
     });
   } catch { /* Observation cannot change the result or the final's wire signal. */ }
   return result;

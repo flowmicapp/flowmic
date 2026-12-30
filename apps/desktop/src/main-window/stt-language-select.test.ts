@@ -30,6 +30,7 @@ import SttSettings from './components/SttSettings.vue';
 import { addRouting, model, type Routing } from './settings-model';
 import { resetModelStoreForTest } from '../lib/model-client';
 import { asModelsStatus, type ModelsStatus } from '../lib/model-status';
+import { withVerdicts } from '../lib/model-verdict-test-support';
 import { S, setLocale } from '../lib/strings';
 import { SETTINGS_MSG } from '../lib/strings/settings';
 
@@ -58,7 +59,7 @@ function wireSnap(over: Record<string, unknown> = {}): Record<string, unknown> {
  *  contract fails here instead of quietly rendering. */
 function mkStatus(state: 'absent' | 'ready'): ModelsStatus {
   const legacy = wireSnap({ state });
-  const s = asModelsStatus({
+  const s = asModelsStatus(withVerdicts({
     ...legacy,
     catalog: [{
       model_id: PACK_ID,
@@ -76,7 +77,7 @@ function mkStatus(state: 'absent' | 'ready'): ModelsStatus {
     spoken_langs: ['en', 'zh', 'fr', 'es', 'de', 'ja', 'ko', 'ru'],
     models_root: { dir: ROOT_DIR, default_dir: ROOT_DIR, configured: false },
     busy_model_id: null,
-  });
+  }));
   if (s === null) throw new Error('fixture failed the wire narrowing — fix the fixture, not the test');
   return s;
 }
@@ -197,11 +198,12 @@ describe('every built-in row says whether it can serve its language', () => {
   });
 
   it('a language with no pack at all is still told, not left blank', async () => {
-    // French has no row in this fixture's catalog. 「Nothing is ready」 is the
-    // true sentence and the card below is where the reader finds out that
-    // nothing CAN be — the table does not have to guess which it is.
+    // French has no row in this fixture's catalog, and since LANG-MATCH the
+    // server says so. 「Download one」 would be advice nobody can follow, so the
+    // row says there is none that is good enough and what to do instead.
     const html = await render([R('fr')], mkStatus('ready'));
-    expect(html).toContain(S.stt_model_missing);
+    expect(html).toContain(SETTINGS_MSG.modelOfferNone('French (Français)'));
+    expect(html).not.toContain(S.stt_model_missing);
   });
 });
 

@@ -55,7 +55,7 @@ impl SpeakLiveness {
     }
 
     /// A sustaining signal arrived (`audio:start` / `stt:interim` / `stt:final` /
-    /// `stt:level`). Production entry point; `signal_at` is the time-injected twin
+    /// `stt:level`, or an engine status [`engine_at_work`] accepts). Production entry point; `signal_at` is the time-injected twin
     /// the tests drive.
     pub(in crate::socket) fn signal(&self) {
         self.signal_at(Instant::now());
@@ -73,6 +73,15 @@ impl SpeakLiveness {
     pub(in crate::socket) fn last(&self) -> Option<Instant> {
         self.last.lock().ok().and_then(|g| *g)
     }
+}
+
+/// An engine status that says the utterance is still being worked on. While a local
+/// model loads (`loading`) or writes the recording down (`ready`) the service repeats
+/// it every 5 s and sends nothing else, and either can take a minute (book 06 §3.1 ⑧).
+/// The capsule keeps the same rule (`src/lib/speaking-watchdog.ts` `engineAtWork`);
+/// both are checked against `verify/fixtures/engine-status-sign-of-life.json`.
+pub(in crate::socket) fn engine_at_work(status: &str) -> bool {
+    matches!(status, "loading" | "ready")
 }
 
 /// The watchdog's pure decision core: has the lock been held with NO audio
@@ -109,6 +118,17 @@ pub(in crate::socket) fn lock_starved(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_engine_statuses_that_keep_the_lock_are_the_ones_that_keep_the_capsule() {
+        let doc: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../../verify/fixtures/engine-status-sign-of-life.json")).unwrap();
+        let statuses = doc["statuses"].as_object().unwrap();
+        assert_eq!(statuses.len(), 4);
+        for (status, keeps) in statuses {
+            assert_eq!(engine_at_work(status), keeps.as_bool().unwrap(), "{status}");
+        }
+    }
 
     #[test]
     fn an_unlocked_fsm_is_never_starved() {

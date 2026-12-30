@@ -14,7 +14,7 @@
 //
 // Because it is not the same KIND of number, and merging the two is the one
 // thing `billing/plans.ts` names as forbidden for this pair (its
-// `continuous_minutes` doc: 「20 min/month against a 10 min cap — i.e. two
+// `continuous_minutes` doc: 「120 min/month against a 10 min cap — i.e. twelve
 // sessions — and the product copy must state both numbers separately; merging
 // them into one figure is this repo's #1 defect shape」, and
 // `http/console-routes.ts` repeats it on the wire field: 「Collapsing them into
@@ -26,7 +26,7 @@
 // one is a LENGTH: it is identical at the start of every sitting no matter how
 // much has been recorded, and it is exhausted by nothing. Feeding it into that
 // `Math.min` would make `billing:budget.remaining_ms` answer 「how much money is
-// left」 with a session length — a free account with 20 minutes of month left
+// left」 with a session length — an account with 20 minutes of month left
 // would be shown 10, twice in a row, and the gauge would not move across the
 // first recording it was supposed to measure.
 //

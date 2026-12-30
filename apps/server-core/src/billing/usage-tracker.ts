@@ -59,6 +59,7 @@ import type { RecordingCoverageRef } from '../db/repos/recording-coverage.repo';
 import { log } from '../log';
 import { errorPlace } from '../obs/no-text';
 import { usageEventTraceOf, type UsageEventTrace } from './usage-event-trace';
+import type { NoteTokensSent } from './account-sent-alert';
 
 export interface EngineUsageMeta {
   is_byok: boolean;
@@ -335,6 +336,10 @@ export interface UsageTrackerConfig {
    * re-sent to a replica charge the account twice.
    */
   operations?: UsageEffectClaim;
+  /** 2026-12-28 — told of every count of tokens sent, for one log line about an account
+   *  that sends far more than ordinary use (./account-sent-alert.ts). Absent ⇒ no line;
+   *  node/node-runtime.ts requires it of the relay. */
+  noteTokensSent?: NoteTokensSent;
 }
 
 /** The one string an operator greps for to find out which state a machine is
@@ -690,7 +695,8 @@ export function makeUsageTracker(repo: UsageRepo, config: UsageTrackerConfig): U
       // NR-138 round 4: LLM replays take the counter only (tokens vary between runs); [effect] runs in full or not.
       meterOnce(user_id, engine.is_byok ? undefined : operation_id, 'llm', inN + outN, () => {
         if (!engine.is_byok) {
-          repo.increment(user_id, bucket(user_id), { llm_tokens_in: inN, llm_tokens_out: outN });
+          const counted = repo.increment(user_id, bucket(user_id), { llm_tokens_in: inN, llm_tokens_out: outN });
+          config.noteTokensSent?.(user_id, counted, inN);
         }
         appendEvent({
           user_id,

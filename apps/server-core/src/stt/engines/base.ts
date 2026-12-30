@@ -13,6 +13,7 @@
 
 import type { SttEngineId } from '@flowmic/protocol';
 import type { PinnedEndpoint } from '../../net/endpoint-dial';
+import type { ResolvedModel } from '../sherpa/model-resolve';
 
 // WP-R23-0: `sherpa-local` (the 7th built-in, in-process offline engine) was
 // folded into the protocol `SttEngineId` union, so the former server-internal
@@ -50,6 +51,14 @@ export interface SttEngineConfig {
    * it into the engine's connect/fetch seam and strips it from the config.
    */
   dial?: PinnedEndpoint;
+  /**
+   * LANG-MATCH (06 §3.1 ④) — one object per RECORDING, handed to every
+   * `sherpa-local` leg of it. The first leg writes the model it opened; later
+   * legs (soft-segment rollover, redial) open the same one, so a model picked or
+   * downloaded meanwhile starts with the next recording. Other engines never
+   * receive it.
+   */
+  local_model?: { current: ResolvedModel | null };
 }
 
 export interface InterimResult {
@@ -110,6 +119,15 @@ export interface FinalResult {
    *  this leg's clock (null = none given); the `text` fields concatenate to `text`.
    *  ABSENT when the engine has no token timestamps. Consumer: `leg-facts.ts` `foldFinal`. */
   token_spans?: ReadonlyArray<{ readonly text: string; readonly start_ms: number | null }>;
+  /** card V6-SEAM — ADAPTER-INTERNAL, never on the wire. True when `text` ends with a full stop the
+   *  vendor wrote only in answer to our end-of-stream and is not sure of (Soniox `stt-rt-v6`,
+   *  `packages/stt-cloud/src/engines/soniox-closing-stop.ts`): at a row cut it is our cut's, not the speaker's. ABSENT otherwise, and on every other
+   *  engine and model. Consumer: `stt/seam-artifact.ts` `repairRowEnd`. */
+  closing_stop_doubted?: true;
+  /** card STT-FAILOVER — ADAPTER-INTERNAL. This leg was told to leave out words before this point of its audio
+   *  (`SttEngine.skipTextBefore`) and every word it wrote had a time to decide by. ABSENT ⇒ not told, or a word
+   *  came without a time and was kept ⇒ the seam is compared as text. Consumer: `leg-facts.ts` `foldFinal`. */
+  head_cut_ms?: number;
 }
 
 export type EngineEvent = InterimResult | FinalResult;
@@ -143,6 +161,21 @@ export type EngineEvent = InterimResult | FinalResult;
 export type InterimShape = 'cumulative';
 
 export type EngineState = 'open' | 'reconnecting' | 'failed' | 'closed';
+
+/** What a cold open is busy with: reading the model's files to see that they are
+ *  right, or everything else. The two have separate limits (06 §3.1 ⑧). */
+export type OpenPhase = 'check' | 'load';
+
+/** {@link SttEngine.open}. */
+export interface EngineOpenOptions {
+  /** Connect now, but keep the start request until `startStream()`. Absent/false
+   *  (health probes, connection tests) ⇒ the start request goes out at once,
+   *  which is what makes a refused account answer them. */
+  readonly holdStart?: boolean;
+  /** Called when the engine turns to the other one. An engine that never calls
+   *  it is taken to be loading (or dialling) from the first moment. */
+  readonly onPhase?: (phase: OpenPhase) => void;
+}
 
 /**
  * STT engine contract (06 §3). Implementations subclass node:events
@@ -208,6 +241,10 @@ export interface SttEngine {
    */
   readonly maxDecodeAudioMs?: number;
 
+  /** How many pieces of audio this engine has written down so far; only ever
+   *  goes up. It tells a long decode from one that hangs (`decode-beat.ts`). */
+  readonly piecesDecoded?: number;
+
   /**
    * Card RC-2 — how much of the audio THIS leg was handed the vendor says it has
    * processed, in ms of that audio (the same fed-audio clock as
@@ -235,13 +272,33 @@ export interface SttEngine {
   /** Close the engine session and dispose all resources. */
   close(): Promise<void>;
 
-  /** Optional connect step for network engines (ws handshake). */
-  open?(): Promise<void>;
+  /** Optional connect step for network engines (ws handshake). [opts] asks an
+   *  engine that can to connect WITHOUT starting the vendor's session; an engine
+   *  that does not know it does everything in `open()`, as before. */
+  open?(opts?: EngineOpenOptions): Promise<void>;
+
+  /** Card SONIOX-VOCAB (book 06 §2) — send the start request that
+   *  `open({ holdStart: true })` held back, then whatever audio was pushed since,
+   *  in order. Nothing to do when the session already started or was already
+   *  flushed. Callers push the voiced chunk right after it. Today: Soniox. */
+  startStream?(): void;
+
+  /** `true` from a held `open()` until the start request goes out; it stays
+   *  `true` on a leg that ends without one. Such a leg was never asked anything:
+   *  its `flush()` resolves at once with no `final`, and audio pushed to it was
+   *  heard by nobody. Absent/false ⇒ the session started with `open()`. */
+  readonly startHeld?: boolean;
 
   /** card RC-4 overdue — the next final carries only tokens that started before
    *  [legMs] of this leg's audio (null lifts it). Declared by engines whose
    *  finals carry word times; today Soniox. See `stt/overdue-cut.ts`. */
   limitFinalTo?(legMs: number | null): void;
+
+  /** card STT-FAILOVER — the other end of {@link limitFinalTo}: an earlier leg already wrote every word up to
+   *  [legMs] of this leg's audio, so interims and the final leave out what this leg writes for it (a word belongs
+   *  to the side its middle lies on). [writtenTail] = how that earlier text ends, for a word within one timing step
+   *  of the point. Declared by engines whose words carry times; today Soniox. */
+  skipTextBefore?(legMs: number, writtenTail: string): void;
 }
 
 /** Error carried on the 'error' channel and mapped onto stt:error (06 §3). */

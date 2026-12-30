@@ -48,6 +48,7 @@ import 'package:flowmic/src/session/image_send_vocabulary.dart';
 import 'package:flowmic/src/settings/app_settings.dart';
 import 'package:flowmic/src/settings/app_strings.dart';
 import 'package:flowmic/src/settings/local_prefs.dart';
+import 'package:flowmic/src/signaling/inbound_payloads.dart' show TrialLimit;
 import 'package:flowmic/src/signaling/socket_core.dart';
 import 'package:flowmic/src/signaling/state_machine.dart';
 import 'package:flowmic/src/signaling/wire_payloads.dart';
@@ -65,6 +66,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/di.dart';
 import 'support/fakes.dart';
+import 'support/real_latin_font.dart';
 
 const String _typed = 'the sentence that never left';
 
@@ -211,7 +213,18 @@ TimelineEntry _row(
 /// [width]: Ahem glyphs are about twice as wide as a real Latin font, so the long
 /// picture sentence is measured at the width that stands for a 360 dp phone. Ahem
 /// not clipping proves the phone does not; the reverse does not hold (D-15).
-Widget _tile(TimelineEntry e, AppStrings s, {double width = 360}) => MaterialApp(
+Widget _tile(
+  TimelineEntry e,
+  AppStrings s, {
+  double width = 360,
+  double textScale = 1,
+  String? fontFamily,
+}) => MaterialApp(
+  theme: fontFamily == null ? null : ThemeData(fontFamily: fontFamily),
+  builder: (BuildContext context, Widget? child) => MediaQuery(
+    data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(textScale)),
+    child: child!,
+  ),
   home: Scaffold(
     body: SingleChildScrollView(
       scrollDirection: Axis.horizontal,
@@ -237,11 +250,13 @@ Future<void> _expectSentence(
   AppStrings s,
   String sentence, {
   double width = 360,
+  double textScale = 1,
+  String? fontFamily,
 }) async {
   tester.view.physicalSize = Size(width * 3, 2400);
   tester.view.devicePixelRatio = 3.0;
   addTearDown(tester.view.reset);
-  await tester.pumpWidget(_tile(e, s, width: width));
+  await tester.pumpWidget(_tile(e, s, width: width, textScale: textScale, fontFamily: fontFamily));
   expect(tester.widget<Text>(_note).data, sentence, reason: '${e.failureReason}');
   expect(
     tester.renderObject<RenderParagraph>(_note).didExceedMaxLines,
@@ -256,6 +271,8 @@ Future<void> _expectSentence(
 }
 
 void main() {
+  setUpAll(loadRealLatinFace);
+
   testWidgets(
     '🔴 the real press on a dropped link: chat page and History both say the sentence, '
     'neither says the code, and the ✗ stays',
@@ -446,6 +463,26 @@ void main() {
           ),
         );
       });
+
+      // The safety limit against abuse (owner 2026-12-28): the longest of these, so it
+      // is measured in a real Latin / Cyrillic face, on a 360 dp phone at text scale 1.3.
+      testWidgets('${locale.name} · stopped by the safety limit: the row shows the whole '
+          'sentence and the address', (WidgetTester tester) async {
+        final String own = s.aiErrorCode('QUOTA_EXCEEDED');
+        await _expectSentence(
+          tester,
+          _row('QUOTA_EXCEEDED'),
+          s,
+          s.utteranceComposeError(
+            const AiComposeOutcome(reason: AiComposeFailure.serverError, code: 'QUOTA_EXCEEDED'),
+            neverSent: false,
+          ),
+          textScale: 1.3,
+          fontFamily: usesRealLatinFace(locale) ? kRealLatinFamily : null,
+        );
+        expect(tester.widget<Text>(_note).data, contains(own));
+        expect(own, contains('support@flowmic.app'));
+      });
     }
   });
 
@@ -617,6 +654,8 @@ void main() {
       'OUTBOX_IMAGE_BYTES_GONE',
       'SOME_CODE_NOBODY_NAMED',
       'submission_uncertain',
+      for (final TrialLimit l in TrialLimit.values) 'QUOTA_EXCEEDED:${l.wire}',
+      'QUOTA_EXCEEDED:a_later_value',
       ...AiComposeFailure.values.map((AiComposeFailure r) => r.name),
     };
     for (final String code in everything) {

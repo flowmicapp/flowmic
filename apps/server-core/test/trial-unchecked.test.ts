@@ -120,9 +120,10 @@ describe('with the switch on', () => {
     db.raw.prepare('UPDATE users SET created_at=? WHERE id=?').run(`${dayBack(20)}T00:00:00.000Z`, DEMO_PAYER);
     expect(billing.usagePeriod(DEMO_PAYER).start).toBe(dayBack(20));
     const spoke = db.raw.prepare('INSERT INTO trial_speech_days (day, ms, unchecked_ms) VALUES (?,?,?)');
-    spoke.run(dayBack(21), 0, 20 * MINUTE); // the cycle before
+    const half = billing.effectiveLimits(DEMO_PAYER).stt_minutes / 2;
+    spoke.run(dayBack(21), 0, 2 * half * MINUTE); // the cycle before
     spoke.run(dayBack(20), 0, 5 * MINUTE);
-    spoke.run(dayBack(3), 9 * MINUTE, 5 * MINUTE - 1);
+    spoke.run(dayBack(3), 9 * MINUTE, (half - 5) * MINUTE - 1);
     expect((await startSpeech(inside.socket)).ok).toBe(true);
     await finishSpeech(inside.socket, 100);
     db.raw.prepare('UPDATE trial_speech_days SET unchecked_ms = unchecked_ms + 1 WHERE day=?').run(dayBack(3));
@@ -137,7 +138,10 @@ describe('with the switch on', () => {
   });
 
   it('that share is a dial, and a recording that runs now counts towards it', async () => {
-    rig = await startTrialRig({ env: { ...ON, FLOWMIC_WEB_ANON_UNCHECKED_CYCLE_PERCENT: '10' } });
+    rig = await startTrialRig({ env: {
+      // 0.3 percent of 31 days of twice 10 minutes: 111.6 s, less than one person may use.
+      ...ON, FLOWMIC_WEB_ANON_DAILY_MINUTES: '10', FLOWMIC_WEB_ANON_UNCHECKED_CYCLE_PERCENT: '0.3',
+    } });
     const a = await rig.pairPhone(await openWithout(page(1)), phone(1));
     const b = await rig.pairPhone(await openWithout(page(2)), phone(2));
     expect((await startSpeech(a.socket)).ok).toBe(true);

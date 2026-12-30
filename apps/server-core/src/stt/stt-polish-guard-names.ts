@@ -25,12 +25,12 @@
 // Cost, stated: a correct repair of a misheard name (Jon -> John) is refused,
 // and so is a German noun repair with no article in front of it.
 
+import { digitBefore, runStart, sentenceStartsAt } from './stt-guard-look-back';
 import { isLatinNumberWord } from './stt-polish-guard-numwords';
 import { CODING_DEFAULT_TERMS } from './coding-terms';
 
 const WORD_RE = /\p{Script=Latin}[\p{Script=Latin}\p{M}'’-]*/gu;
 const NAME_SHAPE = /^\p{Lu}[\p{Ll}\p{M}]+(?:['’-]\p{Lu}?[\p{Ll}\p{M}]+)*$/u;
-const SENTENCE_START = /(?:^|[.!?:;。！？\n«»“"])[\s\p{Pi}\p{Ps}]*$/u;
 
 /** Common work products and services people dictate by name: a misheard
  *  spelling repaired to one of these (Teens -> Teams) is a term repair. */
@@ -61,18 +61,18 @@ function words(s: string): Word[] {
   const out: Word[] = [];
   let prev = '';
   for (const m of s.matchAll(WORD_RE)) {
-    const text = m[0].replace(/[-'’]+$/u, '');
+    const text = m[0].slice(0, runStart(m[0], m[0].length, /[-'’]/u));
     const lower = text.toLowerCase();
     // A lowercase word ending like a German / Romance adjective (neuen, alte)
     // before a capital reads as "adjective + noun", not as a name.
     const adjective = /^\p{Ll}+(?:e|en|er|es|em)$/u.test(prev) && prev.length > 3;
     // After a number it is what is counted (drei Komma, 5 Euro, zwei Blocks).
-    const counted = /\d\s*$/u.test(s.slice(0, m.index)) || NUMBER_WORDS.has(prev) || isLatinNumberWord(prev);
+    const counted = digitBefore(s, m.index) || NUMBER_WORDS.has(prev) || isLatinNumberWord(prev);
     out.push({
       text,
       key: fold(text),
       name: NAME_SHAPE.test(text) && [...text].length >= 2,
-      mid: !SENTENCE_START.test(s.slice(0, m.index)),
+      mid: !sentenceStartsAt(s, m.index),
       afterDet: DETERMINERS.has(prev) || adjective || counted,
       at: m.index,
       end: m.index + text.length,
@@ -97,7 +97,9 @@ export function nameSwap(
   excused: readonly (readonly [number, number])[] = [],
 ): boolean {
   // Command words the content check excused (comma -> ",") are not names.
-  const a = words(raw).filter((w) => !excused.some(([at, end]) => w.at < end && at < w.end));
+  const covered = new Uint8Array(raw.length);
+  for (const [at, end] of excused) covered.fill(1, at, end);
+  const a = words(raw).filter((w) => !covered.subarray(w.at, w.end).includes(1));
   const b = words(polished);
   const ra = counts(a);
   const rb = counts(b);

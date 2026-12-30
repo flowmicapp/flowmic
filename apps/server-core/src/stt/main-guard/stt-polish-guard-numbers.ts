@@ -1,7 +1,8 @@
 // VERBATIM main 547fb222c apps/server-core/src/stt/stt-polish-guard-numbers.ts (fourth review, full proof).
 // Main's polish check, frozen: a line with no licensed term unit is accepted only if
-// this accepts it too (stt-polish-guard.ts checkMeaningPreserved). Only import paths
-// differ; test/stt-polish-guard-main-frozen.test.ts undoes them and checks the hash.
+// this accepts it too (stt-polish-guard.ts checkMeaningPreserved). Only import paths and
+// the "CHEAP" stretches differ; test/stt-polish-guard-main-frozen.test.ts undoes them and checks the hash.
+import { blankRanges, justBefore } from '../stt-guard-look-back'; // CHEAP import
 // QP-1 (2026-10-13): the guard compares NUMBERS, not numeral CHARACTERS.
 //
 // Why: §3.2 used to count every 一 二 … 千 万 and every ASCII digit as a
@@ -170,7 +171,9 @@ function maskYidian(s: string, onLittle?: () => void): string {
   while (i < s.length) {
     const at = s.indexOf('一点', i);
     if (at < 0) { out += s.slice(i); break; }
-    const before = s.slice(0, at);
+// CHEAP
+    const before = justBefore(s, at);
+// CHEAP end
     const after = s.slice(at + 2);
     // 十一点 / 第一点 continue a number and stay numeric.
     const time = NUMBER_BEFORE_RE.test(before) || YIDIAN_TIME_WORD_BEFORE.test(before)
@@ -184,7 +187,9 @@ function maskYidian(s: string, onLittle?: () => void): string {
 
 function maskQianwan(s: string): string {
   return s.replace(/千万/gu, (m, offset: number, whole: string) => {
-    const before = whole.slice(0, offset);
+// CHEAP
+    const before = justBefore(whole, offset);
+// CHEAP end
     const after = whole.slice(offset + 2);
     const numeric = /[0-9零〇一幺二两三四五六七八九十百]$/u.test(before) || QIANWAN_NUMERIC_AFTER.test(after);
     return numeric ? m : MASK + MASK;
@@ -284,9 +289,10 @@ export function parseHanNumber(s: string): bigint | null {
     // appear when digits are read out one by one (二零, 幺三).
     if (ds.length === 2 && !/[零〇幺]/u.test(s)) return null;
     // Digit-by-digit reading: 二零二六 == 2026, 幺三八 == 138.
-    let v = 0n;
-    for (const d of ds) { if (d === undefined) return null; v = v * 10n + d; }
-    return v;
+// CHEAP
+    if (ds.includes(undefined)) return null;
+    return BigInt(ds.join('')); // not digit by digit: ten thousand of them are one number
+// CHEAP end
   }
   for (const [unit, value] of HAN_BIG_UNIT) {
     const at = s.indexOf(unit);
@@ -297,7 +303,9 @@ export function parseHanNumber(s: string): bigint | null {
     if (lv === null) return null;
     let rv: bigint | null;
     if (right.length === 0) rv = 0n;
-    else if ([...right].length === 1 && HAN_DIGIT[right] !== undefined && HAN_DIGIT[right] !== 0n) rv = HAN_DIGIT[right]! * (value / 10n); // 三万二
+// CHEAP
+    else if (right.length === 1 && HAN_DIGIT[right] !== undefined && HAN_DIGIT[right] !== 0n) rv = HAN_DIGIT[right]! * (value / 10n); // 三万二
+// CHEAP end
     else rv = parseHanNumber(right.replace(/^[零〇]+/u, ''));
     if (rv === null) return null;
     return lv * value + rv;
@@ -406,11 +414,14 @@ export function readNumbers(text: string, lang?: string): NumberReading {
   // ML-1: number words of the session language (fr / es / de) and of the
   // scripts only one checked language writes (ru, ko). Before the English
   // reader, which would otherwise read the "six" of "vingt-six" on its own.
-  for (const w of wordNumbers(s, lang)) {
+// CHEAP
+  const spelled = wordNumbers(s, lang);
+  for (const w of spelled) {
     const mark = numberMark(surface, w.at, w.end);
     w.values.forEach((v, k) => add(w.at + k / 100, w.end, v.toString(), false, k === 0 ? mark : ''));
-    s = s.slice(0, w.at) + ' '.repeat(w.end - w.at) + s.slice(w.end);
   }
+  s = blankRanges(s, spelled.map((w) => [w.at, w.end]));
+// CHEAP end
   for (const m of s.matchAll(EN_RUN_RE)) {
     const end = m.index + m[0].length;
     const mark = numberMark(surface, m.index, end);

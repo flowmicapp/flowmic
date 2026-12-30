@@ -307,7 +307,7 @@ describe('U1 — what the user actually sees', () => {
       'utf8',
     );
     expect(src).toContain('chooseFirstRunLocale(l, localKv)');
-    expect(src).toContain('notifyPrefsChanged()');
+    expect(src).toContain('sharePref(LOCALE_KEY, l)');
     // No second language key, and no writing localStorage behind the store.
     expect(src).not.toMatch(/localStorage/);
     expect(src).not.toMatch(/flowmic\.ui\.locale/);

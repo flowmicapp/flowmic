@@ -279,25 +279,11 @@ class SendPolicyChip extends StatelessWidget {
     required this.strings,
     required this.onTap,
     this.muted = false,
-    this.compact = false,
   });
 
   final SendPolicy policy;
   final AppStrings strings;
   final VoidCallback onTap;
-
-  /// The glyph-only face: the same pill, fill and border, the word dropped and
-  /// only the ' ⇄' left, at [kSendPolicyChipCompactWidth].
-  ///
-  /// Row 1 (`_modePolicyRowRouted`) asks for it when the mode words and the
-  /// full chip do not fit one line — measured at 360dp on a real phone
-  /// (2026-09-30), the full chip starved the segments to 「Re… / Tra… / Or…」.
-  /// A mode word the user cannot read hides the product's core control; a
-  /// state word dropped here is still carried by the face itself (outline =
-  /// direct, brand fill = manual), by the tooltip and the accessible label
-  /// below (both keep the full sentence), and by the flash that names the new
-  /// state on every toggle.
-  final bool compact;
 
   /// `.strat{padding:…12px}`.
   static const double _hPad = 12;
@@ -309,10 +295,8 @@ class SendPolicyChip extends StatelessWidget {
   /// of the two policies (same constants and style as [build]).
   ///
   /// 🔴 The wider of the two, not the current one, and on purpose: a tap on
-  /// this chip flips the word, and a bill that followed the word could flip
-  /// row 1's arrangement under the finger that just tapped — and a
-  /// rearrangement that moves the chip to another parent would also drop the
-  /// flash's state mid-way.
+  /// this chip flips the word, and a bill that followed the word could move
+  /// row 1's controls onto another line under the finger that just tapped.
   static double naturalWidth(BuildContext context, AppStrings strings) {
     final TextStyle ambient = DefaultTextStyle.of(context).style;
     double widest = 0;
@@ -382,44 +366,48 @@ class SendPolicyChip extends StatelessWidget {
           key: const ValueKey<String>('compose.policy'),
           onTap: onTap,
           borderRadius: BorderRadius.circular(99),
-          child: Container(
-            height: 32,
-            // A fixed width is safe from the `alignment:` trap below: the box
-            // is tight on purpose, and the Row(min) child sits centred in it.
-            width: compact ? kSendPolicyChipCompactWidth : null,
-            padding: compact
-                ? EdgeInsets.zero
-                : const EdgeInsets.symmetric(horizontal: _hPad),
-            // NO `alignment:` here — a Container with alignment set EXPANDS
-            // to its max constraint, and inside row 1's Wrap that meant the
-            // chip measured the full band width, fell to its own run, and
-            // rendered as a full-width bar (tablet-measured 2026-08-13,
-            // WP7 acceptance). The Row(min) child + vertical centering via
-            // height is all this chip needs to stay intrinsic-width.
-            decoration: BoxDecoration(
-              color: bg,
-              border: Border.all(color: border),
-              borderRadius: BorderRadius.circular(99),
-            ),
-            // 🔴 ExcludeSemantics, and it is the ⇄ that makes it necessary.
-            // The `Semantics(label:)` above already names this control; the
-            // painted Text would otherwise ALSO reach the tree as its own node
-            // and a screen reader would read the glyph out ("left right arrow")
-            // after the sentence. It is not `excludeSemantics: true` on the
-            // wrapper: that would drop the InkWell's tap ACTION with it, and an
-            // announced button nobody can activate is worse than a stray glyph.
-            child: ExcludeSemantics(
-              child: Row(
-                mainAxisSize: compact ? MainAxisSize.max : MainAxisSize.min,
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: <Widget>[
-                  Text(
-                    compact ? '⇄' : '$label ⇄',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: _labelStyle(fg),
+          // 44dp to touch around the mock's 32dp face, the one-box answer the
+          // rest of the row gives.
+          child: SizedBox(
+            height: kComposeTouchTarget,
+            child: Align(
+              widthFactor: 1,
+              child: Container(
+                height: 32,
+                padding: const EdgeInsets.symmetric(horizontal: _hPad),
+                // NO `alignment:` here — a Container with alignment set EXPANDS
+                // to its max constraint, and inside row 1's Wrap that meant the
+                // chip measured the full band width, fell to its own run, and
+                // rendered as a full-width bar (tablet-measured 2026-08-13,
+                // WP7 acceptance). The Row(min) child + vertical centering via
+                // height is all this chip needs to stay intrinsic-width.
+                decoration: BoxDecoration(
+                  color: bg,
+                  border: Border.all(color: border),
+                  borderRadius: BorderRadius.circular(99),
+                ),
+                // 🔴 ExcludeSemantics, and it is the ⇄ that makes it necessary.
+                // The `Semantics(label:)` above already names this control; the
+                // painted Text would otherwise ALSO reach the tree as its own node
+                // and a screen reader would read the glyph out ("left right arrow")
+                // after the sentence. It is not `excludeSemantics: true` on the
+                // wrapper: that would drop the InkWell's tap ACTION with it, and an
+                // announced button nobody can activate is worse than a stray glyph.
+                child: ExcludeSemantics(
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Flexible(
+                        child: Text(
+                          '$label ⇄',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: _labelStyle(fg),
+                        ),
+                      ),
+                    ],
                   ),
-                ],
+                ),
               ),
             ),
           ),
@@ -462,7 +450,6 @@ class SendPolicyFlashChip extends StatefulWidget {
     required this.strings,
     required this.onToggle,
     this.muted = false,
-    this.compact = false,
   });
 
   /// The policy the chip currently wears (pre-toggle).
@@ -471,9 +458,6 @@ class SendPolicyFlashChip extends StatefulWidget {
 
   /// Passed straight through to [SendPolicyChip.muted] (A-11 record-only).
   final bool muted;
-
-  /// Passed straight through to [SendPolicyChip.compact] (row 1 decides it).
-  final bool compact;
 
   /// Flips the policy (ChatController.toggleSendPolicy). The usage counter and
   /// the flash both fire HERE, so every entry point that renders this widget
@@ -490,7 +474,8 @@ class _SendPolicyFlashChipState extends State<SendPolicyFlashChip> {
   SendPolicy? _flashPolicy;
   bool _flashVisible = false;
 
-  /// The chip's own global rect, sampled at the instant of the toggle.
+  /// Row 1's global rect ([kModePolicyRowKey]; the chip's own when it stands
+  /// outside that row), sampled at the instant of the toggle.
   ///
   /// Sampled ONCE rather than read every frame on purpose: the notice lives for
   /// 800ms over a dock that does not move in that window, and a per-frame
@@ -514,10 +499,16 @@ class _SendPolicyFlashChipState extends State<SendPolicyFlashChip> {
         ? SendPolicy.direct
         : SendPolicy.manual;
     _flashTimer?.cancel();
-    final RenderObject? box = context.findRenderObject();
+    RenderObject? box = context.findRenderObject();
+    context.visitAncestorElements((Element e) {
+      if (e.widget.key != kModePolicyRowKey) return true;
+      box = e.findRenderObject();
+      return false;
+    });
+    final RenderObject? row = box;
     setState(() {
-      _anchor = box is RenderBox && box.hasSize
-          ? box.localToGlobal(Offset.zero) & box.size
+      _anchor = row is RenderBox && row.hasSize
+          ? row.localToGlobal(Offset.zero) & row.size
           : null;
       _flashPolicy = next;
       _flashVisible = true;
@@ -543,8 +534,8 @@ class _SendPolicyFlashChipState extends State<SendPolicyFlashChip> {
     final SendPolicy? policy = _flashPolicy;
     if (anchor == null || policy == null) return const SizedBox.shrink();
     final AppStrings s = widget.strings;
-    // The dock's top border is [kDockPaddingTop] above row 1, and the chip is
-    // vertically centred inside that row; clearing the border by 8dp puts the
+    // The dock's top border is [kDockPaddingTop] above row 1 ([_anchor] is the
+    // whole row); clearing the border by 8dp puts the
     // pill over the TIMELINE, which is where the mock draws it. Pinned by a
     // rendered-geometry assertion (dock_faces_test.dart) rather than by this
     // comment — a comment cannot notice when the padding is retuned.
@@ -599,7 +590,6 @@ class _SendPolicyFlashChipState extends State<SendPolicyFlashChip> {
         policy: widget.policy,
         strings: widget.strings,
         muted: widget.muted,
-        compact: widget.compact,
         onTap: _handleToggle,
       ),
     );

@@ -137,6 +137,7 @@ export function mapItem(
     // back the ones this PC already knows rather than blanking the answer on screen.
     focus_process: prev?.focus_process ?? null,
     focus_evidence: prev?.focus_evidence ?? null,
+    to_other_computer: prev?.to_other_computer ?? false,
     // owner 2026-07-27: WHICH PHONE sent this. HistoryItemSchema has always
     // carried mobile_id; the PC simply never read it. `prev` keeps it across a
     // refresh in case a later frame omits it.
@@ -257,6 +258,7 @@ export function normalizeCachedRow(raw: unknown, channel?: ChannelTag): Timeline
     focus_evidence: typeof r.focus_evidence === 'string' && KNOWN_FOCUS_EVIDENCE.has(r.focus_evidence)
       ? (r.focus_evidence as FocusEvidence)
       : null,
+    to_other_computer: r.to_other_computer === true,
     // Narrowed like the rest: a row cached by an older build has no mobile_id,
     // and `as` would invent one.
     mobile_id: typeof r.mobile_id === 'string' && r.mobile_id.length > 0 ? r.mobile_id : null,

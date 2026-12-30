@@ -24,6 +24,8 @@ TimelineEntry testRow({
   // (chat_utterance coerces a 0 from the wire to null), and the C2 aggregate has
   // to be able to be handed one — 「unknown」 must never be summed as 「zero seconds」.
   int? durationMs = 3200,
+  // NR-362: its key is in the JSON only when true.
+  bool keptUnsent = false,
 }) {
   final DateTime at = createdAt ?? DateTime.utc(2026, 8, 1, 8);
   return TimelineEntry(
@@ -49,6 +51,7 @@ TimelineEntry testRow({
     durationMs: durationMs,
     segmentsCount: 2,
     origin: origin,
+    keptUnsent: keptUnsent,
     entryType: entryType,
     thumbB64: thumbB64,
     failureReason: 'INJECT_FOCUS_LOST',

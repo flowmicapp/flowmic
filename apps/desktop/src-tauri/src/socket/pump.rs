@@ -82,12 +82,12 @@ fn speaking_watchdog_tick(
     // SpeakingLocked but the 32 s cap below. Injecting is deliberately NOT
     // covered — that lock is the inject path's (ruling 2). Why: empty_final.rs.
     let locked = matches!(fsm.lock().unwrap_or_else(|p| p.into_inner()).state(), FocusState::SpeakingLocked { .. });
-    if locked && empty_final.take_if_armed() {
+    if let Some(why) = if locked { empty_final.take_if_armed() } else { None } {
         fsm.lock().unwrap_or_else(|p| p.into_inner()).force_release();
         *lock_deadline.lock().unwrap_or_else(|p| p.into_inner()) = None;
         *speaking_since = None; // the guard above is a statement temporary, already dropped
         let held = now.saturating_duration_since(entered);
-        forensic::record("lock", &empty_final::release_note(tag, held, cap));
+        forensic::record("lock", &empty_final::release_note(why, tag, held, cap));
         return false;
     }
     // Kept as EVIDENCE, not as the verdict: "is this lock the one from audio:start" is what

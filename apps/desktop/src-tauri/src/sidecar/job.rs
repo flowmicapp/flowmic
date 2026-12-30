@@ -153,10 +153,54 @@ pub fn guard_child(_child_pid: u32) {}
 /// Drop the slot (exit / retry kill). The child is already reaped by the
 /// caller, so the close is a no-op — the job exists for the case where nobody
 /// gets to run this.
+/// End every process in the job and wait until none is left. `true` = none is.
+/// Without a job (another system, or the bind failed) there is nothing to ask.
+#[cfg(windows)]
+pub(crate) fn end_all(within: std::time::Duration) -> bool {
+    use windows::Win32::System::JobObjects::{
+        JobObjectBasicAccountingInformation, QueryInformationJobObject, TerminateJobObject,
+        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+    };
+    let guard = CURRENT.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(job) = guard.as_ref() else { return true };
+    let deadline = std::time::Instant::now() + within;
+    unsafe {
+        let _ = TerminateJobObject(job.0, 1);
+        loop {
+            let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+            let asked = QueryInformationJobObject(
+                job.0,
+                JobObjectBasicAccountingInformation,
+                &raw mut info as *mut core::ffi::c_void,
+                std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+                None,
+            );
+            if asked.is_ok() && info.ActiveProcesses == 0 {
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                forensic::record("sidecar", &format!("job: {} process(es) of the service still there", info.ActiveProcesses));
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn end_all(_within: std::time::Duration) -> bool {
+    true
+}
+
 pub fn clear() {
     #[cfg(windows)]
     let _ = CURRENT.lock().unwrap_or_else(|p| p.into_inner()).take();
 }
+
+/// One slot per process: a test that starts a service, or empties the slot,
+/// ends the service of another test beside it. Each of them holds this.
+#[cfg(test)]
+pub(crate) static TESTS_WITH_A_CHILD: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 mod tests {
@@ -164,6 +208,7 @@ mod tests {
 
     #[test]
     fn clear_without_a_spawn_is_a_noop_and_repeatable() {
+        let _alone = super::TESTS_WITH_A_CHILD.lock().unwrap_or_else(|p| p.into_inner());
         clear();
         clear();
     }

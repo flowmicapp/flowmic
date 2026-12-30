@@ -91,7 +91,7 @@ export function onConnection(p: unknown): void {
   if (presenceEvent) {
     appendForensic('capsule', `presence event (epoch=${epoch}) phonePresent=${state.phonePresent}`);
   }
-  vis.onConnection(state.phonePresent, c.room_uuid ?? null, presenceEvent);
+  vis.onConnection(state.phonePresent, c.room_uuid ?? null, presenceEvent, Date.now());
 }
 
 // ── RV-07 CONNECTION seed (pull) ──

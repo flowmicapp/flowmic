@@ -27,6 +27,7 @@ import type { RoomStore } from '../room/store';
 import type { TerminalPolishTiming } from './stt-session-polish-timing';
 import { bootPolishSpeculative, speculationArmed } from './polish-speculation-env';
 import { bootPolishStages } from './polish-stages-env'; // card POL-3
+import { bootPolishBoth, polishBothFor } from './polish-both-env'; // LONG-WAIT
 import { markFlushSent, markFlushBacklog, markTerminalFinal, markPolishTiming } from '../obs/latency';
 import { getAuth, getRoomUuid, getSessionPrefs } from '../socket/wire';
 import { overlaySettings } from '../settings/session-overlay';
@@ -43,12 +44,15 @@ import { declaresSegmentNotTranscribed } from '../stt/owed-voice-verdict';
 import { log } from '../log';
 import { engineMessageForLog, errorPlace } from '../obs/no-text';
 import { readOrchestratorTuningFromEnv, assertSttTuningEnv } from '../stt/tuning-env';
+import { bootStallWatch } from '../stt/stall-watch';
 import { makeFinalTextPipeline } from '../stt/final-text-pipeline';
 import { readSttPolish } from '../stt/stt-polish-settings';
 import { readSttRefine } from '../stt/stt-refine-settings';
 import { refineFloorMs } from '../stt/stt-refine';
 import type { RefineLlmDeps } from '../stt/stt-refine-llm';
 import { buildDictionaryReplacer } from '../compose/dictionary-replace';
+import { streamerFor } from '../compose/llm';
+import { limitedForTrial } from '../compose/trial-output-limit';
 import { resolveReplacementRules, resolveScenarioContext } from '../compose/scenario-context';
 import { buildScenarioBlock } from '../compose/scenario';
 import { declaredFormsOf, type DeclaredTermForms } from '../stt/declared-forms';
@@ -241,11 +245,13 @@ export function makeSttSessionFactory(
   assertSttTuningEnv();
   const speculativeOn = bootPolishSpeculative(); // card INC-1f — read once, fail-loud
   const polishStages = bootPolishStages(speculativeOn); // card POL-3 — read once, fail-loud (refuses context+kick and the pair with speculation)
+  const bothInForce = bootPolishBoth({ mode: deps.mode, speculativeOn, stages: polishStages }); // LONG-WAIT — read once, fail-loud
+  const stallWatch = bootStallWatch(); // card NR-448 — read once; a value nobody knows is off with a warning, never a failed start
   const allowances = new SttAllowancePool();
   const build = makeSttOrchestratorFactory({
     settings: deps.settings,
     mode: deps.mode,
-    orchestratorOptions: readOrchestratorTuningFromEnv(),
+    orchestratorOptions: { ...readOrchestratorTuningFromEnv(), ...(stallWatch !== null ? { stallWatch } : {}) },
   });
   // card A7 — built once, reused by BOTH the refine second pass and the
   // pipeline trace below, so neither one silently falls through the managed
@@ -422,6 +428,8 @@ export function makeSttSessionFactory(
         assembleSessionSonioxContext(settings, args.userId, appCategory, args.sourceLang),
       ));
     }
+    // A visitor without an account: the model gets a maximum length (book 22 §4.3). Nobody else has this key.
+    const trialModel = args.capUserId !== undefined ? { streamerFor: limitedForTrial(streamerFor) } : {};
     const allowance = deps.mode !== 'saas' ? undefined : reserveSessionAllowance(allowances, {
       userId: args.userId, keyId: args.integratorKeyId, roomId: getAuth(socket)?.deviceId ?? '',
       payerMs: () => deps.quota.remainingSttMs(args.userId),
@@ -471,7 +479,7 @@ export function makeSttSessionFactory(
       // what"). A correlation id is not part of that answer — it is plumbing for
       // the trace, and threading it through the arming logic would put a
       // diagnostic concern inside the decision the census polices.
-      ...(polish.armed ? { polish: { llm: polish.llm, deps: { ...polish.deps, traceId }, ...polishNeedArg(args.polishWhen, args.sourceLang, replacementRules) } } : {}), // 04 §3.3-e
+      ...(polish.armed ? { polish: { llm: polish.llm, deps: { ...polish.deps, traceId, ...trialModel, ...polishBothFor(bothInForce, polish.llm) }, ...polishNeedArg(args.polishWhen, args.sourceLang, replacementRules) } } : {}), // 04 §3.3-e
       ...(args.continuous === true ? { continuous: true } : {}), // card SEG-1 — read by the bridge's soft-segment polish gate
       // 🔴 POLISH-1 (owner, 2026-08-11) — production delivers the polish ON THE
       // FINAL again. This line said `'detached'` from 0.2.59 (7976cc3) until now,
@@ -511,7 +519,7 @@ export function makeSttSessionFactory(
       ...(!polish.armed && polish.unavailable !== undefined ? { polishUnavailable: polish.unavailable } : {}),
       ...(speculationArmed({ switchOn: speculativeOn, polishArmed: polish.armed, mode: args.mode, ...(args.continuous === true ? { continuous: true } : {}), ...(args.recoveryLeg === true ? { recoveryLeg: true } : {}), ...(args.polishWhen !== undefined ? { polishWhen: args.polishWhen } : {}) }) ? { polishSpeculative: true } : {}), // card INC-1f
       ...(polishStages === 'context' ? { polishStages: 'context' as const } : {}), // card POL-3 — armed per session by stt-session-units.ts `unitPolishFor`
-      ...(refine !== undefined ? { refine } : {}),
+      ...(refine !== undefined ? { refine: { ...refine, deps: { ...refine.deps, ...trialModel } } } : {}),
     }); } catch (error) { allowance?.abort(); throw error; }
   };
 }
@@ -552,8 +560,8 @@ export type PolishArming =
  * M6 (0.3.0): the llm_tokens VALVE now covers this path. ensureQuota('llm') is
  * checked once per session at audio:start-snapshot time; exhausted ⇒ polish is
  * disabled for THIS session (loud forensic line, STT itself untouched — the
- * valve is runaway protection at 30-40x the tier's physically producible
- * tokens, not a product gate, so it must never fail the recording). Same
+ * valve is protection against malicious use that a person speaking within his minutes
+ * never meets, book 22 §4.6, not a product gate, so it must never fail the recording). Same
  * a-switch-that-is-on-and-does-nothing-must-be-explainable stance as the refine
  * leg below. Standalone mode NOOPs inside ensureQuota, so the valve only ever
  * closes in saas. Any non-QUOTA_EXCEEDED throw FROM THE VALVE is rethrown — fail

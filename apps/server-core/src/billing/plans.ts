@@ -14,14 +14,41 @@
 //     (NR-90: pro/max prices $12/$28, llm_tokens 10M/50M, pro stt_minutes 1000;
 //     supersedes the pro/max token cells of 2026-08-27 and the pro/max prices
 //     of 2026-08-01)
+//   docs/decisions/2026-12-28-owner-plan-minutes-and-token-ceilings.md
+//     (stt_minutes 120 / 1,200 / 3,600, and a ceiling for the tokens SENT to the
+//     model; the written ceilings of NR-90 stand)
+//   docs/decisions/2026-12-28-owner-price-minutes-and-local-recognition-order.md
+//     (the prices)
 //
 // The single source of truth for every quota number. Clients consume
 // getQuota()'s returned numbers; they MUST NOT copy these constants (§8.4).
 //
-// ── owner table (CURRENT, as of 2026-09-23) ─────────────────────────────────
-//   free  $0   20 min     1M   token    2 PC / 2 phone   30 days
-//   pro   $12  1,000 min  10M  token    3 PC / ∞ phone   365 days
-//   max   $28  3,000 min  50M  token   10 PC / ∞ phone   365 days
+// ── owner table (CURRENT, as of 2026-12-28) ─────────────────────────────────
+//   free  $0           120 min    1M  written /  30M sent    2 PC / 2 phone   30 days
+//   pro   $6 a month   1,200 min  10M written / 300M sent    3 PC / ∞ phone   365 days
+//   max   $18 a month  3,600 min  50M written / 900M sent   10 PC / ∞ phone   365 days
+//
+// Prices are not enforced here; the column is for the reader. Monthly only.
+//
+// 🔴 NEITHER TOKEN NUMBER IS AN ALLOWANCE (owner 2026-12-28). They are ceilings against
+// malicious use, meant to be out of reach for a person who speaks within the minutes of the
+// plan: one who meets them is a bug report on every tier, not somebody who should upgrade.
+//   · SENT: one rule, 250,000 per included minute (LLM_TOKENS_IN_PER_MINUTE below). Every
+//     press sends the instructions and the word list again, so short presses send the most
+//     per minute: 2,000 on average and 11,700 for five-second presses with 100 words, both
+//     measured; 46,000 to 70,000 worked out, not measured, for presses of two to three
+//     seconds with 100 words, some polished twice, and a translation after each. MAIN raised it
+//     from 100,000 the same day, to keep the owner's order that everything said within the
+//     minutes gets the AI. Estimated from the prompts of a built relay, all minutes spoken one
+//     way: the heaviest pattern the reviewer could build (Solo, 100 words with 8 misheard forms
+//     each, everything translated) is about 97 % of it, one-second presses all month up to
+//     66 %, the heaviest ordinary pattern on the phone about a quarter.
+//   · WRITTEN: as set on 2026-09-23. It depends on how much was said and on nothing else,
+//     a few hundred a minute, so it does not follow the minutes.
+// Far below the ceiling an account is named once a cycle in the log, for a person to look
+// at (./account-sent-alert.ts).
+// The paragraphs below that quote other prices, other minutes or a ratio between minutes
+// and tokens are the history of earlier tables.
 //
 // ⚠️ CORRECTED 2026-09-23 (NR-90). Until then this table still read the
 // 2026-08-02 numbers ($6 / $20, 900 min, 20M / 100M tokens) under a CURRENT
@@ -119,7 +146,7 @@ export interface PlanLimits {
   stt_minutes: number;
   /** Managed LLM tokens per UTC month — enforced against OUTPUT tokens only
    *  (owner 2026-08-14; quota-guard.ts is the one enforcement read; input tokens
-   *  are recorded as reference and never accrue).
+   *  never accrue here: what is sent has {@link PlanLimits.llm_tokens_in}).
    *  ⚠️ Until 2026-08-14 this line read 「(in+out)」 and the guard summed both.
    *  The header's 30-40x headroom arithmetic was computed against that sum, so
    *  output-only enforcement only WIDENS the margin — no ceiling moved.
@@ -127,6 +154,11 @@ export interface PlanLimits {
    *  sentence can cost ~2x across providers/languages) — one more reason these
    *  ceilings are safety valves, never tightly-tuned product gates. */
   llm_tokens: number;
+  /** Managed LLM tokens SENT per cycle (instructions, word list and text): a ceiling of
+   *  its own against malicious use (owner 2026-12-28; book 22 §4.6). Reaching either of
+   *  the two ends the managed model for the cycle; they are never added up.
+   *  Not on the wire: `QuotaView.llm.limit` is the written one, as before. */
+  llm_tokens_in: number;
   /** GA-16: max registered PCs per user. 2 / 3 / 10 since 2026-08-02
    *  (docs/decisions/2026-08-02-pc-instance-limit-2-3-10.md).
    *
@@ -176,7 +208,7 @@ export interface PlanLimits {
    *
    * ⚠️ It is a SINGLE-SESSION ceiling and answers a different question from
    * {@link PlanLimits.stt_minutes}, which is the monthly budget. Free is
-   * 20 min/month against a 10 min cap — i.e. two sessions — and the product
+   * 120 min/month against a 10 min cap — i.e. twelve sessions — and the product
    * copy must state both numbers separately (owner 2026-08-29: 「最多 X 分钟，
    * 还剩 X 分钟」). Merging them into one figure is this repo's #1 defect shape.
    */
@@ -185,7 +217,7 @@ export interface PlanLimits {
 
 /** The limit keys, as data — so override validation can reject an unknown key
  *  instead of ignoring it (an ignored key IS "configured but had no effect"). */
-export const PLAN_LIMIT_KEYS = ['stt_minutes', 'llm_tokens', 'pcs', 'mobiles', 'history_days', 'continuous_minutes'] as const;
+export const PLAN_LIMIT_KEYS = ['stt_minutes', 'llm_tokens', 'llm_tokens_in', 'pcs', 'mobiles', 'history_days', 'continuous_minutes'] as const;
 export type PlanLimitKey = (typeof PLAN_LIMIT_KEYS)[number];
 
 /** 🔴 THE CENSUS BIND — this array and {@link PlanLimits} are two hand-maintained
@@ -236,7 +268,7 @@ export type _PlanLimitKeyCensus = _Assert<
  *  two checks answering "can this dimension be ∞" is exactly one too many, and the
  *  operator would read the wrong one. It fails HERE, by name.
  *
- *  The other three are metered spend or a retention window: an infinite fair
+ *  The others are metered spend or a retention window: an infinite fair
  *  line is the "unlimited" escape the mock-billing design explicitly forbade, and an
  *  infinite retention window would make retention.ts compute a NaN cutoff. */
 const INFINITY_ALLOWED: ReadonlySet<PlanLimitKey> = new Set<PlanLimitKey>(['mobiles']);
@@ -258,6 +290,12 @@ const PAID_PLANS: readonly Plan[] = ['pro', 'max'];
  *  of coupling this repo pays for later. Stated here, as its own fact. */
 const PLAN_LADDER: readonly Plan[] = ['free', 'pro', 'max'];
 
+/** What may be SENT to the managed model for every included minute, on every tier (MAIN
+ *  2026-12-28). The account behind the website trial has its own (./trial-payer-limits.ts). The literals below are written out because a reader and the
+ *  `plan-limit-copy` lint read them; test/plan-limits.test.ts holds them to the rule, and
+ *  {@link resolvePlanLimits} applies it when a deployment changes the minutes. */
+export const LLM_TOKENS_IN_PER_MINUTE = 250_000;
+
 /** Compiled-in DEFAULTS — 「what ships in the box」.
  *  ⚠️ NOT necessarily the effective numbers: a deployment may override any cell
  *  (FLOWMIC_PLAN_LIMITS). Read the EFFECTIVE table through planLimits(plan) or
@@ -269,13 +307,17 @@ export const PLAN_LIMITS: Readonly<Record<Plan, Readonly<PlanLimits>>> = {
     // of an open-registration launch. "Only rises, never falls" forbids lowering it later but
     // permits raising, so starting tight and widening on real signup data is the
     // one-way door taken in the safe direction (B12 §7).
-    stt_minutes: 20,
+    // owner 2026-12-28: 20 → 120, and a ceiling for what is sent
+    // (docs/decisions/2026-12-28-owner-plan-minutes-and-token-ceilings.md)
+    stt_minutes: 120,
     llm_tokens: 1_000_000,
+    llm_tokens_in: 30_000_000,
     pcs: 2,
     mobiles: 2,
     history_days: 30,
-    // owner 2026-08-29: the free taste. 10 min against a 20 min monthly budget is
-    // exactly two sessions, which is the shape owner chose knowingly.
+    // owner 2026-08-29: the free taste. 10 min against the 20 min monthly budget of
+    // that day was exactly two sessions, which is the shape owner chose knowingly.
+    // The budget is 120 since 2026-12-28; this cell did not move.
     continuous_minutes: 10,
   },
   pro: {
@@ -284,11 +326,14 @@ export const PLAN_LIMITS: Readonly<Record<Plan, Readonly<PlanLimits>>> = {
     // 900→60 re-cut of 2026-08-01 was the one allowed CUT (zero paying users),
     // and 60→900 on 2026-08-02 restores it in the always-permitted direction.
     // owner 2026-09-23: 900 → 1000 (docs/decisions/2026-09-23-owner-nr89-nr90-unshelve-price-and-token-caps.md §1-5)
-    stt_minutes: 1000,
+    // owner 2026-12-28: 1000 → 1200, and a ceiling for what is sent
+    // (docs/decisions/2026-12-28-owner-plan-minutes-and-token-ceilings.md)
+    stt_minutes: 1_200,
     // owner 2026-08-27: 20M → 5M (docs/decisions/2026-08-27-owner-quota-
     // gauge-and-token-caps.md). See the header for what this ratio now means.
     // owner 2026-09-23: 5M → 10M (docs/decisions/2026-09-23-owner-nr89-nr90-unshelve-price-and-token-caps.md)
     llm_tokens: 10_000_000,
+    llm_tokens_in: 300_000_000,
     // owner 2026-08-02: 2/3/10. NOT identical to max — the ONE dimension where
     // paid tiers may differ beyond metered spend (header: 「THE ONE EXCEPTION」).
     pcs: 3,
@@ -296,15 +341,18 @@ export const PLAN_LIMITS: Readonly<Record<Plan, Readonly<PlanLimits>>> = {
     history_days: 365,
     // owner 2026-08-29. Identical to max on purpose: this dimension is a session
     // ceiling, not metered spend, so the pro/max difference lives in
-    // stt_minutes (1000 vs 3000), not here.
+    // stt_minutes (1200 vs 3600), not here.
     continuous_minutes: 30,
   },
   max: {
-    stt_minutes: 3_000,
+    // owner 2026-12-28: 3000 → 3600, and a ceiling for what is sent
+    // (docs/decisions/2026-12-28-owner-plan-minutes-and-token-ceilings.md)
+    stt_minutes: 3_600,
     // owner 2026-08-27: 100M → 15M (docs/decisions/2026-08-27-owner-quota-
     // gauge-and-token-caps.md). See the header for what this ratio now means.
     // owner 2026-09-23: 15M → 50M (docs/decisions/2026-09-23-owner-nr89-nr90-unshelve-price-and-token-caps.md)
     llm_tokens: 50_000_000,
+    llm_tokens_in: 900_000_000,
     // owner 2026-08-02: "an individual generally won't need 10 machine instances;
     // if they do, it's basically certainly an enterprise use case" ⇒ past
     // this, the answer is MORE SUBSCRIPTIONS, not a bigger number here. That is
@@ -452,6 +500,12 @@ export function resolvePlanLimits(overrides?: unknown): Record<Plan, PlanLimits>
         throw new PlanLimitsConfigError(`${planKey} names unknown limit "${rawKey}" (known: ${PLAN_LIMIT_KEYS.join('|')})`);
       }
       table[planKey][key] = coerceCell(planKey, key, rawValue);
+    }
+    // Other minutes and no word on what may be sent ⇒ that follows the new minutes (book 22
+    // §4.1), or the ceiling would belong to other minutes. No other cell moves another.
+    // After the loop, so that the order of the keys does not matter.
+    if (Object.hasOwn(cells, 'stt_minutes') && !Object.hasOwn(cells, 'llm_tokens_in')) {
+      table[planKey].llm_tokens_in = table[planKey].stt_minutes * LLM_TOKENS_IN_PER_MINUTE;
     }
   }
   assertNoCapabilityWall(table);

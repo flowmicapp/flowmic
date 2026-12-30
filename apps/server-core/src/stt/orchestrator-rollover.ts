@@ -335,7 +335,7 @@ export async function flushAndCloseLegForSilence(host: RolloverHost): Promise<vo
   const endsRow = host.continuous && !refused && !(host.flushErrored && result.text === '') && !host.terminalizing
     && continuousSilenceCutAllowed(boundaryMs - host.segmentStartMs, result.text);
   logCutIfFlushed({ kind: 'hangup', idle_trigger: host.idleTrigger(), reason: endsRow ? 'pause' : null, segment_idx: host.currentSegmentIdx, boundary_seq: boundary.seq, replayed_ms: null,
-    ...(endsRow && !host.terminated ? seamOpenLogField(result.text, 'pause', host.legFinalsOnlyAtFlush, result.language) : {}) }, host.lastFlush, sinceMs); // card RC-6; SEAM-2 seam_open, only when the row is emitted below
+    ...(endsRow && !host.terminated ? seamOpenLogField(result.text, 'pause', host.legFinalsOnlyAtFlush, result.language, result.closing_stop_doubted) : {}) }, host.lastFlush, sinceMs); // card RC-6; SEAM-2 seam_open, only when the row is emitted below
   if (host.terminated) { host.retiringFloorSeq = null; return; } // RC-A: no leg will be replayed
   if (refused) host.noteFlushRefused(timedOut); // NR-50: `result.text` is '' by refusal — say so before banking it
   if (endsRow) endRowAtSilence(host, result, boundaryMs);

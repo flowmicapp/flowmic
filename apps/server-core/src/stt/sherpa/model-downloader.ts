@@ -35,8 +35,9 @@
 // silent 229 MB fetch.
 
 import { log } from '../../log';
+import { errorPlace } from '../../obs/no-text';
 import {
-  fetchSherpaModel, isModelComplete, ModelFetchCancelled,
+  bytesMissing, fetchSherpaModel, isModelComplete, LEGACY_ARCHIVE, ModelFetchCancelled,
   type ModelFetchEvent,
 } from './model-fetch';
 import {
@@ -45,11 +46,15 @@ import {
   type ModelStatusError, type ModelStatusSnapshot,
 } from './model-status';
 import {
-  SHERPA_MODEL_FILES, SHERPA_PER_FILE_SOURCES, SHERPA_GITHUB_TARBALL, SHERPA_REPO,
+  SHERPA_MODEL_FILES, SHERPA_PER_FILE_SOURCES, SHERPA_REPO,
   resolveModelDir,
   type ModelFile, type ModelSource,
 } from './model-manifest';
-import { isLoadableThisPhase, type CatalogModel } from './model-catalog';
+import type { CatalogModel, ModelArchive } from './model-catalog';
+import { archiveBytesOnDisk } from './model-archive';
+import { dropCheckRecord, flushFiles } from './model-check-record';
+import { readAhead, type ReadAhead } from './model-read-ahead';
+import { SPARE_BYTES, type freeBytesAt } from './model-part';
 import { dirSizeBytes } from './model-delete';
 
 export type { ModelStatusSnapshot, ModelState } from './model-status';
@@ -70,16 +75,16 @@ export interface SherpaModelControllerOptions {
    *  only `model`; each seam overrides the row's own value. */
   files?: readonly ModelFile[];
   sources?: readonly ModelSource[];
-  tarballUrl?: string;
-  tarballRoot?: string;
+  archive?: ModelArchive;
+  freeAt?: typeof freeBytesAt;
 }
 
-/** Thrown by [SherpaModelController.start]/[ensure] for a streaming row —
- *  phase A can neither download nor open one (LM-CAT §5). Named so the http
- *  route can answer its own reason string instead of matching prose. */
+/** Thrown by [SherpaModelController.start]/[ensure] for a row that lists no
+ *  files. Named so the http route can answer its own reason string instead of
+ *  matching prose. */
 export class ModelNotDownloadableError extends Error {
   constructor(readonly modelId: string) {
-    super(`'${modelId}' is a streaming pack; this version cannot download or open it yet (LM-CAT phase D)`);
+    super(`'${modelId}' lists no files, so there is nothing to download or check`);
     this.name = 'ModelNotDownloadableError';
   }
 }
@@ -90,6 +95,8 @@ export class ModelNotDownloadableError extends Error {
 export class SherpaModelController {
   private inFlight: Promise<void> | null = null;
   private abort: AbortController | null = null;
+  /** Reads the files into the file cache while the engine loads them. */
+  private ahead: ReadAhead | null = null;
   private cancelling = false;
   private lastError: ModelStatusError | null = null;
   /** The in-flight attempt's narrative facts — the ones the disk cannot state.
@@ -105,8 +112,10 @@ export class SherpaModelController {
   private readonly rate = new RateSampler();
   private readonly files: readonly ModelFile[];
   private readonly sources: readonly ModelSource[];
-  private readonly tarballUrl: string;
-  private readonly tarballRoot: string | undefined;
+  private readonly archive: ModelArchive;
+  /** This pack exists only as an archive: its size and progress are the
+   *  archive's until it is installed (06 §3.1 ⑨). */
+  private readonly archiveOnly: boolean;
   /** The id every snapshot names. The row's when one was given, else the
    *  legacy SenseVoice id. */
   readonly modelId: string;
@@ -121,34 +130,60 @@ export class SherpaModelController {
    *  the one worth telling the user about (see pickReportableError). Reset per
    *  attempt so a previous run's reasons cannot leak into this one's verdict. */
   private attemptErrors: ModelStatusError[] = [];
+  /** What to do when THIS attempt ends with a verified model — see [start]. */
+  private installedHooks: (() => void)[] = [];
 
   constructor(readonly dir: string, private readonly opts: SherpaModelControllerOptions = {}) {
     this.model = opts.model ?? null;
     this.modelId = opts.model?.model_id ?? SHERPA_REPO;
     this.files = opts.files ?? opts.model?.files ?? SHERPA_MODEL_FILES;
     this.sources = opts.sources ?? opts.model?.sources ?? SHERPA_PER_FILE_SOURCES;
-    this.tarballUrl = opts.tarballUrl ?? opts.model?.tarball?.url ?? SHERPA_GITHUB_TARBALL;
-    this.tarballRoot = opts.tarballRoot ?? opts.model?.tarball?.root;
+    this.archive = opts.archive ?? opts.model?.tarball ?? LEGACY_ARCHIVE;
+    this.archiveOnly = this.sources.length === 0;
     this.cache = new ModelVerificationCache(this.files);
   }
 
-  /** May this controller fetch/open at all this phase? False only for
-   *  streaming rows — one predicate shared with the resolver and the load
-   *  door so the three cannot drift (see isLoadableThisPhase). */
+  /** False only for a row without files, whose (empty) manifest would be
+   *  vacuously complete. */
   get downloadable(): boolean {
-    return this.model === null || isLoadableThisPhase(this.model);
+    return this.files.length > 0;
   }
 
   /**
    * Is the model on disk and integrity-verified, without claiming a download?
-   * The resolver's readiness rung. Streaming rows are NEVER ready — their
-   * (deliberately empty) manifest would be vacuously complete, and `ready`
-   * promises the engine can open the pack, which this phase cannot.
+   * The resolver's readiness rung.
    */
   async isReady(): Promise<boolean> {
     if (this.inFlight) return false;
     if (!this.downloadable) return false;
     return this.cache.verifyComplete(this.dir);
+  }
+
+  /**
+   * Somebody was about to load the pack and found its word list wrong, or it did
+   * not load (06 §3.1 ②). The files are read in full before anybody hears
+   * `ready` again. Files that turn out right after all are simply `ready`; with
+   * wrong ones the card says what it says after a download that arrived damaged:
+   * try again.
+   */
+  noteDamaged(why = 'the word list is not the one the catalog names'): void {
+    this.ahead?.stop();
+    if (this.inFlight) return; // a download is replacing them right now
+    this.cache.distrust(this.dir);
+    this.lastError = { code: 'MODEL_INTEGRITY_MISMATCH', message: why };
+  }
+
+  /** The pack is about to be loaded: until [loadEnded] the next start of the app
+   *  would read its files in full, because a load can take the process with it. */
+  loadBegins(): void {
+    dropCheckRecord(this.dir);
+    this.ahead = readAhead(this.dir, this.files);
+  }
+
+  /** It loaded. Files we have not read ourselves are not noted. */
+  loadEnded(): void {
+    this.ahead?.stop();
+    if (this.cache.cachedVerdict(this.dir) === true) this.cache.noteChecked(this.dir);
   }
 
   /**
@@ -178,14 +213,21 @@ export class SherpaModelController {
    * overlooked.
    */
   async snapshot(verify = false): Promise<ModelStatusSnapshot> {
-    const facts = readDiskFacts(this.dir, this.files);
     const downloading = this.inFlight !== null;
+    let facts = readDiskFacts(this.dir, this.files);
+    let total = declaredTotalBytes(this.files);
+    const archiveBytes = this.archiveOnly ? archiveBytesOnDisk(this.dir, this.archive) : 0;
+    if (this.archiveOnly && this.archive.size !== undefined && (downloading || facts.files_done < facts.files_total)) {
+      // Counted in the archive's bytes. Once it is unpacked the part file is
+      // gone and the files are not checked yet: that is all of it, not zero.
+      total = this.archive.size;
+      const unpacked = downloading && facts.files_done === facts.files_total;
+      facts = { ...facts, bytes_done: unpacked ? total : archiveBytes, parts_present: archiveBytes > 0 ? 1 : 0 };
+    }
     if (downloading) this.rate.observe(facts.bytes_done, Date.now());
     // NOT verified while downloading: `downloading` is decided first (§3), so
     // the answer would not be read — and hashing 229 MB on a 1 Hz poll during
     // the very download that is writing those bytes is both wasted and wrong.
-    // Streaming rows are never `ready` (see [isReady]) — their empty manifest
-    // would pass vacuously and `ready` would promise a load this phase refuses.
     const complete = downloading || !this.downloadable
       ? false
       : await this.cache.verifyComplete(this.dir, verify);
@@ -195,7 +237,7 @@ export class SherpaModelController {
       model_id: this.modelId,
       dir: this.dir,
       bytes_done: facts.bytes_done,
-      bytes_total: declaredTotalBytes(this.files),
+      bytes_total: total,
       files_done: facts.files_done,
       files_total: facts.files_total,
       current_file: downloading ? this.current.file : null,
@@ -224,16 +266,28 @@ export class SherpaModelController {
    * awaits anything, because two POSTs arriving in the same tick would both
    * pass an `if (this.inFlight)` written after an `await` — a single-flight
    * that is only single when nobody is in a hurry.
+   *
+   * `onInstalled` runs once the files are complete and verified, and BEFORE any
+   * snapshot can say `ready`; never after a failure or a cancel. It is how
+   * "use this model for this language" waits for the model to exist
+   * (06 §3.1 ③).
    */
-  async start(): Promise<ModelStatusSnapshot> {
+  async start(onInstalled?: () => void): Promise<ModelStatusSnapshot> {
     if (!this.downloadable) throw new ModelNotDownloadableError(this.modelId);
-    if (this.inFlight) return this.snapshot();
+    if (this.inFlight) {
+      if (onInstalled) this.installedHooks.push(onInstalled);
+      return this.snapshot();
+    }
     // Cheap (stat-only) reading of the memo: when we already KNOW the files are
     // right, do not claim a download just to abandon it a microtask later —
     // that would make one poll report `downloading` for a model that is ready.
     // `null` means "not known without reading 229 MB", and then run() decides.
-    if (this.cache.cachedVerdict(this.dir) === true) return this.snapshot();
+    if (this.cache.cachedVerdict(this.dir) === true) {
+      onInstalled?.();
+      return this.snapshot();
+    }
     this.claim();
+    if (onInstalled) this.installedHooks.push(onInstalled);
     return this.snapshot();
   }
 
@@ -290,6 +344,7 @@ export class SherpaModelController {
     this.lastError = null;
     this.lastFailure = null;
     this.attemptErrors = [];
+    this.installedHooks = [];
     this.current = { file: null, source: null, resumed_from: 0 };
     this.rate.reset();
     this.inFlight = this.run(abort.signal);
@@ -298,16 +353,26 @@ export class SherpaModelController {
   /** Never rejects: the outcome is recorded, not thrown, because the only
    *  caller that can act on a throw is [ensure] and it reads `lastFailure`. */
   private async run(signal: AbortSignal): Promise<void> {
+    let checked = false;
+    let onDisk = false;
     try {
-      if (await this.cache.verifyComplete(this.dir)) return; // already right; no network
+      if (await this.cache.verifyComplete(this.dir)) { // already right; no network
+        this.runInstalledHooks();
+        return;
+      }
       await fetchSherpaModel(this.dir, {
         onEvent: (e) => this.onEvent(e),
         signal,
         files: this.files,
         sources: this.sources,
-        tarballUrl: this.tarballUrl,
-        ...(this.tarballRoot ? { tarballRoot: this.tarballRoot } : {}),
+        archive: this.archive,
+        ...(this.opts.freeAt ? { freeAt: this.opts.freeAt } : {}),
       });
+      checked = true; // it ends with a check of every file
+      const since = Date.now();
+      onDisk = await flushFiles(this.dir, this.files);
+      log.info('sherpa model: download written to the disk', { model_id: this.modelId, ok: onDisk, ms: Date.now() - since });
+      this.runInstalledHooks();
     } catch (err) {
       if (err instanceof ModelFetchCancelled || this.cancelling) {
         // A cancel is not a failure and must not leave one behind: the next
@@ -317,7 +382,8 @@ export class SherpaModelController {
         // The failure that ENDED the attempt is only a candidate — it is the
         // last source's, and a failover's last source is rarely the one that
         // explains what the user should do next.
-        this.lastError = pickReportableError([...this.attemptErrors, classifyDownloadError(err)]);
+        const reported = pickReportableError([...this.attemptErrors, classifyDownloadError(err)]);
+        this.lastError = reported?.code === 'MODEL_DISK_FULL' ? { ...reported, needed_bytes: this.spaceNeeded() } : reported;
         this.lastFailure = err;
         log.warn('sherpa model: download failed', {
           dir: this.dir,
@@ -336,6 +402,27 @@ export class SherpaModelController {
       // The bytes on disk changed (or may have); the memo must not answer from
       // before the download.
       this.cache.invalidate();
+      if (checked) this.cache.noteChecked(this.dir, onDisk);
+    }
+  }
+
+  /** Free space the rest of this pack takes: what is still to come, and for a
+   *  pack that comes as an archive the unpacked files on top. */
+  private spaceNeeded(): number {
+    const archiveRest = this.archiveOnly
+      ? Math.max(0, (this.archive.size ?? 0) - archiveBytesOnDisk(this.dir, this.archive)) : 0;
+    return archiveRest + bytesMissing(this.dir, this.files) + SPARE_BYTES;
+  }
+
+  /** A hook that throws (a read-only settings directory) must not turn a good
+   *  download into a failed one. */
+  private runInstalledHooks(): void {
+    for (const hook of this.installedHooks) {
+      try {
+        hook();
+      } catch (err) {
+        log.warn('sherpa model: installed, but recording the choice failed', { model_id: this.modelId, message: errorPlace(err) });
+      }
     }
   }
 
@@ -377,16 +464,20 @@ export class SherpaModelController {
         break;
       case 'archive-start':
         // The archive fetches every file at once, so there is no current FILE.
-        // `source` naming the archive is what tells the interface that
-        // `bytes_done` cannot move for a while: the tarball lands in a temp dir
-        // and only becomes model bytes at the end. Reporting the archive's own
-        // byte count as `bytes_done` was rejected — it is measured against a
-        // compressed whole, so it would answer a different question with the
-        // same field, and the progress bar would jump backwards on the last step.
+        // As a FALLBACK (the per-file sources failed) `source` naming it is
+        // what tells the interface that `bytes_done` cannot move for a while:
+        // it counts files, and mixing in compressed bytes would make the bar
+        // jump. Where the archive is the only source, [snapshot] counts in its
+        // bytes from the start, so there is nothing to mix.
         this.current = { file: null, source: e.source, resumed_from: 0 };
         break;
-      case 'source-failed':
-      case 'per-file-exhausted': {
+      case 'archive-resumed':
+        this.current = { ...this.current, resumed_from: e.resumed_from_bytes };
+        break;
+      case 'per-file-exhausted':
+        if (this.archiveOnly) break; // there was no per-file source to fail
+      // falls through
+      case 'source-failed': {
         // Collected, not just logged: a failure the failover walks past is
         // still evidence about what went wrong. `per-file-exhausted` repeats
         // the last `source-failed`; the duplicate is harmless because the pick

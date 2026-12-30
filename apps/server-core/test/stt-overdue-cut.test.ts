@@ -22,7 +22,7 @@ import { STT_CUT_EVENT } from '../src/stt/cut-log';
 import { STT_REPLAY_SHORT_EVENT } from '../src/stt/orchestrator-replay';
 import { AudioSession } from '../src/stt/audio/session';
 import { SttEngineOrchestrator } from '../src/stt/orchestrator-core';
-import type { SttEngine, EngineState } from '../src/stt/engines/base';
+import { SttEngineError, type SttEngine, type EngineState } from '../src/stt/engines/base';
 import { LegFacts } from '../src/stt/leg-facts';
 import { OverdueCut } from '../src/stt/overdue-cut';
 
@@ -77,9 +77,10 @@ class WordLeg extends EventEmitter implements SttEngine {
   private readonly heard: number[] = []; // seqs, in the order handed over = this leg's clock
   private cutoff: number | null = null;
   private finalSent = 0;
-  constructor(private readonly words: readonly Word[]) { super(); }
+  constructor(private readonly words: readonly Word[], private readonly refused = false) { super(); }
   get state(): EngineState { return this._state; }
-  async open(): Promise<void> { this._state = 'open'; }
+  async open(): Promise<void> { if (this.refused) throw new Error('connect refused'); this._state = 'open'; }
+  drop(): void { this._state = 'failed'; this.emit('error', new SttEngineError('STT_ENGINE_TIMEOUT', 'the line is gone', true)); }
   limitFinalTo(legMs: number | null): void { this.cutoff = legMs; }
   /** Where stream time [t] sits in this leg's clock, or null if its chunk was not handed over. */
   private legPos(t: number): number | null {
@@ -118,12 +119,13 @@ class WordLeg extends EventEmitter implements SttEngine {
 }
 
 interface Row { text: string; is_segment: boolean; atMs: number }
-interface Run { rows: Row[]; all: string; cuts: Record<string, unknown>[]; shorts: Record<string, unknown>[] }
+interface Run { rows: Row[]; all: string; cuts: Record<string, unknown>[]; shorts: Record<string, unknown>[]; errors: string[] }
 
 afterEach(() => { vi.restoreAllMocks(); });
 
-/** [graceMs] — card RC-J: the leg rotates every `30 s + graceMs` (cadence phase 2); out of reach by default. */
-async function run(words: readonly Word[], untilMs: number, graceMs = 600_000): Promise<Run> {
+/** [graceMs] — card RC-J: the leg rotates every `30 s + graceMs` (cadence phase 2); out of reach by default.
+ *  [down] — card NR-443: the leg drops at `from`, and every dial before `to` is refused. */
+async function run(words: readonly Word[], untilMs: number, graceMs = 600_000, down?: { from: number; to: number }): Promise<Run> {
   const cuts: Record<string, unknown>[] = [];
   const shorts: Record<string, unknown>[] = [];
   vi.spyOn(log, 'info').mockImplementation((msg: string, fields?: Record<string, unknown>) => { if (msg === STT_CUT_EVENT) cuts.push(fields ?? {}); });
@@ -131,8 +133,10 @@ async function run(words: readonly Word[], untilMs: number, graceMs = 600_000): 
   const clock = new FakeClock();
   const session = new AudioSession({ now: clock.nowFn, setTimeoutFn: clock.setTimeout, clearTimeoutFn: clock.clearTimeout, hardLimitMs: 600_000 });
   session.start();
+  let current: WordLeg | null = null;
   const orch = new SttEngineOrchestrator(session, () => {
-    const leg = new WordLeg(words);
+    const leg = new WordLeg(words, down !== undefined && clock.now >= down.from && clock.now < down.to);
+    current = leg;
     leg.on('flush-wait', (r: () => void) => { clock.setTimeout(r, FLUSH_MS); });
     return leg;
   }, {
@@ -141,20 +145,22 @@ async function run(words: readonly Word[], untilMs: number, graceMs = 600_000): 
     // card RC-J passes a grace that rotates it just before the arm, on purpose.
     softSegmentMs: 30_000, softSegmentGraceMs: graceMs, engineFlushTimeoutMs: 3_000,
   });
-  const rows: Row[] = [];
+  const rows: Row[] = []; const errors: string[] = [];
   orch.on('final', (f: { text: string; is_segment: boolean }) => rows.push({ text: f.text, is_segment: f.is_segment, atMs: clock.now }));
-  orch.on('error', () => { /* listener mandatory */ });
+  orch.on('error', (e: { code: string }) => { errors.push(e.code); });
+  orch.segmentNotTranscribedDeclared = down !== undefined;
   await orch.start({ language: 'zh', mode: 'realtime' });
   for (let seq = 0; seq * CHUNK_MS < untilMs; seq++) {
     const payload = Buffer.alloc(CHUNK_MS * 32);
     payload.writeUInt32LE(seq, 0);
+    if (clock.now === down?.from) (current as WordLeg | null)?.drop();
     orch.pushChunk({ seq, ts_ms: clock.now, payload });
     await clock.advance(CHUNK_MS);
   }
   const stopped = orch.stop();
   await clock.advance(5_000);
   await stopped;
-  return { rows, all: rows.map((r) => r.text).join(''), cuts, shorts };
+  return { rows, all: rows.map((r) => r.text).join(''), cuts, shorts, errors };
 }
 
 const said = (words: readonly Word[], untilMs: number): string => words.filter((w) => w.e <= untilMs).map(tok).join('');
@@ -192,6 +198,27 @@ describe('RC-4 follow-up — the overdue arm', () => {
     // …and nothing is lost or duplicated across the cut.
     expect(r.all).toBe(said(words, 126_000));
     expect(r.shorts).toEqual([]); // card RC-J (the hold)
+  });
+});
+
+describe('NR-443 — a gap that was found is cut later than it was found', () => {
+  // The leg drops at 2 s and the service is back at 92 s, so every 30 s deadline up to 90 s runs out with no leg
+  // attached and starts over: the row is not due before 120 s. The row is past 90 s, so the only wide gap, at 98 s, is
+  // found as soon as its right word is final (about 103 s) and then waits. By 120 s the next leg is owed 22 s of
+  // audio from that gap, far more than the 5 s window, and nothing but the hold keeps it.
+  it('🔴 the audio from the gap on is still there 17 s later: every word once, and nothing to say', async () => {
+    const w0 = speech(130_000);
+    const at = w0.findIndex((w) => w.e >= 98_000);
+    const words = speech(130_000, new Map([[at, 700]]));
+    const r = await run(words, 130_000, 600_000, { from: 2_000, to: 92_000 });
+    const cut = r.cuts.find((c) => c.reason === 'overdue');
+    expect(cut, 'precondition: the row was cut at that gap').toBeDefined();
+    const row = r.rows.find((x) => x.is_segment)!;
+    expect(row.text.endsWith(tok(words[at]!))).toBe(true);
+    expect(row.atMs, 'precondition: long after the gap was found').toBeGreaterThan(115_000);
+    expect(r.shorts).toEqual([]);
+    expect(r.all).toBe(said(words, 130_000));
+    expect(r.errors).toEqual([]);
   });
 });
 

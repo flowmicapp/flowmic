@@ -10,9 +10,10 @@
 //   wider than a third, even with room overall.
 // ② The PC key group's edge label printed 「P」 over 「C」: the vertical CJK stack
 //   was chosen on the label's LENGTH (≤ 2), and 「PC」 is two characters too.
-// Fix = `_modePolicyRowRouted` (chat_flow_composer.dart) bills both sides and
-// lets the chip give way; `ModeSegmentedControl` shares its room by each
-// word's width; `_groupLabel` (compose_band.dart) stacks only CJK.
+// Fix = row 1 bills both sides before it chooses an arrangement (today
+// `mode_policy_row.dart`: one line while everything fits whole, a second line
+// otherwise); `_groupLabel` (compose_band.dart) stacks only CJK. The same row
+// under every width, mode and send policy: mode_row_never_cuts_a_word_test.dart.
 //
 // ── The ruler, and what it cannot prove ─────────────────────────────────────
 // `flutter_test` paints with a square test face (every glyph one em wide). For
@@ -346,14 +347,6 @@ void main() {
           );
           final Rect chip = tester.getRect(_policy);
           final double segY = tester.getCenter(_segment(FlowMode.realtime)).dy;
-          final String face =
-              tester
-                      .renderObject<RenderParagraph>(chipText)
-                      .text
-                      .toPlainText() ==
-                  '⇄'
-              ? 'glyph-only'
-              : 'full';
           final String line = (chip.center.dy - segY).abs() < 8
               ? 'same line'
               : 'own line';
@@ -372,11 +365,17 @@ void main() {
                 t,
           ];
           final Finder control = find.byType(ModeSegmentedControl);
-          final double bill = ModeSegmentedControl.naturalWidth(
-            tester.element(control),
-            strings,
-            c.mode,
-          );
+          // At the side padding this cell's arrangement gave the words.
+          final double bill =
+              ModeSegmentedControl.tightWidth(
+                tester.element(control),
+                strings,
+                c.mode,
+              ) +
+              2 *
+                  kModeOrder.length *
+                  (tester.widget<ModeSegmentedControl>(control).sidePadding -
+                      ModeSegmentedControl.sidePaddingFor(0));
           // How much room the chosen arrangement has left over — the 「tight」
           // column of the card report. Same line: the gap between what the
           // segments need and the chip; own line: the row minus the segments.
@@ -388,7 +387,7 @@ void main() {
           print(
             'ROW1 $cell: modesClipped='
             '${clippedModes.isEmpty ? '-' : clippedModes.join('|')} '
-            'pcLines=${tops.length} chip=$face/$line '
+            'pcLines=${tops.length} chip=$line '
             'slack=${slack.toStringAsFixed(1)}dp '
             'keysClipped=${clippedKeys.isEmpty ? '-' : clippedKeys.join('|')}',
           );
@@ -428,10 +427,10 @@ void main() {
           }
 
           // Paint vs bill: the row's decision is only as good as
-          // `naturalWidth`, so pin that it equals what the laid-out control
+          // `tightWidth`, so pin that it equals what the laid-out control
           // itself says it needs (the AiActionRow.labelledRowWidth idiom).
-          // ⚠️ Not the control's painted SIZE: its pill is a Container with
-          // `alignment:`, so it stretches to whatever the row hands it.
+          // ⚠️ Not the control's painted SIZE: its pill takes whatever width
+          // the row hands it.
           final double needs = tester
               .renderObject<RenderBox>(control)
               .getMaxIntrinsicWidth(double.infinity);
@@ -439,7 +438,7 @@ void main() {
             (needs - bill).abs(),
             lessThan(0.5),
             reason:
-                '$cell: naturalWidth $bill vs the control\'s own '
+                '$cell: tightWidth $bill vs the control\'s own '
                 'intrinsic width $needs',
           );
 
@@ -450,8 +449,7 @@ void main() {
 
           // 0.2.65's promise, moved here from compose_three_row_layout_test.dart
           // (it could only hold under Ahem by clipping the words): EN keeps
-          // row 1 on ONE line up to the default rung — the chip gives its
-          // word before the row gives a line.
+          // row 1 on ONE line up to the default rung, every word of it whole.
           if (locale == AppLocale.en && rung.factor <= 1.0) {
             expect(line, 'same line', reason: '$cell: chip left row 1');
           }
@@ -472,6 +470,100 @@ void main() {
           c.session.debugStopIdlePresencePoll();
         },
       );
+    }
+  }
+
+  // ── a key word is never broken inside (2026-12-29) ─────────────────────────
+  // At 320dp the keys read 「Очистит / ь」, 「Отменит / ь」, 「Backspa / ce」: the
+  // label may take two lines and nothing said the turn had to fall between
+  // words. Han and kana may turn anywhere (that is how they are written).
+  // Reverse control (measured, restored): with `DockKeyLabel` drawing the plain
+  // `Text` it replaced, 36 of the 90 cells below are red; at the default rung
+  // en, es, de and ru at 320dp, and none under a real face at 360dp.
+  final RegExp turnsAnywhere = RegExp('[\u3040-\u30ff\u3400-\u9fff]');
+  for (final double width in <double>[320, 360]) {
+    for (final AppTextScale rung in AppTextScale.values) {
+      for (final AppLocale locale in AppLocale.values) {
+        final String cell = '${width.toInt()}dp ${rung.name} ${locale.name}';
+        testWidgets('$cell: no key word is broken inside', (
+          WidgetTester tester,
+        ) async {
+          final ChatController c = await _pumpChat(
+            tester,
+            locale: locale,
+            rung: rung,
+            width: width,
+          );
+          expect(tester.takeException(), isNull, reason: '$cell: overflow');
+          final List<String> broken = <String>[];
+          final List<String> sizes = <String>[];
+          for (final String k in <String>[
+            'clear',
+            'backspace',
+            'undo',
+            'enter',
+          ]) {
+            final Finder label = find.byKey(
+              ValueKey<String>('compose.ctrl.$k.label'),
+            );
+            expect(_clippedText(tester, label), isNull, reason: '$cell $k');
+            final RenderParagraph p = tester.renderObject<RenderParagraph>(
+              label,
+            );
+            final String text = p.text.toPlainText();
+            final double size = p.text.style!.fontSize!;
+            final double room = tester
+                .getSize(
+                  find
+                      .ancestor(of: label, matching: find.byType(LayoutBuilder))
+                      .first,
+                )
+                .width;
+            sizes.add(
+              '${text.replaceAll('\n', '/')} ${size.toStringAsFixed(1)}',
+            );
+            // Kana that needs a third line is the one case the loop below does
+            // not see (ja 「バックスペース」, 320dp at the largest rung).
+            bool shrinkWasNeeded =
+                locale == AppLocale.ja && width == 320 && rung.factor > 1.2;
+            int at = 0;
+            for (final String word in text.split(RegExp(r'\s'))) {
+              final int start = at;
+              at += word.length + 1;
+              if (turnsAnywhere.hasMatch(word)) continue;
+              final Set<double> tops = <double>{
+                for (final TextBox b in p.getBoxesForSelection(
+                  TextSelection(
+                    baseOffset: start,
+                    extentOffset: start + word.length,
+                  ),
+                ))
+                  b.top.roundToDouble(),
+              };
+              if (tops.length > 1) broken.add(word);
+              final TextPainter full = TextPainter(
+                text: TextSpan(
+                  text: word,
+                  style: p.text.style!.copyWith(fontSize: 10),
+                ),
+                textDirection: TextDirection.ltr,
+                textScaler: p.textScaler,
+              )..layout();
+              if (full.width > room) shrinkWasNeeded = true;
+              full.dispose();
+            }
+            // The other half of the promise: where the word has room, the
+            // letters are the size they always were.
+            if (!shrinkWasNeeded) {
+              expect(size, 10, reason: '$cell: 「$text」 shrank for nothing');
+            }
+          }
+          // ignore: avoid_print
+          print('KEYS $cell: ${sizes.join(' | ')}');
+          expect(broken, isEmpty, reason: '$cell: ${broken.join(' | ')}');
+          c.session.debugStopIdlePresencePoll();
+        });
+      }
     }
   }
 }

@@ -45,6 +45,7 @@ import { log } from '../log';
 import { errorPlace } from '../obs/no-text';
 import { guardFamily } from '../obs/polish-telemetry';
 import { checkMeaningPreserved } from './stt-polish-guard';
+import { POLISH_ANSWER_MAX_CHARS, POLISH_MAX_CHARS, TOO_LONG } from './polish-limits';
 import { protectedTermDrift, stripWrapping, RULE_DATA_BOUNDARY } from './stt-polish';
 import { refinedTextOrNull } from './stt-refine';
 import { trace, traceEnabled, tracedList, tracedText } from '../trace/pipeline-trace';
@@ -209,6 +210,10 @@ export async function refineFinalText(
   try {
     const trimmed = text.trim();
     if (trimmed.length === 0) return fail('empty-input');
+    if (trimmed.length > POLISH_MAX_CHARS) {
+      safeWarn('stt.refine text too long to refine — the delivered text stands', () => ({ chars: trimmed.length, max: POLISH_MAX_CHARS }));
+      return fail(TOO_LONG);
+    }
 
     const protectedTerms = deps.protectedTerms ?? [];
     const system = refineSystemPrompt(deps.language, deps.scenarioBlock ?? '');
@@ -237,7 +242,7 @@ export async function refineFinalText(
     let full = '';
     let errored: string | null = null;
     for await (const ev of streamer(opts)) {
-      if (ev.kind === 'delta') full += ev.text;
+      if (ev.kind === 'delta') { full += ev.text; if (full.length > POLISH_ANSWER_MAX_CHARS) { ctrl.abort(); break; } }
       else if (ev.kind === 'done') {
         if (ev.usage) usage = { tokensIn: ev.usage.tokens_in, tokensOut: ev.usage.tokens_out };
         full = ev.full;
@@ -273,6 +278,10 @@ export async function refineFinalText(
       return fail(errored, usage);
     }
 
+    if (full.length > POLISH_ANSWER_MAX_CHARS) {
+      safeWarn('stt.refine answer too long to check — nothing delivered', () => ({ chars: trimmed.length, chars_out: full.length, max: POLISH_ANSWER_MAX_CHARS }));
+      return fail('answer-too-long', usage);
+    }
     const cleaned = stripWrapping(full);
     if (cleaned.length === 0) return fail('empty-output', usage);
 

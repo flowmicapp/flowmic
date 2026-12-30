@@ -26,6 +26,8 @@ import type { BudgetAckFields, BillingBudgetReason } from '@flowmic/protocol';
 import type { SttOrchestrator } from '../../engine/orchestrator';
 import { DEFAULT_BUDGET_HEARTBEAT_MS, type BudgetPusher, type BudgetViewOpts } from '../../billing/budget-push';
 import { getAuth } from '../wire';
+import { log } from '../../log';
+import { errorPlace } from '../../obs/no-text';
 
 /**
  * The one dependency the two room-building handlers (`pc.handler` /
@@ -135,9 +137,9 @@ export function withTarget(socket: Socket | null, userId: string): BudgetTarget 
  * just handed `setAuth` — not a re-read — so the number on the ack and the
  * ledger the next session bills cannot be two different accounts.
  *
- * OMITTED, never null, when nothing is wired: absence means "this server does
- * not send it" (an older relay), which is what the optional field means in the
- * schema.
+ * OMITTED, never null, when nothing is wired or the reading failed: absence means
+ * "this answer does not say" (an older relay does the same), which is what the
+ * optional field means in the schema.
  */
 export function budgetAckFields(
   userId: string,
@@ -153,7 +155,15 @@ export function budgetAckFields(
    *  face is not the one to show. */
   integratorKeyId: string | null = null,
 ): BudgetAckFields {
-  return budget ? { budget: budget.view(userId, undefined, { capUserId, integratorKeyId }) } : {};
+  if (!budget) return {};
+  try {
+    return { budget: budget.view(userId, undefined, { capUserId, integratorKeyId }) };
+  } catch (err) {
+    // NR-477 — the same rule `BudgetPusher.push` has: a reading that could not be taken is
+    // left out and logged; it never costs the caller the admission it rides on.
+    log.warn('billing:budget withheld — could not read the account budget', { user_id: userId, reason: 'reconnect_ack', error: errorPlace(err) });
+    return {};
+  }
 }
 
 /**

@@ -347,7 +347,7 @@ describe('what a minted identity is', () => {
   it('🔴 owner §10 — a NEW browser always gets the whole two minutes, however busy the network', async () => {
     // The SUPERSEDED behaviour, pinned as its own negative: four identities on
     // one network used to be worth 120/60/30/0. The ceilings that bound abuse
-    // are the gates above (5/min, 10/day, 600 min/day, 200 rooms) and they
+    // are the gates above (5/min, 10/day, 200 min/day, 200 rooms) and they
     // decide whether a request is SERVED, never what it is worth.
     for (const uid of ['wb-0001', 'wb-0002', 'wb-0003', 'wb-0004']) {
       const r = await mint({ origin: SITE }, { turnstile: 'tok', device_uid: uid });

@@ -5,8 +5,9 @@
 // the fast gate turns that into a warning, never into a silent green.
 //
 // REVERSE CONTROLS (each made red alone, then restored):
-//   - flutterRedFiles: record every file instead of the one whose `-N` went
-//     up -> "only the files whose failure count rose" goes red.
+//   - flutterParse: take the file on the line where `-N` goes up (the code
+//     until 2026-12-28) -> "the two files that failed" goes red: it names
+//     recovery_yields_to_live_test.dart and article_stop_finishing_test.dart.
 //   - rerunRedsAlone: skip the steps the lane never reached -> "a step the lane
 //     never reached is run" goes red.
 //   - fastVerdict: return 'warning' when any lane recovered -> "one lane still
@@ -45,20 +46,24 @@ function check(ok, what) {
 
 console.log('\nfinding red files in a lane log:');
 {
-  // Shapes copied from a real MOBILE.log (lane-a, 2026-12-16): one line is
-  // rewritten with \r, failing tests raise `-N`.
+  // From a real MOBILE.log (2026-12-28; what the app printed in between and the
+  // length of the paths are cut). Two files failed and both times the count
+  // went up first beside the name of another file, which had only been running
+  // for longer. The gate re-ran those two, and called the lane green alone.
   const flutter = [
-    '01:01 +180: /t/apps/mobile/test/a_test.dart: fine',
-    '01:02 +181 -1: /t/apps/mobile/test/ptt_link_loss_test.dart: exactly once [E]',
-    '01:04 +185 -1: /t/apps/mobile/test/ptt_link_loss_test.dart: later, still -1\r01:04 +186 -1: /t/apps/mobile/test/b_test.dart: passes',
-    '04:33 +1934 ~1 -3: /t/apps/mobile/test/legacy_manual_retranscribe_test.dart: the pending-recovery page [E]',
-    '04:40 +1940 ~1 -4: loading /t/apps/mobile/test/broken_test.dart [E]',
-  ].join('\n');
-  check(JSON.stringify(flutterRedFiles(flutter)) === JSON.stringify([
-    '/t/apps/mobile/test/ptt_link_loss_test.dart',
-    '/t/apps/mobile/test/legacy_manual_retranscribe_test.dart',
-    '/t/apps/mobile/test/broken_test.dart',
-  ]), 'flutter: only the files whose failure count rose (a jump of two counts once), compile failures included');
+    '02:14 +275: /t/test/recovery_yields_to_live_test.dart: ... arrives after the new recording started ⇒ the new recording keeps recording   ',
+    '\r02:14 +276 -1: /t/test/recovery_yields_to_live_test.dart: ... arrives after the new recording started ⇒ the new recording keeps recording   ',
+    '\r02:14 +276 -1: /t/test/image_multi_r3_polish_test.dart: Orch #3 / Neon #4: _reconcileRetryableOk clearing last failed photo clears aborted summary when unstarted == 0 \x1b[1m\x1b[31m[E]\x1b[0m   \n',
+    '  Expected: an object with length of <2>\n',
+    '\r13:34 +4941 ~1 -2: /t/test/article_stop_finishing_test.dart: v: 81 second relay finish continues to show more text coming   ',
+    '\r13:34 +4941 ~1 -2: /t/test/nr137_unverified_retranscribe_test.dart: 🔴 round 2: an ordinary press that went to the PC, kept unverified ⇒ Re-transcribe makes ONE new record-only note \x1b[1m\x1b[31m[E]\x1b[0m   \n',
+    '  Test failed. See exception logs above.\n',
+    '\r15:54 +6224 ~1 -2: \x1b[31mSome tests failed.\x1b[0m   \n',
+  ].join('');
+  check(JSON.stringify(flutterRedFiles(flutter)) === JSON.stringify(['/t/test/image_multi_r3_polish_test.dart', '/t/test/nr137_unverified_retranscribe_test.dart']),
+    `flutter: the two files that failed, not the two that were running (${flutterRedFiles(flutter)})`);
+  check(JSON.stringify(flutterRerun('/m').account(flutter)) === JSON.stringify({ reported: 2, covered: 2 }), 'flutter: ...and they account for both failures');
+  check(JSON.stringify(flutterRedFiles('04:40 +1940 ~1 -4: loading /t/test/broken_test.dart [E]\n')) === JSON.stringify(['/t/test/broken_test.dart']), 'flutter: a file that does not compile is a red file too');
   const vitestLog = '\x1b[31m FAIL \x1b[39m test/anon-cleanup.test.ts > the archive > copies\n FAIL  test/anon-cleanup.test.ts > the meter > b\n FAIL  test/x.test.ts > y\n';
   check(JSON.stringify(vitestRerun('@p').files(vitestLog)) === JSON.stringify(['test/anon-cleanup.test.ts', 'test/x.test.ts']), 'vitest: FAIL lines, ANSI stripped, one entry per file');
   check(JSON.stringify(vitestRerun('@p').command('test/x.test.ts')) === JSON.stringify({ cmd: 'pnpm', args: ['--filter', '@p', 'exec', 'vitest', 'run', 'test/x.test.ts'] }), 'vitest: re-run is that one file in that package');
@@ -193,8 +198,16 @@ try {
   check(fo.outcome === 'red' && /reports 2 failure/.test(fo.note), `flutter: a failure counted on a line with no file keeps the step red (${fo.outcome}: ${fo.note})`);
   const fNoSummary = await unexplained('00:02 +1 -1: /t/test/b_test.dart: red [E]\n', flutterRerun('/t'));
   check(fNoSummary.outcome === 'red', 'flutter: a red file but no "Some tests failed." summary (the tool died) stays red');
-  const fOk = await unexplained('00:02 +1 -2: /t/test/b_test.dart: red [E]\n00:04 +2 -2: Some tests failed.\n', flutterRerun('/t'));
-  check(fOk.outcome === 'green-alone', `positive control: two failures in one named file recover (${fOk.outcome}: ${fOk.note})`);
+  const end = (n) => `\r00:09 +2 -${n}: Some tests failed.\n`;
+  const redOne = '\r00:02 +1 -1: /t/test/b_test.dart: one [E]\n';
+  const fOk = await unexplained(`${redOne}\r00:03 +1 -2: /t/test/a_test.dart: slow\r00:03 +1 -2: /t/test/b_test.dart: two [E]\n${end(2)}`, flutterRerun('/t'));
+  check(fOk.outcome === 'green-alone' && fOk.items.map((i) => i.what).join() === '/t/test/b_test.dart', `positive control: two failed tests of one file recover, and only that file is re-run (${fOk.outcome}: ${fOk.note})`);
+  const fTwice = await unexplained(`${redOne}${redOne}${end(1)}`, flutterRerun('/t'));
+  check(fTwice.outcome === 'green-alone', `positive control: one test that failed twice counts once (${fTwice.outcome}: ${fTwice.note})`);
+  const fUnnamed = await unexplained(`\r00:02 +1 -1: /t/test/a_test.dart: slow\r00:02 +1 -1: a name with\na line break [E]\n${end(1)}`, flutterRerun('/t'));
+  check(fUnnamed.outcome === 'red' && fUnnamed.items.length === 0 && /no failing file/.test(fUnnamed.note), `flutter: the count rose beside a running file and the failed one is not named: nothing is re-run, the step stays red (${fUnnamed.note})`);
+  const fHalf = await unexplained(`${redOne}\r00:03 +1 -2: /t/test/a_test.dart: slow\r00:03 +1 -2: a name with\na line break [E]\n${end(2)}`, flutterRerun('/t'));
+  check(fHalf.outcome === 'red' && fHalf.items.length === 0 && /reports 2 failure\(s\).*account for 1/.test(fHalf.note), `flutter: one of two failed files is not named: the step says so and stays red (${fHalf.note})`);
   const so = await unexplained('FAIL b.test.mjs (2ms, exit 1)\ncrash in c.test.mjs\nFAILED 1 pass / 0 skip / 2 fail — 3 release-script test file(s)\n', scriptsRerun(dir));
   check(so.outcome === 'red' && /reports 2 failure/.test(so.note), 'scripts: the runner counts 2 fails, one is named: stays red');
 

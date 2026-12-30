@@ -27,13 +27,11 @@
 //        skip is (a) surfaced on the wire by the bridge via `polishWireSignal` and
 //        (b) forensically logged through the server `log`, never a bare console.
 
-import type { AppCategory } from '../compose/app-category';
 import { logPolishGuard, guardFamily } from '../obs/polish-telemetry';
 import { randomUUID } from 'node:crypto';
-import { DEFAULT_POLISH_STRENGTH, type LlmConfig, type LlmProtocol, type PolishStrength } from '@flowmic/protocol';
+import { DEFAULT_POLISH_STRENGTH, type LlmConfig, type PolishStrength } from '@flowmic/protocol';
 import {
   streamerFor as defaultStreamerFor,
-  type LlmStreamer,
   type LlmStreamOpts,
 } from '../compose/llm';
 import { toLlmFinishReason, type LlmFinishReason } from '../compose/llm/types';
@@ -42,7 +40,7 @@ import type { LlmConfigSource } from '../compose/llm-config';
 import { log } from '../log';
 import { errorPlace } from '../obs/no-text';
 import { checkMeaningPreserved } from './stt-polish-guard';
-import type { DeclaredTermForms } from './declared-forms';
+import { POLISH_ANSWER_MAX_CHARS, POLISH_MAX_CHARS, TOO_LONG } from './polish-limits';
 import { trace, traceEnabled, tracedList, tracedText } from '../trace/pipeline-trace';
 
 export { checkMeaningPreserved, CLOSED_CLASS_TERMS, type GuardResult } from './stt-polish-guard';
@@ -56,7 +54,11 @@ export {
 } from './stt-polish-prompts';
 import { polishTaskPromptFor } from './stt-polish-prompt-variants'; // LLM-FALLBACK: the per-model prompt registry
 import { chooseLeg, legConfig, releaseUnusedChoice, streamRouted, type FallbackCause, type LlmLeg, type LlmRoute } from '../compose/llm-fallback';
-import { contextEcho, contextSystemPrompt, pieceRequest, type ContextRule } from './stt-polish-piece'; // card INC-1e, POL-3
+import { contextEcho, contextSystemPrompt, pieceRequest } from './stt-polish-piece'; // card INC-1e, POL-3
+import { askBothAtOnce, refusedByUs, type QuestionNote } from './polish-both-at-once'; // LONG-WAIT
+import type { AttemptTelemetry, PolishDeps, PolishResult, PolishSkipReason } from './stt-polish-types';
+
+export type { AttemptTelemetry, PolishDeps, PolishResult, PolishSkipReason } from './stt-polish-types';
 
 // ─── latency budget ──────────────────────────────────────────────────────
 //
@@ -116,14 +118,6 @@ export function polishBudgetMs(chars: number): number {
 }
 
 // ─── §wire mapping (the lead's clarification, 2026-07-24) ─────────────────────
-/** The canonical `polish_reason` wire values a skip normalizes to (internal
- *  fine-grained detail stays in the forensic log, never on the wire).
- *  `not_configured` (NR-123) is produced only at arming time, by
- *  engine/stt-factory.ts `resolvePolishDep`, never by a polish run.
- *  `model_rejected` (NR-130) is produced only BY a polish run: the provider
- *  refused the configured model for a configuration reason (see
- *  [polishSkipReasonForCode]). */
-export type PolishSkipReason = 'timeout' | 'llm_error' | 'empty_output' | 'guard_reject' | 'not_configured' | 'model_rejected';
 
 /**
  * NR-130 (MAIN 2026-09-29) — the wire reason for a streamer error code.
@@ -165,156 +159,6 @@ export function stripWrapping(s: string): string {
     out = out.slice(1, -1).trim();
   }
   return out;
-}
-
-export interface PolishResult {
-  timing?: { elapsedMs: number; ttfbMs: number | null; budgetMs: number; charsOut: number; finishReason: LlmFinishReason };
-  /** Either the guard-accepted polished text, or the untouched INPUT (the pure
-   *  two-stage text) when skipped/failed/rejected — delivery is never blocked. */
-  text: string;
-  /** LEGACY text-diff bit (output !== input). NOT the wire semantics — the wire
-   *  signal keys off `reason` presence (see polishWireSignal). Kept for the
-   *  ported legacy vectors. */
-  applied: boolean;
-  /** Internal fine-grained detail (forensic log + ported vectors). Present ⇔ the
-   *  attempt did not succeed. */
-  reason?: string;
-  /** The normalized wire reason — set iff `reason` is set. */
-  skipReason?: PolishSkipReason;
-  /** QP-1: the strength whose output was delivered (present iff no `reason`).
-   *  `strict` on a smooth request means the Smooth -> Strict fallback landed. */
-  appliedStrength?: PolishStrength;
-  /** QP-1: the smooth attempt's reject reason when the fallback was considered. */
-  firstReject?: string;
-  /** QP-1: present iff the strict fallback call was made. `timing.ttfbMs /
-   *  charsOut / finishReason` then describe the STRICT call; this keeps the
-   *  smooth call's own numbers (elapsed is from the start of the first call). */
-  firstCall?: { elapsedMs: number; ttfbMs: number | null; charsOut: number; finishReason: LlmFinishReason };
-  /** v0.2.3 — what this call actually cost, when the model reported it.
-   *
-   *  owner 2026-07-29 read "LLM tokens 0 / 250000" on the console while polish
-   *  had been running on every utterance all day. It was not a broken meter: the
-   *  ONLY `recordLlmUsage` site was `compose:start` (the AI action row), and
-   *  0.1.0 had explicitly scoped polish out of billing. So the number was
-   *  ALWAYS 0 — a dial that cannot move, which by this repo's own standard is a
-   *  façade: it claims to measure something it never measures.
-   *
-   *  Absent when the provider reported no usage (some OpenAI-compatible servers
-   *  omit it). Absent means UNKNOWN, and the caller must not record a zero for
-   *  it — a recorded 0 would look like "it ran and cost nothing". */
-  usage?: { tokensIn: number; tokensOut: number };
-  /** Card LLM-FALLBACK: which model produced this result (or failed last) and
-   *  whether it was the fallback. Present iff `PolishDeps.llmRoute` was. */
-  route?: { model: string; fallback: boolean; cause?: FallbackCause };
-}
-
-export interface PolishDeps {
-  utteranceId?: string;
-  /** Injectable fetch (LAN smoke / tests). Forwarded to the streamer. */
-  fetch?: typeof globalThis.fetch;
-  /** Override the AbortController timeout. Production writer since card POL-3: the
-   *  stage-1 unit request caps it at the hold cap (engine/stt-session-units.ts), so
-   *  the Smooth -> Strict retry below is only tried when it can still fit. */
-  budgetMs?: number;
-  /** Test seam: inject a streamer dispatcher (default = compose/llm streamerFor). */
-  streamerFor?: (protocol: LlmProtocol) => LlmStreamer;
-  /** PRODUCTION input (the lead's ruling, 2026-07-24, found via R4-6 real-chain
-   *  testing): the per-session
-   *  dictionary canonical terms (resolveReplacementRules → rule.canonical). The
-   *  deterministic dictionary leg runs BEFORE polish, so its output is the user's
-   *  explicit configuration — polish must never undo it. Any occurrence-count
-   *  drift of a protected term between input and LLM output ⇒ guard_reject
-   *  (real-chain physical evidence: vLLM rewrote dict-canonical `formatFlowMic` →
-   *  `FormatFlow Mic`,
-   *  passing the ported guard's calibration). Exact substring counts — the
-   *  canonical form is user-specified verbatim, so case changes also reject. */
-  protectedTerms?: readonly string[];
-  /** Card R2: each term's declared wrong forms (aliases and heard_as hints),
-   *  passed to the guard as GuardOpts.declaredForms. Absent ⇒ nothing new. */
-  declaredForms?: readonly DeclaredTermForms[];
-  /** NR-245: the session's focused-app category (engine/stt-factory.ts
-   *  appCategoryFor), for the guard's known terms only — see GuardOpts.appCategory. */
-  appCategory?: AppCategory;
-  /** PRODUCTION input (card C8): the per-session correction strength, resolved
-   *  from `stt.polish.strength` at the audio:start snapshot.
-   *
-   *  ⚠️ Absent ⇒ [[DEFAULT_POLISH_STRENGTH]] ⇒ `strict` ⇒ byte-identical to the
-   *  behaviour before C8 (strict resolves to the same prompt object). That is what makes the
-   *  rollout safe in the direction that matters: a caller that has not been
-   *  taught about strength yet cannot accidentally produce smoothed text. */
-  strength?: PolishStrength;
-  /** PRODUCTION input (card A4, owner ruling 2026-08-24): the rendered scenario
-   *  block — professions / domains / preferred terminology — for this session,
-   *  built by the SAME `buildScenarioBlock` the compose path uses so the two
-   *  cannot describe the speaker differently. Absent/empty ⇒ the system prompt
-   *  is byte-identical to the pre-A4 constant.
-   *
-   *  🔴 This is what makes the scenario card mean something in REALTIME. Before
-   *  it, professions and domains reached the LLM only on translate/organize, so
-   *  a user who filled the card in and dictated normally got nothing from it —
-   *  measured in the settings-effect probe (`card.professions/domains` reached
-   *  neither the replacer nor the hotwords). */
-  scenarioBlock?: string;
-  /** Correlation id for the pipeline trace, threaded from the audio session so
-   *  the `polish.request` / `polish.response` records join the `session.start`
-   *  header. Absent ⇒ the records still emit, unjoined. Purely diagnostic: it
-   *  never reaches the vendor. */
-  traceId?: string;
-  /** The session's spoken language (`audio:start.source_lang`, or the engine's
-   *  own observation when it reported one).
-   *
-   *  🔴 DIAGNOSTIC ONLY, AND THAT IS THE WHOLE OF IT TODAY. It is written to the
-   *  trace and to the skip warnings and reaches nothing else: not the prompt, not
-   *  the guard. Rule 2 of both templates already says "preserve
-   *  the original meaning, language, and spoken style exactly", so the language
-   *  contract is stated; what was missing was any way to ANSWER「which language
-   *  did this session think it was in」when that contract is broken.
-   *
-   *  ⚠️ Measured 2026-08-28: this function had no language parameter at all, while
-   *  the hop directly above it (`stt-session.ts`) had just received the engine's
-   *  own reported language and dropped it. So a user reporting「I dictated German
-   *  and got English back」left a log that could not say what the session believed
-   *  it was hearing — the honest failure of a diagnostic surface, and the reason
-   *  this field is a field rather than an inference.
-   *
-   *  🔴 IT MUST NOT QUIETLY BECOME A PROMPT INPUT. Feeding it to the prompt would
-   *  turn a caller's DECLARATION into an instruction, which is the failure
-   *  compose/prompt.ts's `sourceLanguageNote` had to write four sentences to
-   *  avoid. Full account: docs/archive/strategy/2026-08-28-multilingual-chain-audit.md §2 hop 7.
-   *
-   *  ML-1 (2026-10-13): it DOES reach the guard now (`GuardOpts.language`), which
-   *  the line above used to rule out for want of a per-language corpus; ML-0
-   *  built that corpus (test/fixtures/polish-guard-multilingual.jsonl). It turns
-   *  on the per-language rules and the language-drift refusal, both silent when
-   *  this is absent. Still not in the prompt. */
-  language?: string;
-  /** ML-2 (MAIN 2026-10-14): true only when audio:start said delivery 'none'
-   *  (set in engine/stt-factory.ts): Notes, recovery legs, continuous
-   *  recordings, and the flowmic-web island. Then dictated layout commands may
-   *  become line breaks. Such text is not typed into a PC while it is
-   *  recorded, but it is NOT guaranteed never to reach one: the phone can send
-   *  a Notes row later ("+" multi-select or long-press resend,
-   *  apps/mobile/lib/src/session/chat_explicit_delivery.dart), and the web
-   *  island writes it into page fields. A PC types a line break as Enter
-   *  (desktop inject/sendinput.rs NL-1), and Enter sends in a chat box; making
-   *  those later paths safe is NR-253 (ledger). For delivery 'inject' the
-   *  prompt keeps "new line" as words and the guard refuses any added line
-   *  break. Absent: the PC-bound prompt, guard without an opinion. */
-  lineBreaks?: boolean;
-  /** Card INC-1e — the read-only context of a PIECE (stt-polish-piece.ts): earlier
-   *  un-polished speech, sent in a marked block before the text and never
-   *  corrected. Absent or empty ⇒ the legacy whole-text request, byte for byte. */
-  context?: string;
-  /** Card INC-1e — the caller's cancel (a background piece whose text moved on).
-   *  A cancelled call returns internal reason `cancelled`; its result is never
-   *  delivered, so the wire value it maps to is never read. */
-  signal?: AbortSignal;
-  /** Card POL-3 — which rule a NON-EMPTY `context` is framed with (stt-polish-piece.ts
-   *  `contextSystemPrompt`). Absent ⇒ the INC-1 piece rule. Ignored without context. */
-  contextRule?: ContextRule;
-  /** Card LLM-FALLBACK — the managed fallback route (compose/llm-fallback.ts
-   *  `llmRouteFor`). Absent ⇒ one model, byte for byte today. */
-  llmRoute?: LlmRoute;
 }
 
 /** Exact-substring occurrence count (same counting the closed-class gate uses
@@ -384,11 +228,21 @@ export async function polishFinalText(
     // 'empty_output' wire reason (the lead's clarification). Legacy kept only the internal
     // 'empty-input' label; the internal label is retained for the ported vector.
     if (trimmed.length === 0) return finish({ text, applied: false, reason: 'empty-input', skipReason: 'empty_output' });
+    if (trimmed.length > POLISH_MAX_CHARS) {
+      safeWarn('stt.polish line too long to polish — pure two-stage text kept', () => ({ wire: 'guard_reject', chars: trimmed.length, max: POLISH_MAX_CHARS }));
+      return finish({ text, applied: false, reason: TOO_LONG, skipReason: 'guard_reject' });
+    }
     if (deps.signal?.aborted === true) return finish({ text, applied: false, reason: 'cancelled', skipReason: 'llm_error' }); // INC-1e: never sent
 
     // Resolved ONCE, here, at the boundary — every line below sees a total value
     // and no downstream branch has to decide what `undefined` means.
     const strength: PolishStrength = deps.strength ?? DEFAULT_POLISH_STRENGTH;
+    if (deps.bothAtOnce === true && strength === 'smooth' && (deps.context ?? '') === '') {
+      return finish(await askBothAtOnce({
+        deps, budgetMs, startedAt: attemptAt, floorMs: POLISH_FALLBACK_MIN_MS, t,
+        ask: (a) => polishAttempt(text, trimmed, cfg, a.deps, a.strength, a.budgetMs, a.t, attemptAt + budgetMs, a.pinned, a.note),
+      }));
+    }
     first = await polishAttempt(text, trimmed, cfg, deps, strength, budgetMs, t, attemptAt + budgetMs);
     if (first.reason === undefined) return finish({ ...first, appliedStrength: strength });
 
@@ -400,7 +254,7 @@ export async function polishFinalText(
     // POLISH_FALLBACK_MIN_MS the attempt is not made, because a call that cannot
     // finish only turns a guard_reject into a timeout. LLM errors / timeouts do
     // not fall back: a second call to a failing route is not a different answer.
-    const fallBack = strength === 'smooth' && (first.skipReason === 'guard_reject' || first.skipReason === 'empty_output');
+    const fallBack = strength === 'smooth' && refusedByUs(first);
     if (!fallBack) return finish(first);
     const remainingMs = budgetMs - (Date.now() - attemptAt);
     if (remainingMs < POLISH_FALLBACK_MIN_MS) return finish({ ...first, firstReject: first.reason });
@@ -429,8 +283,6 @@ export async function polishFinalText(
  *  1.2 s left the second call mostly cannot land. */
 export const POLISH_FALLBACK_MIN_MS = 1_200;
 
-interface AttemptTelemetry { ttfbMs: number | null; charsOut: number; finishReason: LlmFinishReason }
-
 function addUsage(
   a: PolishResult['usage'],
   b: PolishResult['usage'],
@@ -451,6 +303,7 @@ async function polishAttempt(
   t: AttemptTelemetry,
   deadlineAt: number,
   pinned?: { leg: LlmLeg; cause?: FallbackCause },
+  note?: QuestionNote, // LONG-WAIT: one question of a pair
 ): Promise<PolishResult> {
   let ttfbMs: number | null = null, charsOut = 0, finishReason: LlmFinishReason = 'none';
   let route: LlmRoute | undefined, choice: ReturnType<typeof chooseLeg> | undefined, answering = cfg, leg: LlmLeg = pinned?.leg ?? 'main', cause: FallbackCause | undefined = pinned?.cause;
@@ -468,6 +321,7 @@ async function polishAttempt(
     choice = chooseLeg(route, pinned);
     answering = legConfig(route, cfg, choice.leg);
     leg = choice.leg; cause = choice.cause;
+    if (note) note.leg = { leg, ...(cause ? { cause } : {}) };
     const protectedTerms = deps.protectedTerms ?? [];
     // INC-1e: a piece with context gets the piece template and a marked user
     // message; without context both are exactly what they always were.
@@ -481,10 +335,11 @@ async function polishAttempt(
     const startedAt = Date.now();
     ctrl = new AbortController();
     timer = setTimeout(() => ctrl!.abort(), budgetMs);
-    cancel = (): void => ctrl!.abort(); // INC-1e: the caller's cancel aborts the same request
+    cancel = (): void => ctrl!.abort(deps.signal?.reason); // INC-1e: the caller's cancel aborts the same request
     deps.signal?.addEventListener('abort', cancel, { once: true });
     const request = (c: LlmConfig): Omit<LlmStreamOpts, 'cfg' | 'signal' | 'env'> => {
       const system = systemFor(c);
+      if (note) note.sent = { system, user: piece.user };
       // What we are ABOUT to hand the vendor, recorded before the call rather than
       // after it: a request line written only on success would be missing for
       // exactly the runs someone is trying to diagnose (timeout, abort, throw).
@@ -515,13 +370,14 @@ async function polishAttempt(
     })) {
       if (ev.kind === 'switch') {
         answering = ev.to; leg = 'fallback'; cause = 'main_error'; full = ''; ttfbMs = null;
+        note?.onMove?.();
         if (ev.usage) spent = { tokensIn: ev.usage.tokens_in, tokensOut: ev.usage.tokens_out };
         continue;
       }
       // Billing facts are captured before either terminal path can reject the output.
       if (ev.kind !== 'delta' && ev.usage) usage = addUsage(spent, { tokensIn: ev.usage.tokens_in, tokensOut: ev.usage.tokens_out });
       if (ev.kind !== 'delta') finishReason = toLlmFinishReason(ev.finish_reason);
-      if (ev.kind === 'delta') { if (ev.text.length) ttfbMs ??= Date.now() - startedAt; full += ev.text; }
+      if (ev.kind === 'delta') { if (ev.text.length) ttfbMs ??= Date.now() - startedAt; full += ev.text; if (note) note.received = full; if (full.length > POLISH_ANSWER_MAX_CHARS) { ctrl.abort(); break; } }
       else if (ev.kind === 'done') {
         full = ev.full; if (full.length) ttfbMs ??= Date.now() - startedAt;
         break;
@@ -568,6 +424,15 @@ async function polishAttempt(
       return finish({ text, applied: false, reason: errored, skipReason, ...(usage ? { usage } : {}) });
     }
 
+    if (note) {
+      note.answered = { at: Date.now(), ...(usage ? { usage } : {}) };
+      if (note.wanted && !(await note.wanted)) return finish({ text, applied: false, reason: 'cancelled', skipReason: 'llm_error', ...(usage ? { usage } : {}) });
+    }
+    if (full.length > POLISH_ANSWER_MAX_CHARS) {
+      charsOut = full.length;
+      safeWarn('stt.polish answer too long to check — pure two-stage text kept', () => ({ wire: 'guard_reject', chars: trimmed.length, chars_out: full.length, max: POLISH_ANSWER_MAX_CHARS }));
+      return finish({ text, applied: false, reason: 'answer-too-long', skipReason: 'guard_reject', ...(usage ? { usage } : {}) });
+    }
     const cleaned = stripWrapping(full); charsOut = cleaned.length;
     if (cleaned.length === 0) {
       safeWarn('stt.polish empty output — pure two-stage text kept', () => ({ wire: 'empty_output' }));

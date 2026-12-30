@@ -156,7 +156,18 @@ extension PttSessionHoldOutRecheck on PttSession {
     // The result will flow through onAccepted / onRejected again: getting in
     // cancels the timer, still being blocked re-arms it with the server's new
     // budget. **The loop is driven by facts, not by a counter.**
-    await _emitMobileReconnect(token);
+    //
+    // NR-479 — with an utterance open, getting in is not enough: the sound the
+    // relay missed and, after a release, the stop have to follow, exactly as on
+    // the reconnect edge. The ask whose answer was lost sent both into a socket
+    // that was in no room.
+    if (!openSessionIsRecovery &&
+        (fsm.session == SessionState.recording ||
+            fsm.session == SessionState.processing)) {
+      return reconnect.rejoinNow();
+    }
+    // Nothing is open here, so whatever the relay still holds for us is over.
+    if (await _emitMobileReconnect(token)) _closeForgottenAfterDrop();
   }
 }
 
@@ -379,6 +390,38 @@ Future<bool> emitMobileReconnectRouted(PttSession s, String token) =>
       },
     );
 
+/// NR-354 — the reconnect ladder's own dial was refused at the HANDSHAKE with
+/// `AUTH_TOKEN_INVALID`: the pairing was removed while this phone was away. No
+/// `mobile:reconnect` can go out on a refused handshake, so [emitMobileReconnectRouted]
+/// never hears of it; before this the ladder dialled that token every 30 s for as
+/// long as the floating button was on or a long recording ran.
+///
+/// Returns whether the pairing is over, with the rule `runMobileReconnect` keeps
+/// for the ack-level answer: inside the replica-lag window nothing is deleted and
+/// the ladder goes on asking.
+///
+/// The refusal is stored BEFORE the two flags fall: their listeners run inside the
+/// assignment and pick the sentence for the user from it (`ui/chat_flow_exits.dart`).
+/// The token is removed without being waited for, so that the ladder cannot dial
+/// it once more in between; the removal names that one token and nothing else.
+bool noteLadderTokenRefused(PttSession s, String token) {
+  if (s.reconnect.lagWindow.open) {
+    diag('reconnect.token_refused_within_lag_window', const <String, Object?>{});
+    return false;
+  }
+  unawaited(s.tokenStorage.removeByToken(token).catchError((Object e) {
+    diag('reconnect.token_remove_failed', <String, Object?>{'type': '${e.runtimeType}'});
+  }));
+  s.lastReconnectRefusal = const ReconnectRefusal(code: 'AUTH_TOKEN_INVALID');
+  s._notePcBusy(false);
+  s._holdOut.cancel();
+  s.authValid.value = false;
+  s.paired.value = false;
+  diag('reconnect.refused', const <String, Object?>{
+    'code': 'AUTH_TOKEN_INVALID', 'invalid': true, 'at': 'handshake',
+  });
+  return true;
+}
 
 /// 🔴 PHONE-FOLLOWS-PC — move to the node the paired PC is actually on.
 ///

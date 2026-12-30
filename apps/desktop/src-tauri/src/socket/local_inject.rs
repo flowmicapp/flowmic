@@ -175,7 +175,7 @@ impl DesktopSocket {
 /// microseconds it takes to clone four Arcs.
 fn reinject_text_with_handles(handles: &InjectHandles, text: &str, entry_id: &str, aim: &Aim) -> Option<Value> {
     let req = wire::local_reinject_request(text, entry_id);
-    let out = run_inject_at(
+    let mut out = run_inject_at(
         &req,
         &handles.allowlist,
         &handles.fsm,
@@ -202,6 +202,9 @@ fn reinject_text_with_handles(handles: &InjectHandles, text: &str, entry_id: &st
             ),
         ),
     }
+    if let Some(r) = &mut out {
+        crate::socket::row_transit::mark_other_computer(r);
+    }
     out
 }
 
@@ -215,7 +218,7 @@ fn reinject_image_with_handles(
     aim: &Aim,
 ) -> Option<Value> {
     let req = wire::local_reinject_image_request(image_b64, image_mime, entry_id);
-    let out = run_inject_at(
+    let mut out = run_inject_at(
         &req,
         &handles.allowlist,
         &handles.fsm,
@@ -243,5 +246,12 @@ fn reinject_image_with_handles(
             ),
         ),
     }
+    if let Some(r) = &mut out {
+        crate::socket::row_transit::mark_other_computer(r);
+    }
     out
 }
+
+#[cfg(test)]
+#[path = "local_inject_tests.rs"]
+mod tests;

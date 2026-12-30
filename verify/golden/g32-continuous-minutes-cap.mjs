@@ -57,7 +57,7 @@ const CAP_MS = CAP_MINUTES * 60_000;
 
 /** 🔴 AND THE MONTH IS LEFT RICH ON PURPOSE. The whole claim is 「the sitting
  *  ended while there was plenty of money」, so the monthly budget must be the
- *  ceiling that did NOT bind. Free ships 20 minutes (owner 2026-08-02); this
+ *  ceiling that did NOT bind. Free ships 120 minutes (owner 2026-12-28; 20 before); this
  *  case does not override it, and asserts below that what was left dwarfs the
  *  minute that was spent. */
 const RICH_BUDGET_FLOOR_MS = 10 * 60_000;

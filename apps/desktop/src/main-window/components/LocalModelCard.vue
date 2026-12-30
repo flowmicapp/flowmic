@@ -61,11 +61,13 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import Icon from './Icon.vue';
+import LocalModelOffer from './LocalModelOffer.vue';
 import { S } from '../../lib/strings';
 import { getLocale } from '../../lib/strings/locale';
 import { SETTINGS_MSG } from '../../lib/strings/settings';
-import { ENDONYM_LOCALE, endonymFor, modelCardLangOptions } from '../../lib/spoken-langs';
+import { ENDONYM_LOCALE, endonymFor, modelCardLangOptions, statedLanguageName } from '../../lib/spoken-langs';
 import { LOCAL_MODEL_CARD_ID, requestedModelLang } from '../../lib/model-card-focus';
+import { modelOfferFor } from '../../lib/model-offer';
 import {
   applyModelsRoot,
   cancelModelDownload,
@@ -84,11 +86,13 @@ import {
   formatMb,
   formatMbCoarse,
   formatRate,
+  isPreviewPack,
   modelInUse,
   percentDone,
   snapshotForModel,
   sourceLabel,
   readyPackForLang,
+  verdictFor,
   type CatalogEntry,
   type ModelSnapshot,
 } from '../../lib/model-status';
@@ -129,16 +133,27 @@ const answeredBadly = computed(() => modelStore.reach === 'answered_unusable');
 // when the routing table needed the same names: a second copy of it here would
 // have been the second language registry CLAUDE.md forbids by name.
 
-/** Default to the reader's own UI language where it maps onto a spoken key —
+/** LANG-MATCH: the language somebody last SPOKE to the built-in engine, when
+ *  the server has heard one; otherwise the reader's own UI language where it
+ *  maps onto a spoken key.
  *  zh-TW keeps its OWN entry (a script, not a ninth acoustic key: it shows
- *  the zh packs plus the shared-model note, task §3-1). */
+ *  the zh packs plus the shared-model note, task §3-1), so a reader whose
+ *  interface is zh-TW and who spoke Chinese stays on it. */
 function defaultLang(): string {
   const ui = getLocale();
+  const spoken = status.value?.last_spoken_lang ?? null;
+  if (spoken !== null && spoken in ENDONYM_LOCALE) return ui === 'zh-TW' && spoken === 'zh' ? ui : spoken;
   if (ui === 'zh-TW') return 'zh-TW';
   const base = ui.split('-')[0] ?? 'en';
   return base in ENDONYM_LOCALE ? base : 'en';
 }
-const lang = ref<string>(defaultLang());
+/** What the reader asked to see, by the picker or by the routing table's
+ *  button. `null` = nobody asked, so the card follows [defaultLang]. */
+const asked = ref<string | null>(null);
+const lang = computed<string>({
+  get: () => asked.value ?? defaultLang(),
+  set: (v) => { asked.value = v; },
+});
 /** The catalog key the visible selection maps to (zh-TW → zh). */
 const langKey = computed(() => (lang.value === 'zh-TW' ? 'zh' : lang.value));
 
@@ -161,9 +176,16 @@ watch(requestedModelLang, (req) => {
 
 interface PackRow {
   entry: CatalogEntry;
+  /** Draws the text while you speak; never the one that recognises. */
+  preview: boolean;
   snap: ModelSnapshot | null;
   face: string;
+  /** The user's own pick for this language, whether or not it can open. */
   selected: boolean;
+  /** The server's answer: this is what opens for the language right now. */
+  opens: boolean;
+  /** The one we suggest for the language: the only row that says so. */
+  best: boolean;
   /** NR-7 — bytes this pack occupies RIGHT NOW, server-measured. `0` means
    *  「nothing of it is on disk」, and that is the whole condition for whether
    *  a delete control exists on the row: there is no such thing as deleting a
@@ -174,21 +196,25 @@ interface PackRow {
   inUse: boolean;
 }
 
-const rows = computed<PackRow[]>(() =>
-  catalogRowsFor(status.value, langKey.value).map((entry) => {
+const rows = computed<PackRow[]>(() => {
+  const verdict = verdictFor(status.value, langKey.value);
+  return catalogRowsFor(status.value, langKey.value).map((entry) => {
     const snap = snapshotForModel(status.value, entry.model_id);
     return {
       entry,
+      preview: isPreviewPack(entry),
       snap,
       // A pack the server listed no snapshot for renders 「unknown」, never an
       // invented 「absent」 with a Download button under it.
-      face: entry.streaming === 'streaming' ? 'streaming' : (snap?.state ?? 'unknown'),
+      face: snap?.state ?? 'unknown',
       selected: status.value?.selected_by_lang[langKey.value] === entry.model_id,
+      opens: verdict?.opens === entry.model_id,
+      best: verdict?.recommended === entry.model_id,
       diskBytes: snap?.disk_bytes ?? 0,
       inUse: modelInUse(status.value, entry.model_id),
     };
-  }),
-);
+  });
+});
 
 const STATE_LABEL = computed<Record<string, string>>(() => ({
   ready: S.model_state_ready,
@@ -197,13 +223,18 @@ const STATE_LABEL = computed<Record<string, string>>(() => ({
   downloading: S.model_state_downloading,
   failed: S.model_state_failed,
   unknown: S.model_state_unknown,
-  streaming: S.model_state_absent, // the chip; the refusal sentence is the stream label
 }));
 const TIER_LABEL = computed<Record<string, string>>(() => ({
   lite: S.model_tier_lite,
-  recommended: S.model_tier_recommended,
   multilingual: S.model_tier_multilingual,
 }));
+/** 「Recommended」 is said once per language and only by the verdict: the
+ *  catalog's own `tier` marks several packs that way for one language, and two
+ *  recommendations are none. */
+function tierLabel(row: PackRow): string | null {
+  if (row.best) return S.model_tier_recommended;
+  return row.entry.tier === 'recommended' ? null : (TIER_LABEL.value[row.entry.tier] ?? null);
+}
 /** 🔴 Keyed by license_class DATA (task §3-6): the funasr label carries "not
  *  open source" and no code path can hand that row the OSI words. */
 const LIC_LABEL = computed<Record<string, string>>(() => ({
@@ -214,8 +245,14 @@ const LIC_LABEL = computed<Record<string, string>>(() => ({
 const STREAM_LABEL = computed<Record<string, string>>(() => ({
   offline: S.model_stream_offline,
   quasi: S.model_stream_quasi,
-  streaming: S.model_stream_streaming,
+  streaming: S.model_stream_quasi, // the reader sees the same thing: text while speaking
 }));
+/** A download, a resume or a retry. For a model it also means 「use this one for
+ *  this language」; a preview pack has nothing to be chosen for, so no language
+ *  travels with it. */
+function fetchPack(row: PackRow): void {
+  void startModelDownload(row.entry.model_id, row.preview ? undefined : langKey.value);
+}
 
 /** One download machine-wide: every other pack's download control stands down
  *  while one runs, with the reason on the row (`model_busy_other`). */
@@ -258,9 +295,12 @@ const filesText = computed(() => {
   if (!s || s.files_total <= 0) return null;
   return SETTINGS_MSG.modelFiles(Math.min(s.files_done + 1, s.files_total), s.files_total);
 });
+/** Every byte is here and the pack is still not ready: it is being checked and
+ *  unpacked, which takes minutes for a large archive on Windows. */
+const settling = computed(() => dl.value?.bytes_total != null && dl.value.bytes_done >= dl.value.bytes_total);
 const etaText = computed(() => {
   const s = dl.value;
-  if (!s) return null;
+  if (!s || settling.value) return null;
   const v = etaFrom(s.bytes_done, s.bytes_total, modelStore.rateSamples);
   if (v.kind === 'no-total') return S.model_eta_no_total;
   if (v.kind === 'estimating') return S.model_eta_estimating;
@@ -311,9 +351,16 @@ async function copyDir(): Promise<void> {
  *  name a pack that was never downloaded, was cancelled halfway, or failed
  *  verification. Rendering the preference under the words 「currently in use」
  *  would put a model name on screen for a language that cannot be transcribed —
- *  R11 in one line. `readyPackForLang` mirrors the server's resolution ladder,
- *  so this strip answers the question it asks. */
+ *  R11 in one line. `readyPackForLang` looks up the server's own answer, so
+ *  this strip answers the question it asks. */
 const inUse = computed(() => readyPackForLang(status.value, langKey.value));
+/** Nothing in use has two reasons, and only one of them is cured by a
+ *  download: 「not here yet」, or 「we have none that is good enough」. */
+const nothingInUse = computed(() =>
+  modelOfferFor(status.value, langKey.value)?.kind === 'no-model'
+    ? SETTINGS_MSG.modelOfferNone(statedLanguageName(langKey.value))
+    : S.model_in_use_none,
+);
 
 /**
  * NR-49b — 「deleting this pack also emptied these languages」.
@@ -345,6 +392,22 @@ function joinNames(names: string[]): string {
   } catch {
     return names.join(', ');
   }
+}
+
+/** How much room a pack that found the disk full needs. */
+function roomNeeded(row: PackRow): number | undefined {
+  const err = row.snap?.error;
+  return row.face === 'failed' && err?.code === 'MODEL_DISK_FULL' ? err.needed_bytes : undefined;
+}
+const diskFull = computed(() => rows.value.some((r) => roomNeeded(r) !== undefined));
+
+/** What to do about a failed download. A full disk is not a network problem. Neither
+ *  is an archive that arrived and could not be unpacked, and we have no sentence for
+ *  that one: the row keeps its state and its button, the reason is in the fold below. */
+function failedNext(row: PackRow): string | null {
+  if (row.snap?.error?.code === 'MODEL_DOWNLOAD_FAILED') return null;
+  const needed = roomNeeded(row);
+  return needed === undefined ? S.model_failed_next : S.model_failed_disk_full.replace('{size}', formatMbCoarse(needed));
 }
 
 const clearedNote = computed(() =>
@@ -418,69 +481,67 @@ const rowErrors = computed(() =>
           <span class="mono strip-id">{{ inUse.model_id }}</span>
         </div>
         <div v-else class="strip-body">
-          <span class="strip-none">{{ S.model_in_use_none }}</span>
+          <span class="strip-none">{{ nothingInUse }}</span>
         </div>
       </div>
 
+      <LocalModelOffer :language="langKey" />
+
       <!-- ③ the packs. One card row each; one primary action, right-aligned. -->
       <p v-if="rows.length === 0" class="sub empty-packs">{{ S.model_no_packs }}</p>
-      <div v-for="row in rows" :key="row.entry.model_id" class="pack" :class="{ current: row.selected }">
+      <div v-for="row in rows" :key="row.entry.model_id" class="pack" :class="{ current: row.opens }">
         <div class="row phead">
-          <span class="chip tier">{{ TIER_LABEL[row.entry.tier] }}</span>
-          <!-- No state chip on a streaming row: "Not downloaded" would imply
-               a download exists to be had, and this phase refuses it — the
-               stream label below carries the truthful sentence. -->
-          <span v-if="row.face !== 'streaming'" class="chip state" :class="row.face">{{ STATE_LABEL[row.face] }}</span>
-          <span v-if="row.selected" class="chip inuse">{{ S.model_in_use }}</span>
+          <span v-if="tierLabel(row)" class="chip tier">{{ tierLabel(row) }}</span>
+          <span class="chip state" :class="row.face">{{ STATE_LABEL[row.face] }}</span>
+          <span v-if="row.opens" class="chip inuse">{{ S.model_in_use }}</span>
           <span class="spacer"></span>
           <!-- ONE primary action per row, at the right edge where a scanning
                eye looks for the verb. The five arms are mutually exclusive by
                `face`, so this is a single button, not a toolbar. -->
-          <template v-if="row.entry.streaming !== 'streaming'">
-            <button v-if="row.face === 'absent'" class="btn pri sm" type="button"
-                    :disabled="rowLocked(row.entry.model_id)"
-                    :title="busyId !== null && busyId !== row.entry.model_id ? S.model_busy_other : ''"
-                    @click="startModelDownload(row.entry.model_id, langKey)">
-              {{ modelStore.busy === 'download' && modelStore.busyActionModelId === row.entry.model_id ? S.model_starting : sizedDownloadLabel(row.entry) }}
-            </button>
-            <button v-else-if="row.face === 'partial'" class="btn pri sm" type="button"
-                    :disabled="rowLocked(row.entry.model_id)"
-                    @click="startModelDownload(row.entry.model_id, langKey)">
-              {{ resumeLabel(row) }}
-            </button>
-            <button v-else-if="row.face === 'failed'" class="btn pri sm" type="button"
-                    :disabled="rowLocked(row.entry.model_id)"
-                    @click="startModelDownload(row.entry.model_id, langKey)">
-              {{ S.model_retry }}
-            </button>
-            <button v-else-if="row.face === 'downloading'" class="btn ghost sm" type="button"
-                    :disabled="actionBusy"
-                    @click="cancelModelDownload(row.entry.model_id)">
-              {{ S.model_cancel }}
-            </button>
-            <button v-else-if="row.face === 'ready' && !row.selected" class="btn ghost sm" type="button"
-                    :disabled="actionBusy"
-                    @click="startModelDownload(row.entry.model_id, langKey)">
-              {{ S.model_use }}
-            </button>
-            <!-- NR-7 (owner ruling 2026-09-02 §5). The SECOND control on the
-                 row, and the rule above still holds: this is not a second
-                 primary. It exists only where there is something to delete
-                 (`diskBytes > 0`), it is ghost-weight and last, and it carries
-                 the destructive class rather than the primary one.
-                 🔴 DISABLED, NOT HIDDEN, for the pack in use. Hiding it would
-                 answer 「why can I delete that one and not this one?」 with
-                 nothing at all; the answer is the sentence rendered directly
-                 under this row. The refusal that MATTERS is still the server's:
-                 MODEL_DELETE_GUARD in
-                 apps/server-core/src/http/stt-model-routes.ts, which a stale
-                 render of this row cannot get past. -->
-            <button v-if="row.diskBytes > 0" class="btn ghost sm danger" type="button"
-                    :disabled="rowLocked(row.entry.model_id) || row.inUse"
-                    @click="deleteModel(row.entry.model_id)">
-              <Icon name="trash" />{{ S.op_delete }}
-            </button>
-          </template>
+          <template v-if="!row.entry.works_here"></template>
+          <button v-else-if="row.face === 'absent'" class="btn pri sm" type="button"
+                  :disabled="rowLocked(row.entry.model_id)"
+                  :title="busyId !== null && busyId !== row.entry.model_id ? S.model_busy_other : ''"
+                  @click="fetchPack(row)">
+            {{ modelStore.busy === 'download' && modelStore.busyActionModelId === row.entry.model_id ? S.model_starting : sizedDownloadLabel(row.entry) }}
+          </button>
+          <button v-else-if="row.face === 'partial'" class="btn pri sm" type="button"
+                  :disabled="rowLocked(row.entry.model_id)"
+                  @click="fetchPack(row)">
+            {{ resumeLabel(row) }}
+          </button>
+          <button v-else-if="row.face === 'failed'" class="btn pri sm" type="button"
+                  :disabled="rowLocked(row.entry.model_id)"
+                  @click="fetchPack(row)">
+            {{ S.model_retry }}
+          </button>
+          <button v-else-if="row.face === 'downloading'" class="btn ghost sm" type="button"
+                  :disabled="actionBusy"
+                  @click="cancelModelDownload(row.entry.model_id)">
+            {{ S.model_cancel }}
+          </button>
+          <button v-else-if="row.face === 'ready' && !row.preview && !row.opens" class="btn ghost sm" type="button"
+                  :disabled="actionBusy"
+                  @click="fetchPack(row)">
+            {{ S.model_use }}
+          </button>
+          <!-- NR-7 (owner ruling 2026-09-02 §5). The SECOND control on the
+               row, and the rule above still holds: this is not a second
+               primary. It exists only where there is something to delete
+               (`diskBytes > 0`), it is ghost-weight and last, and it carries
+               the destructive class rather than the primary one.
+               🔴 DISABLED, NOT HIDDEN, for the pack in use. Hiding it would
+               answer 「why can I delete that one and not this one?」 with
+               nothing at all; the answer is the sentence rendered directly
+               under this row. The refusal that MATTERS is still the server's:
+               MODEL_DELETE_GUARD in
+               apps/server-core/src/http/stt-model-routes.ts, which a stale
+               render of this row cannot get past. -->
+          <button v-if="row.diskBytes > 0" class="btn ghost sm danger" type="button"
+                  :disabled="rowLocked(row.entry.model_id) || row.inUse"
+                  @click="deleteModel(row.entry.model_id)">
+            <Icon name="trash" />{{ S.op_delete }}
+          </button>
         </div>
         <!-- NR-7 — WHY the control above is refused, under the control that is
              refused. Same pair of conditions the button has. Reasoning, and why
@@ -521,15 +582,15 @@ const rowErrors = computed(() =>
              is downloading — it used to run on as more loose lines under the
              buttons — most of what 「很乱」 named. -->
         <div class="dlblock" v-if="row.face === 'downloading' && dl && dl.model_id === row.entry.model_id">
-          <div class="sub strip-h">{{ S.model_state_downloading }}</div>
-          <div class="bar" :class="{ indeterminate: pct === null }">
-            <div v-if="pct !== null" class="fill" :style="{ width: pct + '%' }"></div>
+          <div class="sub strip-h">{{ settling ? S.model_checking : S.model_state_downloading }}</div>
+          <div class="bar" :class="{ indeterminate: pct === null || settling }">
+            <div v-if="pct !== null && !settling" class="fill" :style="{ width: pct + '%' }"></div>
           </div>
           <div class="row nums">
             <span class="pctv" v-if="pctText">{{ pctText }}</span>
             <span class="sub">{{ S.model_downloaded }} {{ doneText }} / {{ totalText }}</span>
-            <span class="sub" v-if="rateText">· {{ rateText }}</span>
-            <span class="sub">· {{ etaText }}</span>
+            <span class="sub" v-if="rateText && !settling">· {{ rateText }}</span>
+            <span class="sub" v-if="etaText">· {{ etaText }}</span>
           </div>
           <div class="row nums" v-if="filesText || dl.current_file">
             <span class="sub" v-if="filesText">{{ filesText }}</span>
@@ -542,7 +603,7 @@ const rowErrors = computed(() =>
           <p class="sub" v-if="resumedText">{{ resumedText }}</p>
           <p class="sub">{{ S.model_cancel_note }}</p>
         </div>
-        <p v-if="row.face === 'failed'" class="sub">{{ S.model_failed_next }}</p>
+        <p v-if="row.face === 'failed' && row.entry.works_here && failedNext(row)" class="sub">{{ failedNext(row) }}</p>
       </div>
 
       <!-- NR-49b — which languages the last delete left without a pack. Under
@@ -552,12 +613,12 @@ const rowErrors = computed(() =>
 
       <!-- What `ready` certifies (and does not — §3's closing warning),
            whenever this language has a verified pack. -->
-      <p v-if="rows.some((r) => r.face === 'ready')" class="sub">{{ S.model_verified }}</p>
+      <p v-if="rows.some((r) => r.face === 'ready' && !r.preview && r.entry.works_here)" class="sub">{{ S.model_verified }}</p>
 
       <!-- the second exit, always stated -->
       <p class="sub">{{ S.model_manual }}</p>
 
-      <p v-if="modelStore.actionError" class="sub warn">{{ S.model_action_failed }}</p>
+      <p v-if="modelStore.nothingHappened" class="sub warn">{{ S.model_action_failed }}</p>
 
       <!-- ⑤ the movable download folder, demoted into a fold. Every control and
            every sentence is unchanged; what changed is that a question asked
@@ -567,8 +628,9 @@ const rowErrors = computed(() =>
            screen does not keep is the failure this repo names most often.
            ⚠️ `open` while the editor is up: a refused folder must leave the
            editor visible with the reason beside it, and a collapsed fold would
-           swallow the refusal. -->
-      <details class="fold storage" v-if="root" :open="editingRoot">
+           swallow the refusal. And after a full disk: the sentence in that pack's
+           row sends the reader to the folder control by its name. -->
+      <details class="fold storage" v-if="root" :open="editingRoot || diskFull">
         <summary class="sub">{{ S.model_storage_title }}</summary>
         <div class="row dir">
           <span class="sub">{{ S.model_root_title }}</span>

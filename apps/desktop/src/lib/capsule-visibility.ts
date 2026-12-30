@@ -18,6 +18,15 @@
 // Session key (roomUuid) change → reset to persistent; same-session reconnect
 // keeps the current mode; a Dismiss suppresses auto-surface for 3 s (F-2359).
 
+//
+// TWO RULE SETS SINCE 2026-12-30 (owner), chosen by a setting that is on by default.
+// Everything above describes the setting switched OFF. Switched ON, the capsule is up
+// exactly while [[CapsuleVisibility.up]] holds: somebody is speaking or waited for, a
+// confirmation is still standing, or something was left to look at. The facts behind it
+// are kept in both cases, so the setting can change at any moment.
+
+import { SentencesInTheAir } from './sentences-in-the-air';
+
 export type VisMode = 'persistent' | 'talk_triggered';
 
 export const DISMISS_SUPPRESS_MS = 3000;
@@ -49,6 +58,103 @@ export class CapsuleVisibility {
    *  arrives can never strand the capsule off-screen. */
   private paused = false;
 
+  // ── the capsule goes away once the text has landed (the setting) ──
+  private autoHide = false;
+  private readonly air = new SentencesInTheAir();
+  /** Something to look at: a text that did not land, words that never got a result, or
+   *  a capsule asked for in the tray. Until the ×, the next landing, or the phone leaving. */
+  private kept = false;
+  /** The confirmation on screen stands until then. */
+  private confirmUntil = 0;
+  /** A phone is in the room, or one just began to speak (that can overtake its own
+   *  presence frame). Without one, nothing brings the capsule up. */
+  private attended = false;
+
+  private up(now: number): boolean {
+    return this.air.busy() || this.kept || now < this.confirmUntil;
+  }
+
+  /** The one line that decides `visible` while the setting is on. */
+  private decide(now: number): void {
+    if (this.autoHide) this.visible = this.attended && !this.paused && this.up(now);
+  }
+
+  /** The setting was read or changed; it takes effect at once. */
+  setAutoHide(on: boolean, now: number): void {
+    if (on === this.autoHide) return;
+    this.autoHide = on;
+    this.mode = 'persistent'; // an earlier × belonged to the other rule set
+    if (on) this.decide(now);
+    else this.visible = this.attended && !this.paused;
+  }
+
+  hidesByItself(): boolean {
+    return this.autoHide;
+  }
+
+  /** The wait is still open. The caller keeps the 6 s watchdog armed for as long as this
+   *  holds, so it always ends. */
+  awaitsMore(): boolean {
+    return this.autoHide && this.air.busy();
+  }
+
+  /** From the drive loop: a confirmation ends by the clock alone. */
+  onTick(now: number): void {
+    this.decide(now);
+  }
+
+  onRelease(): void {
+    this.air.release();
+  }
+
+  /** `stt:interim` / `stt:final`. Words of a recording already given up on bring the
+   *  capsule back: something is being typed again. */
+  onInterim(text: string, now: number): void {
+    if (!this.attended) return;
+    this.air.interim(text);
+    this.decide(now);
+  }
+
+  onFinal(text: string, isSegment: boolean, now: number): void {
+    if (!this.attended) return;
+    this.air.final(text, isSegment);
+    this.decide(now);
+  }
+
+  /** An `inject:result`. `texts` is what the delivery's own row reads; `null` for one that
+   *  answers no sentence (a picture, an old text the PC holds back on purpose).
+   *  `holdMs` is how long its confirmation stands. */
+  onResult(r: { ok: boolean; texts: readonly string[] | null; holdMs: number }, now: number): void {
+    const wasUp = this.up(now);
+    const named = r.texts !== null && this.air.settle(r.texts);
+    if (r.ok) this.onLanded(r.holdMs, now, wasUp);
+    else if (wasUp || named) this.kept = true; // a guess may have hidden it before
+    this.onSettled();
+    this.decide(now);
+  }
+
+  /** A text landed: nothing is left to look at once `holdMs` is over. Also the capsule's
+   *  own re-inject button, whose result never arrives as an `inject:result`. */
+  onLanded(holdMs: number, now: number, wasUp = this.up(now)): void {
+    this.kept = false;
+    if (wasUp) this.confirmUntil = now + holdMs; // a landing never brings the capsule up
+    this.decide(now);
+  }
+
+  /** The recording is void (`audio:stop {discard:true}`). */
+  onDiscarded(now: number): void {
+    this.air.discard();
+    this.onSettled();
+    this.decide(now);
+  }
+
+  /** The 6 s watchdog fired. */
+  onStarved(now: number): void {
+    if (this.air.giveUp()) this.kept = true;
+    this.onSettled();
+    this.decide(now);
+  }
+
   /** A CONNECTION bridge event. `phonePresent` is `mobiles > 0` (R6-C1 — real
    *  phone presence, NOT the desktop's own socket state). A roomUuid change is a
    *  NEW session → reset to persistent (07 §4). A same-session reconnect keeps the
@@ -70,8 +176,10 @@ export class CapsuleVisibility {
   /// method: 「should the capsule be on screen」 already has exactly one door,
   /// and a second entrance would be a second author of the same answer (RV-97).
   /// The caller supplies the fact; every rule below still decides.
-  onConnection(phonePresent: boolean, roomUuid: string | null, presenceEvent = false): void {
+  onConnection(phonePresent: boolean, roomUuid: string | null, presenceEvent = false, now = Date.now()): void {
+    this.attended = phonePresent;
     if (roomUuid !== this.room) {
+      this.kept = false; // a new session; what is being spoken has its own watchdog
       this.room = roomUuid;
       this.mode = 'persistent';
       this.suppressUntil = 0;
@@ -86,6 +194,9 @@ export class CapsuleVisibility {
       this.visible = false;
       this.speaking = false; // nothing is transcribing; the × is live again
       this.paused = false; // 卡 F1: a phone that LEFT is no longer a paused one
+      this.air.clear();
+      this.kept = false;
+      this.confirmUntil = 0;
       return;
     }
     if (arrived) {
@@ -105,13 +216,17 @@ export class CapsuleVisibility {
       // gate each one would re-pop the capsule seconds after it collapsed.
       this.visible = true;
     }
+    this.decide(now); // with the setting on, a phone being there is not a reason to show
   }
 
   /** audio:start fan-out (F-2375): surface immediately, not waiting for the first
    *  interim — UNLESS we are inside the post-Dismiss 3 s suppression (F-2359). In
    *  persistent mode we are already surfaced; this mainly re-surfaces a
    *  talk_triggered capsule for the utterance. */
-  onAudioStart(now: number): void {
+  onAudioStart(now: number, mode = ''): void {
+    this.attended = true;
+    this.air.start(mode);
+    this.confirmUntil = 0; // the morph ends the last confirmation here too
     this.speaking = true;
     // 卡 F1: an utterance is proof the phone is in the foreground, whatever we
     // last believed. Clearing here rather than suppressing means a lost
@@ -147,7 +262,9 @@ export class CapsuleVisibility {
    *  mid-utterance. Returns whether it took effect so the caller
    *  can say so instead of swallowing the click (no silent failure). */
   onDismiss(now: number): boolean {
-    if (this.speaking) return false;
+    if (this.isSpeaking()) return false;
+    this.kept = false;
+    this.confirmUntil = 0;
     this.mode = 'talk_triggered';
     this.visible = false;
     this.suppressUntil = now + DISMISS_SUPPRESS_MS;
@@ -157,7 +274,7 @@ export class CapsuleVisibility {
   /** An utterance is in flight — the × is inert and the UI should show it as
    *  such rather than accept a click and do nothing. */
   isSpeaking(): boolean {
-    return this.speaking;
+    return this.autoHide ? this.air.busy() : this.speaking;
   }
 
   /** 卡 F1 — `audio:pause` from the phone (the app went to background / the
@@ -178,9 +295,10 @@ export class CapsuleVisibility {
    *  the FSM's OWN rules say should be on screen rather than forcing `visible`:
    *  a capsule the user dismissed (talk_triggered, idle) must stay dismissed, and
    *  a room with no phone must stay empty. */
-  onPhoneResumed(): void {
+  onPhoneResumed(now = Date.now()): void {
     this.paused = false;
     this.visible = this.phonePresent && (this.mode === 'persistent' || this.speaking);
+    this.decide(now);
   }
 
   /** Tray double-click / "show capsule" (显示胶囊) (summon): a user gesture to bring back a
@@ -195,6 +313,10 @@ export class CapsuleVisibility {
     this.mode = 'persistent';
     this.suppressUntil = 0;
     this.visible = this.phonePresent;
+    if (this.autoHide && this.phonePresent) {
+      this.kept = true; // up until the next text lands
+      this.paused = false; // a user's own click wins over a phone in the background
+    }
   }
 
   isPhonePresent(): boolean {

@@ -1,7 +1,7 @@
 // SPEC-REF:
 //   docs/archive/strategy/2026-08-22-per-language-stt-model-catalog-task.md (LM-CAT)
-//     §5 (typed loading, phase A = offline kinds only; streaming rows must
-//     fail LOUD AND NAMED, never be fed to an OfflineRecognizer)
+//     §5 (typed loading; a streaming row must fail LOUD AND NAMED here, never be
+//     fed to an OfflineRecognizer)
 //   CLAUDE.md red line: no silent failure
 //
 // The ONE place a catalog row becomes a sherpa-onnx-node OfflineRecognizer
@@ -20,21 +20,13 @@ import {
   type CatalogModel, type ModelFileRole,
 } from './model-catalog';
 
-/**
- * Thrown when a load is asked of a pack this phase cannot open. A NAMED type,
- * because "this pack needs the streaming loader, which this version does not
- * ship" and "the model files are broken" want opposite user actions —
- * matching a message string to tell them apart is how they get conflated the
- * first time someone rewords it.
- */
-export class StreamingLoaderUnsupportedError extends Error {
+/** Thrown when a preview pack is asked to write a transcript. A NAMED type: it
+ *  means one of our own tables is wrong, which wants a different fix than
+ *  broken model files do. */
+export class PreviewModelAsFinalError extends Error {
   constructor(readonly modelId: string) {
-    super(
-      `'${modelId}' is a streaming pack and needs the streaming loader, ` +
-      `which this version does not ship yet (LM-CAT phase D). It cannot be ` +
-      `opened by the offline recognizer.`,
-    );
-    this.name = 'StreamingLoaderUnsupportedError';
+    super(`'${modelId}' is a preview pack; it cannot be opened as the model that writes the transcript`);
+    this.name = 'PreviewModelAsFinalError';
   }
 }
 
@@ -72,13 +64,7 @@ export function offlineModelConfigFor(
   language: string,
   numThreads: number,
 ): Record<string, unknown> {
-  // Phase D refusal FIRST — before any file/role lookup. A streaming row's
-  // file list is deliberately empty, and letting the tokens lookup run first
-  // would report "the catalog row is wrong" for a row that is exactly as
-  // intended; the reader must get the named phase-D sentence.
-  if (model.loader === 'streaming-transducer') {
-    throw new StreamingLoaderUnsupportedError(model.model_id);
-  }
+  if (model.loader === 'streaming-transducer') throw new PreviewModelAsFinalError(model.model_id);
   const common = {
     tokens: fileByRole(model, 'tokens', dir),
     numThreads,
@@ -150,6 +136,28 @@ export function offlineModelConfigFor(
       throw new Error(`unknown loader kind: ${String(_exhaustive)}`);
     }
   }
+}
+
+/** The whole OnlineRecognizer config of a preview pack. One thread: more of them
+ *  only take the processor away from the model that writes the transcript. */
+export function previewRecognizerConfigFor(model: CatalogModel, dir: string): Record<string, unknown> {
+  return {
+    featConfig: { sampleRate: 16_000, featureDim: 80 },
+    modelConfig: {
+      transducer: {
+        encoder: fileByRole(model, 'encoder', dir),
+        decoder: fileByRole(model, 'decoder', dir),
+        joiner: fileByRole(model, 'joiner', dir),
+      },
+      tokens: fileByRole(model, 'tokens', dir),
+      numThreads: 1,
+      provider: 'cpu',
+      debug: 0,
+    },
+    decodingMethod: 'greedy_search',
+    // The orchestrator decides where a line ends; the preview only shows text.
+    enableEndpoint: false,
+  };
 }
 
 /** Do the two kinds whose config embeds the language need a per-language

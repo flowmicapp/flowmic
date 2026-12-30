@@ -210,8 +210,10 @@ void main() {
     await t2.close();
   });
 
-  test('a release DURING the grace window takes the normal stop() path and '
-      'the local notice stays silent (the gate, pinned)', () async {
+  test('a release DURING the grace window takes the normal stop() path, and when '
+      'the line stays away that is said once, not as "recording stopped"', () async {
+    // NR-480: this case used to pin that NOTHING is said, and the sentence was
+    // lost in silence. What it guarded stays: the recorder-state gate below.
     // This case races the release against the grace, so it needs a grace the
     // release's real retention write cannot outrun on a loaded machine: its
     // own session with a 2 s grace instead of the shared 80 ms one.
@@ -239,10 +241,11 @@ void main() {
     await session.pttUp();
     expect(capture.currentState, RecorderState.stopped);
     await Future<void>.delayed(longGrace + _pastGrace); // the grace now expires anyway
-    expect(stopReasons, isEmpty,
+    expect(stopReasons, <String>[kLocalStopReasonReleasedLineLost],
         reason: 'the capture was already down when the grace fired — the '
             'recorder-state gate must not double-report a recording the user '
-            'themselves ended');
+            'themselves ended; and on this storage face only the unsent tail is '
+            'on the disk, which is not the sentence');
     await spill.flush();
     expect(await spill.pendingSegments(), isNotEmpty,
         reason: 'stop()\'s own retention (verb ①) covered this path');

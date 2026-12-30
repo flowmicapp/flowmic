@@ -37,8 +37,9 @@ import '../diag/diag_log.dart';
 import 'timeline_corrupt_archive.dart';
 
 /// Identifies a failed storage operation, separate from a rejected row mutation.
-class TimelineLocalStorageError extends StateError {
+class TimelineLocalStorageError extends StateError implements DiagWrapped {
   TimelineLocalStorageError(this.cause) : super('timeline storage operation failed');
+  @override
   final Object cause;
 }
 

@@ -78,7 +78,11 @@ describe('② the production factory turns it into the unbounded ladder', () => 
     const args: SttStartArgs = { userId: 'u1', mode: 'realtime', delivery: 'none', sourceLang: 'zh', onComplete: () => {}, ...(continuous ? { continuous } : {}) };
     const bridge = factory(new FakeSocket() as unknown as Socket, args);
     const orch = (bridge as unknown as { orchestrator: SttEngineOrchestrator }).orchestrator;
-    expect((orch as unknown as { ladder: { unbounded: boolean } }).ladder.unbounded).toBe(unbounded);
+    const ladder = (orch as unknown as { ladder: { isUnbounded(): boolean } }).ladder;
+    expect(ladder.isUnbounded()).toBe(unbounded);
+    // NR-443: the declaration is written after the factory has returned (`engine/stt-factory.ts`), so it is asked for late.
+    (orch as unknown as { segmentNotTranscribedDeclared: boolean }).segmentNotTranscribedDeclared = true;
+    expect(ladder.isUnbounded(), 'a declared press dials to the end too').toBe(true);
     bridge.dispose();
     db.close();
   });

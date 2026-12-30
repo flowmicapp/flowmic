@@ -21,6 +21,7 @@ import {
   shouldOfferModelSetup,
   sourceLabel,
   stableRate,
+  asModelsStatus, catalogRowsFor, readyPackForLang, recommendedPackForLang,
 } from './model-status';
 
 /** The real manifest's two files, summed:
@@ -84,6 +85,42 @@ describe('asModelSnapshot', () => {
     const s = asModelSnapshot(wire({ state: 'failed', error: { code: 'ENETUNREACH', message: 'hf: no route' } }));
     expect(s?.error).toEqual({ code: 'ENETUNREACH', message: 'hf: no route' });
     expect(asModelSnapshot(wire({ error: { code: '', message: '' } }))?.error).toBeNull();
+  });
+});
+
+describe('the server\'s verdict per language (book 06 §3.1 ⑥)', () => {
+  const full = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
+    ...wire({ state: 'absent' }),
+    catalog: ['a', 'b'].map((id) => ({
+      model_id: id, spoken: ['en', 'fr'], tier: 'recommended', loader: 'whisper', license_class: 'osi',
+      license: 'x', attribution: 'x', streaming: 'offline', bytes_total: 1,
+    })),
+    models: [], selected_by_lang: {}, spoken_langs: ['en', 'fr'],
+    models_root: { dir: '/m', default_dir: '/m', configured: false }, busy_model_id: null, in_use_model_ids: [],
+    language_models: {
+      en: { recommended: 'b', opens: 'a', worth_replacing: true },
+      fr: { recommended: null, opens: null, worth_replacing: false },
+      '*': { recommended: 'a', opens: 'a', worth_replacing: false },
+    },
+    last_spoken_lang: 'fr',
+    ...over,
+  });
+
+  it('is read as sent, and looked up rather than worked out', () => {
+    const s = asModelsStatus(full());
+    expect(s?.last_spoken_lang).toBe('fr');
+    expect(readyPackForLang(s, 'en-GB')?.model_id).toBe('a');
+    expect(recommendedPackForLang(s, 'en')?.model_id).toBe('b');
+    expect(recommendedPackForLang(s, 'fr'), 'two packs claim French and the server suggests neither').toBeNull();
+    expect(readyPackForLang(s, '*')?.model_id, 'the fallback row').toBe('a');
+    expect(catalogRowsFor(s, 'en').map((c) => c.model_id), 'the suggestion is listed first').toEqual(['b', 'a']);
+  });
+
+  it('🔴 an answer without it, or with a broken row, is refused: silence is not 「no language has a model」', () => {
+    for (const bad of [undefined, null, [], { en: null }, { en: { recommended: 'a' } }, { en: { recommended: '', opens: null, worth_replacing: false } }, { en: { recommended: 'b', opens: 'a' } }]) {
+      expect(asModelsStatus(full({ language_models: bad })), JSON.stringify(bad)).toBeNull();
+    }
+    expect(asModelsStatus(full({ last_spoken_lang: undefined }))?.last_spoken_lang).toBeNull();
   });
 });
 

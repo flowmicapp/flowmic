@@ -96,9 +96,9 @@ export const UI_NAVIGATE = 'flowmic://ui-navigate';
 
 /** Frontend-only Tauri event (V2-07.8a): one window changed a LOCAL appearance
  *  pref (UI locale / theme mode). The prefs themselves live in the localStorage
- *  both windows SHARE (same origin, same user-data folder — the capsule-position
- *  clearPos path already relies on that), so the payload is empty on purpose:
- *  the event is just「go re-read」(hydrateLocale + hydrateTheme). Deliberately
+ *  both windows SHARE (same origin, same user-data folder), and the payload says which
+ *  one and its new value: the other process may still read the old one from the store.
+ *  Sent and received only through lib/prefs-sync.ts. Deliberately
  *  NOT in `CH`, same as UI_NAVIGATE — both ends are Vue, no Rust producer or
  *  consumer. */
 export const UI_PREFS_SYNC = 'flowmic://ui-prefs-sync';

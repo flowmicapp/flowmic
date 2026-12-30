@@ -21,6 +21,7 @@
 import 'dart:async';
 
 import '../audio/retained_audio_journal_scan.dart';
+import '../audio/retained_audio_manifest.dart' show kLiveSettlePendingGraceMs;
 import '../audio/retained_audio_spill.dart';
 import 'recovery_backoff.dart';
 
@@ -40,6 +41,7 @@ class RecoveryRetryTimer {
 
   /// The earliest future `nextEligibleAtMs` among recordings an automatic
   /// attempt may still be made for, or null when none is waiting on a clock.
+  /// The end of a live-settle hold ([kLiveSettlePendingGraceMs]) counts as one.
   ///
   /// The same exclusions the journal leg's candidate scan makes, as far as
   /// they decide 「will an automatic attempt ever run」: unreadable, cancelled
@@ -57,7 +59,18 @@ class RecoveryRetryTimer {
       if (m == null || s.quarantined || s.manifestMissing) continue;
       if (s.formatMismatch || s.cancelled || m.settled) continue;
       final RecoveryJobStatus st = RecoveryJobStatus.fromManifest(m);
-      final int? at = st.nextEligibleAtMs;
+      int? at = st.nextEligibleAtMs;
+      // A pass inside the settle hold skips the recording before anything could
+      // remember it (`_scanCandidates`), so the end of the hold is a due time
+      // too: without it a press given up over a drop waited for the next press.
+      // Judged at [nowMs] as well: a pass busy with another recording can outlast
+      // the hold, and by then the scan no longer calls it held. With a backoff
+      // beside it the LATER of the two is the due time.
+      final int? stamp = m.liveSettlePendingAtMs;
+      if (stamp != null && (s.liveSettlePending || stamp <= nowMs)) {
+        final int until = stamp + kLiveSettlePendingGraceMs;
+        if (until > nowMs && (at == null || at < until)) at = until;
+      }
       if (at == null || at <= nowMs || !st.mayAutoAttemptAt(at)) continue;
       if (due == null || at < due) due = at;
     }

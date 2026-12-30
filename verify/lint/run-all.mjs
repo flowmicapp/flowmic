@@ -63,6 +63,7 @@ import mobileWebTokensMirror from './mobile-web-tokens-mirror.mjs';
 import sitePathAllowlistMirror from './site-path-allowlist-mirror.mjs';
 import noCopyPlaceholder from './no-copy-placeholder.mjs';
 import noPublicIp from './no-public-ip.mjs';
+import mailEnglishOnly from './mail-english-only.mjs';
 
 const LINTS = [
   { name: 'protocol-whitelist', run: protocolWhitelist },
@@ -109,6 +110,7 @@ const LINTS = [
   { name: 'site-path-allowlist-mirror', run: sitePathAllowlistMirror },
   { name: 'no-copy-placeholder', run: noCopyPlaceholder },
   { name: 'no-public-ip', run: noPublicIp },
+  { name: 'mail-english-only', run: mailEnglishOnly },
 ];
 
 const COLOR = process.stdout.isTTY && !process.env.NO_COLOR;

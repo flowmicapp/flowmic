@@ -20,6 +20,8 @@ import 'package:meta/meta.dart';
 
 import 'socket_core.dart';
 
+part 'stt_stall.dart';
+
 enum ConnectionState { disconnected, connecting, connected, reconnecting, error }
 
 enum SessionState { disconnected, idle, recording, processing, justDone }
@@ -53,133 +55,6 @@ enum SessionState { disconnected, idle, recording, processing, justDone }
 /// words.
 bool sessionAcceptsPttDown(SessionState s) =>
     s == SessionState.idle || s == SessionState.justDone;
-
-/// Why PROCESSING was closed WITHOUT a terminal stt:final (GA-03). The two
-/// causes read differently to the user —「nothing came back」 vs 「the engine
-/// said it broke」 — so they travel as distinct reasons rather than one blob.
-enum SttStallReason {
-  /// The local safety net fired: no terminal stt:final within processingTimeout.
-  timeout,
-
-  /// The server said the utterance is dead (stt:error with retryable:false).
-  engineError,
-
-  /// owner 2026-07-27: the terminal stt:final ARRIVED and carried no text.
-  /// Nothing was wrong with the pipeline — the engine simply heard nothing — but
-  /// the utterance still produced no row, and the old code returned silently
-  /// (chat_utterance.dart) so the 「转录中」("transcribing") draft just
-  /// vanished. To the user that
-  /// is indistinguishable from a crash: they held the button, spoke, released,
-  /// and the app said nothing at all. No silent failure applies to「什么都没听到」
-  /// ("nothing was heard at all") too.
-  emptyTranscript,
-
-  /// owner 2026-07-27: the platform recorder accepted start(), reported no
-  /// error, drove the whole recording UI — and delivered ZERO bytes. Measured on
-  /// the tablet: red PTT bar, running timer, and `audio intake {"chunks":0}` on
-  /// the server. This is NOT [emptyTranscript]: the engine never got the chance
-  /// to hear anything, so telling the user to「靠近麦克风再说一次」("move closer
-  /// to the mic and say it again") sends them to
-  /// repeat themselves into a microphone that never opened.
-  captureDead,
-}
-
-/// ENG-3 (fix-030) — the stall EVENT: the reason plus, for [SttStallReason
-/// .engineError], the wire `code`/`message` the server's `stt:error` frame
-/// carried.
-///
-/// WHY THIS EXISTS. On the P0 「LAN empty transcript」 runs the server sent an
-/// honest, NAMED terminal `stt:error` (`STT_CONFIG_MISSING` — the sherpa addon
-/// is not shipped in the 0.2.61 payload), and the phone rendered 「没有听到语音」
-/// ("no speech was heard").
-/// One of the two breaks was here: the stall stream carried a bare enum, so by
-/// the time the banner layer asked 「which engine error?」 the answer had been
-/// thrown away in `ptt_inbound.dart` (ENG cards, load-bearing fact #6). The
-/// judging layer must HOLD the facts it judges on (R11) — so the event now
-/// carries them.
-///
-/// `code`/`message` are non-null only when the stall came from a terminal
-/// `stt:error`; a timeout / empty transcript / dead capture has no wire frame
-/// to quote and inventing one would be the exact defect the other direction.
-@immutable
-class SttStall {
-  /// Which wall was hit — same enum, same four values as before.
-  final SttStallReason reason;
-
-  /// The `stt:error` frame's `code`, verbatim off the wire (a protocol
-  /// registry identifier such as `STT_CONFIG_MISSING`). Null when this stall
-  /// was not produced by an `stt:error` frame.
-  final String? code;
-
-  /// The frame's `message` — the ENGINE'S own sentence (e.g. "sherpa-local
-  /// open failed: Cannot find module 'sherpa-onnx-node'"). Kept verbatim for
-  /// diagnostics; the banner renders the phone's own string table, never this.
-  final String? message;
-
-  /// WP-9 (2026-09-02) — the `stt:error` frame's additive `judged_account`
-  /// field, verbatim off the wire (`'self'` | `'pc_owner'`). Only meaningful
-  /// for `code == 'QUOTA_EXCEEDED'` (card QTA-2 checks two ledgers); null on
-  /// every other code, and null on a server that predates this field — which
-  /// [recording_strings.dart]'s `sttStallBannerMessage` reads as `'self'` (the
-  /// pre-existing sentence), never as a third, unlabelled state.
-  final String? judgedAccount;
-
-  /// Card EMPTY-1 (2026-09-04) — the `stt:final` frame's additive `empty_reason`,
-  /// verbatim off the wire. Only meaningful for
-  /// [SttStallReason.emptyTranscript]: it is the SERVER'S answer to 「why did
-  /// this final carry no text」, which the phone cannot work out for itself
-  /// (bytes the feed gate accepted, and whether an engine already complained,
-  /// are facts only the server holds — R11).
-  ///
-  /// Null on a server that predates the field, and null on every other stall
-  /// reason — which `sttStallBannerMessage` reads as the pre-existing 「no
-  /// speech was heard」 sentence, never as a third, unlabelled state.
-  final String? emptyReason;
-
-  /// Card G-2c (2026-09-11) — the ceiling that refused is the SITE DEMO's
-  /// per-device grant rather than a monthly plan. Only meaningful for
-  /// `code == 'QUOTA_EXCEEDED'`.
-  ///
-  /// 🔴 IT IS A PHONE-SIDE INFERENCE AND THE NAME OF THE FIELD MUST NOT HIDE
-  /// THAT. Every other field on this class is a wire value quoted verbatim;
-  /// this one is read off the LAST `billing:budget` frame (`mode == 'trial'`,
-  /// which the relay emits only in the demo room) by `ptt_inbound.dart`,
-  /// because the refusal frame physically cannot carry it: `judged_account` is
-  /// a closed `'self' | 'pc_owner'` enum and widening it is a protocol change.
-  ///
-  /// `false` is 「not a demo grant, as far as this phone can tell」 — which is
-  /// every ordinary pairing and every relay that never sent a budget frame —
-  /// and it selects the pre-existing monthly sentence unchanged.
-  final bool trialCeiling;
-
-  /// FR-M1 — the leg that refused is the computer's own service (phone-side,
-  /// `PttSession.serverChannel` at receipt). False when not measured.
-  final bool engineOnComputer;
-
-  const SttStall(this.reason,
-      {this.code, this.message, this.judgedAccount, this.emptyReason,
-      this.trialCeiling = false, this.engineOnComputer = false});
-
-  @override
-  bool operator ==(Object other) =>
-      other is SttStall &&
-      other.reason == reason &&
-      other.code == code &&
-      other.message == message &&
-      other.judgedAccount == judgedAccount &&
-      other.emptyReason == emptyReason &&
-      other.trialCeiling == trialCeiling &&
-      other.engineOnComputer == engineOnComputer;
-
-  @override
-  int get hashCode =>
-      Object.hash(reason, code, message, judgedAccount, emptyReason,
-          trialCeiling, engineOnComputer);
-
-  @override
-  String toString() =>
-      'SttStall(${reason.name}${code == null ? '' : ', code=$code'})';
-}
 
 @immutable
 class FlowmicStateSnapshot {
@@ -250,7 +125,16 @@ class FlowmicStateMachine {
   Timer? _justDoneTimer;
   Timer? _dropGraceTimer;
   Timer? _processingTimer;
-  SessionState? _heldSession;
+
+  /// The link is down and the session is being kept through [_sessionDropGrace].
+  ///
+  /// 🔴 NR-480 — A FACT ABOUT THE LINK, NOT A SECOND COPY OF THE SESSION. It used
+  /// to be the [SessionState] seen at the drop, written back over [_sess] when the
+  /// link returned. [_sess] is never cleared during the hold and goes on answering
+  /// to the user, so a release or a swipe-up made in those three seconds was undone
+  /// by the older copy: RECORDING again, with the microphone already closed and
+  /// nothing left that could end it.
+  bool _sessionHeld = false;
 
   // sync:true makes test assertions deterministic without futures — the spec
   // contract is "transition → snapshot observable immediately".
@@ -281,7 +165,8 @@ class FlowmicStateMachine {
   Stream<IllegalTransition> get illegalTransitions => _illegalCtl.stream;
 
   /// PROCESSING was closed without a terminal stt:final — the utterance
-  /// produced nothing. Fires exactly once per stall, carrying WHY (and, for a
+  /// produced nothing (or, for [SttStall.finalFollows], part of it is missing
+  /// and PROCESSING goes on). Fires exactly once per stall, carrying WHY (and, for a
   /// terminal `stt:error`, the wire code+message — ENG-3). The UI raises a
   /// fail-loud banner off this (never silent): the user pressed PTT and got no
   /// result, which must never look like nothing happened.
@@ -324,9 +209,9 @@ class FlowmicStateMachine {
       // instantly. Hold the active session; reset only if the drop outlasts
       // [_sessionDropGrace].
       if (_sess != SessionState.disconnected && _sess != SessionState.idle) {
-        // 🔴 Card P2-2 (2026-09-02) — [_heldSession] is the ONLY signal this
+        // 🔴 Card P2-2 (2026-09-02) — [_sessionHeld] is the ONLY signal this
         // branch has for "is a hold already in progress", because [_sess]
-        // itself is never cleared while held (it is what gets RESTORED). A
+        // itself is never cleared while held. A
         // socket bouncing disconnected → connecting → error before it ever
         // reaches `connected` fires [onSocketStatus] once per hop, and every
         // hop used to re-arm [_dropGraceTimer] from zero — so the promised
@@ -335,8 +220,8 @@ class FlowmicStateMachine {
         // must be armed once, on the transition INTO the hold, and left alone
         // for every subsequent "still not connected" flip until it fires or
         // the link recovers.
-        final bool alreadyHeld = _heldSession != null;
-        _heldSession = _sess;
+        final bool alreadyHeld = _sessionHeld;
+        _sessionHeld = true;
         _justDoneTimer?.cancel();
         _justDoneTimer = null;
         // The PROCESSING net is stopped for the duration of the hold and
@@ -350,16 +235,17 @@ class FlowmicStateMachine {
           _dropGraceTimer = Timer(_sessionDropGrace, _onDropGraceFired);
         }
       } else {
+        // Nothing (any more) to keep: idle at the drop, or the user ended the
+        // utterance during the hold and the link has now flipped again.
+        _endHold();
         _resetSession();
       }
     } else if (_conn == ConnectionState.connected) {
-      // Link recovered: cancel any pending drop-grace reset and restore the
-      // held session (if the drop was within the grace, the session survived).
-      _dropGraceTimer?.cancel();
-      _dropGraceTimer = null;
-      if (_heldSession != null) {
-        _sess = _heldSession!;
-        _heldSession = null;
+      // Link recovered: cancel any pending drop-grace reset. The session (if the
+      // drop was within the grace) goes on as it IS now, not as it was at the
+      // drop — see [_sessionHeld].
+      if (_sessionHeld) {
+        _endHold();
         // Every held state whose exit is TIMER-driven must get its timer back —
         // the hold cancelled them all, and a restored state with no timer is a
         // state with no exit (GA-03 / GA-27).
@@ -375,11 +261,18 @@ class FlowmicStateMachine {
           _justDoneTimer?.cancel();
           _justDoneTimer = Timer(_justDoneDuration, _onJustDoneTimerFired);
         }
-      } else if (_sess == SessionState.disconnected) {
+      }
+      if (_sess == SessionState.disconnected) {
         _sess = SessionState.idle;
       }
     }
     _emit();
+  }
+
+  void _endHold() {
+    _dropGraceTimer?.cancel();
+    _dropGraceTimer = null;
+    _sessionHeld = false;
   }
 
   /// PTT down — valid at CONNECTED + [sessionAcceptsPttDown] (IDLE, or the
@@ -410,6 +303,19 @@ class FlowmicStateMachine {
       return;
     }
     _sess = SessionState.recording;
+    _emit();
+  }
+
+  /// NR-480 — a long recording was stopped on this phone while the link was away
+  /// (`PttSession.stopContinuousOffline`, the only caller). Its session ends here
+  /// and now, exactly as it would when the 3 s drop grace runs out: without this,
+  /// a link that came back in time restored `recording` for a recording that was
+  /// already over. No-op in every other state.
+  void onContinuousStoppedOffline() {
+    if (_sess != SessionState.recording) return;
+    _endHold();
+    _resetSession();
+    if (_conn == ConnectionState.connected) _sess = SessionState.idle;
     _emit();
   }
 
@@ -487,8 +393,11 @@ class FlowmicStateMachine {
     final SttStall? pending = _pendingTerminalError;
     if (pending != null) {
       _pendingTerminalError = null;
-      _stallProcessing(pending);
-      return;
+      if (!pending.finalFollows) {
+        _stallProcessing(pending);
+        return;
+      }
+      _sayStall(pending); // NR-478: said now, and the wait below goes on
     }
     if (netAtLeast != null) _armLongStopDeadline(netAtLeast);
     _startProcessingWatchdog();
@@ -546,11 +455,30 @@ class FlowmicStateMachine {
   /// The transport stayed down past the grace — a real disconnect, not a blip —
   /// so tear the held session down now.
   void _onDropGraceFired() {
-    _dropGraceTimer = null;
-    _heldSession = null;
+    // A long recording's wait is excluded: its rows are already on screen and
+    // its missing end has its own sentence (`articleTailOwed…`).
+    _releasedPressLost =
+        _sess == SessionState.processing && _longStopTimer == null;
+    _longStopLost =
+        _sess == SessionState.processing && _longStopTimer != null;
+    _endHold();
     _resetSession();
     _emit();
+    _releasedPressLost = _longStopLost = false;
   }
+
+  /// The same moment for a LONG recording that was waiting for its last words.
+  /// Reader: `PttSession._onLinkLossEdge`.
+  bool get longStopLost => _longStopLost;
+  bool _longStopLost = false;
+
+  /// NR-480 — true only while the snapshot above is being delivered (the stream
+  /// is synchronous), and only when the press it ends had already been let go:
+  /// nothing will come back for it and nobody has said so yet. A reset for any
+  /// other cause (auth expiry, a stop) never sets it.
+  /// Reader: `PttSession._onLinkLossEdge`.
+  bool get releasedPressLost => _releasedPressLost;
+  bool _releasedPressLost = false;
 
   // ─────────────────────────────────────── PROCESSING safety net (GA-03)
   //
@@ -592,9 +520,6 @@ class FlowmicStateMachine {
 
   void _onLongStopDeadline() {
     _longStopTimer = null;
-    // Inside a link hold the session is restored from [_heldSession]: it must
-    // come back at rest, or the deadline would be undone by the reconnect.
-    if (_heldSession == SessionState.processing) _heldSession = SessionState.idle;
     _stallProcessing(const SttStall(SttStallReason.timeout));
   }
 
@@ -626,9 +551,6 @@ class FlowmicStateMachine {
     if (_sess != SessionState.processing) return;
     _cancelProcessingWatchdog();
     _sess = SessionState.idle;
-    // A held link restores what it holds; restoring a net-less PROCESSING
-    // would be a state with no exit.
-    if (_heldSession != null) _heldSession = SessionState.idle;
     _emit();
   }
 
@@ -679,6 +601,8 @@ class FlowmicStateMachine {
     /// caller and test keeps the sentence it had.
     bool trialCeiling = false,
     bool engineOnComputer = false,
+    /// NR-478 — see [SttStall.finalFollows].
+    bool finalFollows = false,
   }) {
     final SttStall stall = SttStall(
       SttStallReason.engineError,
@@ -687,17 +611,26 @@ class FlowmicStateMachine {
       judgedAccount: judgedAccount,
       trialCeiling: trialCeiling,
       engineOnComputer: engineOnComputer,
+      finalFollows: finalFollows,
     );
     // AW-1b: immediate, unconditional — fires even on the branches below that
     // latch or refuse. Those branches decide what the FSM does; this is only
     // what a read-only observer is told happened.
     if (!_sttErrorImmediateCtl.isClosed) _sttErrorImmediateCtl.add(stall);
     if (_sess == SessionState.recording) {
+      // 「A stretch is missing」 never replaces a verdict that ended the run.
+      if (finalFollows && _pendingTerminalError?.finalFollows == false) return;
       _pendingTerminalError = stall;
       return;
     }
     if (_sess != SessionState.processing) {
       _refuse('sttTerminalError', 'requires session=recording|processing');
+      return;
+    }
+    if (finalFollows) {
+      // NR-478 — said now; PROCESSING keeps waiting for the sentence, under the
+      // net it already has. This frame does not restart that net.
+      _sayStall(stall);
       return;
     }
     _stallProcessing(stall);
@@ -744,6 +677,10 @@ class FlowmicStateMachine {
     if (_sess != SessionState.processing) return;
     _sess = SessionState.idle;
     _emit();
+    _sayStall(stall);
+  }
+
+  void _sayStall(SttStall stall) {
     if (!_sttStalledCtl.isClosed) _sttStalledCtl.add(stall);
   }
 
@@ -762,9 +699,7 @@ class FlowmicStateMachine {
   /// DISCONNECTED. Separate from connection status because auth expiry drains
   /// PAIRING + SESSION together (see AuthExpiredHandler), not just the wire.
   void onAuthExpired() {
-    _dropGraceTimer?.cancel();
-    _dropGraceTimer = null;
-    _heldSession = null;
+    _endHold();
     _resetSession();
     _emit();
   }

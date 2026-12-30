@@ -2,8 +2,9 @@
 //
 // THE ASSERTION THE AUDIT ASKED FOR, in its own words: 「恢复文案三分支（有入口/
 // 无入口/服务器不支持）; O-8 未裁 ⇒ 不出现「需手动发送」」 — the recovery copy
-// branches by what is actually possible, and while O-8 stands (it is now ruled:
-// there IS no send entry) the words 「send it manually」 must not appear.
+// branches by what is actually possible, and THIS SCREEN has no send entry (O-8),
+// so the words 「send it manually」 must not appear on it. The entry is on the
+// written row in the history (NR-362, `chat_unsent_row_action.dart`).
 //
 // 🔴 IT MOUNTS THE REAL SCREEN. `PendingRecoveryPage` over a fake source, one
 // state at a time — CLAUDE.md anti-façade ⑥: 「验收用例必须挂载 X 屏」. Asserting
@@ -217,7 +218,7 @@ void main() {
           ]) {
             expect(lower.contains(banned), isFalse,
                 reason: '${locale.name}: 「$sentence」 names a destination that '
-                    'has no entry point (owner ruling O-8)');
+                    'has no entry point here (owner ruling O-8)');
           }
         }
       }

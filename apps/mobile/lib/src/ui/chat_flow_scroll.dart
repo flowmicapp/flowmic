@@ -177,7 +177,12 @@ extension _ChatFlowScroll on _ChatFlowPageState {
                 // delivery, tried now). Merging them would either type a
                 // picture's descriptor into the document or paste the picture
                 // twice. The tile still gates WHEN the affordance shows.
-                onRetry: controller.resendEntry,
+                // Not while this row is being translated or organized: a press
+                // would type the words as spoken, and the result would stand
+                // beside them as a second row to send.
+                onRetry: controller.utteranceCompose.activeEntryId == entry.id
+                    ? null
+                    : controller.resendEntry,
                 // owner 2026-07-27 double-tap full-screen preview + RV-93 two sizes: the row's 256 px
                 // thumbnail paints instantly, and the DELIVERED picture replaces
                 // it when the disk read returns. The future is started here, in

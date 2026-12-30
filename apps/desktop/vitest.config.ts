@@ -16,6 +16,10 @@ export default defineConfig({
     // .vue files stay on the default SSR transform — prefs-appearance.test.ts
     // 组件级测试 actually RENDERS them through vue/server-renderer
     // (renderToString), so the SSR compile shape is used, not fought.
+    // One exception: this file PRESSES the buttons of a whole screen, and the SSR
+    // shape carries no handlers. It gets the client compile, still without a DOM
+    // (a createRenderer tree of plain objects).
+    testTransformMode: { web: ['**/src/main-window/local-model-language-match.test.ts'] },
     //
     // 20s, not vitest's 5s default — a CI measurement, not taste. On GitHub's
     // windows-latest the suite hit the 5s ceiling twice within one hour on

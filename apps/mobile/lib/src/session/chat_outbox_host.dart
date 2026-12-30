@@ -616,8 +616,14 @@ void onFsmChangeRouted(ChatController c, FlowmicStateSnapshot s) {
   }
   // Card RC-3 — the session came to rest: an owed tail whose journal already
   // closed can be fed now (the other half is `_onOwedTailReady`).
+  // NR-480 — or it came back from `disconnected`: a long recording stopped with
+  // the line away closes its journal while the session is not at rest, so
+  // `_onOwedTailReady` turns away, and no other edge asked again. The tail then
+  // waited for a final nobody owed until the app was restarted.
   if (prevSess == SessionState.processing &&
-      s.session != SessionState.processing) {
+          s.session != SessionState.processing ||
+      prevSess == SessionState.disconnected &&
+          sessionAcceptsPttDown(s.session)) {
     maybeSweepOwedTailRouted(c);
   }
   // Follow-up (MAIN 2026-09-24) — a LIVE session came to rest. Its final may

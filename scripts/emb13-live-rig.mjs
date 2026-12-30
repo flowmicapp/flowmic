@@ -177,7 +177,7 @@ async function startRelay(cfg, runDir) {
     // A LOCAL process env, this bench only. The production switch is not touched.
     FLOWMIC_MANAGED_STT_ENABLED: '1',
     FLOWMIC_MANAGED_STT_ENGINE: cfg.soniox.FLOWMIC_MANAGED_STT_ENGINE,
-    FLOWMIC_MANAGED_STT_MODEL: cfg.soniox.FLOWMIC_MANAGED_STT_MODEL ?? 'stt-rt-v5',
+    FLOWMIC_MANAGED_STT_MODEL: cfg.soniox.FLOWMIC_MANAGED_STT_MODEL ?? 'stt-rt-v6',
     FLOWMIC_MANAGED_STT_API_KEY: cfg.soniox.FLOWMIC_MANAGED_STT_API_KEY,
     FLOWMIC_USAGE_EVENTS_ENABLED: '1',
     // No status probes from a bench: each one holds a billed vendor stream on this key

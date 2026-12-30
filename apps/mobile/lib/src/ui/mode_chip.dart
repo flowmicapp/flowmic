@@ -39,8 +39,6 @@
 // `compose_three_row_layout_test.dart` pins that it is on screen whenever the
 // buffer is non-empty).
 
-import 'dart:math' as math;
-
 import 'package:flutter/widgets.dart';
 import 'package:flutter/material.dart'
     show Colors, Icons, InkWell, showModalBottomSheet;
@@ -72,9 +70,16 @@ class ModeSegmentedControl extends StatelessWidget {
     required this.mode,
     required this.strings,
     required this.onSelect,
+    this.sidePadding = _itemHPad,
   });
 
   final FlowMode mode;
+
+  /// The room each word has at its left and right, between [_itemHPadTight] and
+  /// [_itemHPad]. Row 1 (`mode_policy_row.dart`) sets it from
+  /// [sidePaddingFor]: the padding is what gives when the line is narrow, so
+  /// that the word never has to.
+  final double sidePadding;
 
   /// Required, deliberately — no zh fallback (façade rule ②); the mode word is
   /// user-visible copy resolved from the catalogue, never the OS locale.
@@ -111,7 +116,13 @@ class ModeSegmentedControl extends StatelessWidget {
   /// `.sgi{padding:…14px}` — each segment's horizontal padding.
   static const double _itemHPad = 14;
 
-  /// `.seg{gap:2px}` — between segments only.
+  /// How far [_itemHPad] may be tightened before row 1 takes a second line.
+  /// The web page's strip has the same pair (`--fm-pad-segment-tight` 6 +
+  /// `--fm-pad-segment-give` 8, flowmic-web `apps/mic/src/styles/tokens.css`).
+  static const double _itemHPadTight = 6;
+
+  /// `.seg{gap:2px}` — between segments; half of it rides on each side of each
+  /// segment, and the pill's own inset gives that half back at its two ends.
   static const double _itemGap = 2;
 
   /// `.sgi` is regular 12.5; only `.sgi.on` is 600.
@@ -121,12 +132,10 @@ class ModeSegmentedControl extends StatelessWidget {
     fontWeight: on ? FontWeight.w600 : FontWeight.w400,
   );
 
-  /// The width this control needs to paint all three words in full, under the
-  /// ambient text style and scale — read off the same constants and the same
-  /// [_labelStyle] that [build] paints with (one author; the idiom is
-  /// `AiActionRow.labelledRowWidth`). Row 1 (`_modePolicyRowRouted`) spends it
-  /// to decide how much room the policy chip may take, so that the chip gives
-  /// way before a mode word does.
+  /// The width this control needs to paint all three words in full with
+  /// [_itemHPad] at their sides, under the ambient text style and scale — read
+  /// off the same constants and the same [_labelStyle] that [build] paints with
+  /// (one author; the idiom is `AiActionRow.labelledRowWidth`).
   ///
   /// ⚠️ Billed for the CURRENT [selected] mode: the selected word is 600 and
   /// the others 400, so the bill moves by a fraction of a glyph on a switch.
@@ -136,14 +145,30 @@ class ModeSegmentedControl extends StatelessWidget {
     AppStrings strings,
     FlowMode selected,
   ) =>
+      tightWidth(context, strings, selected) +
+      (_itemHPad - _itemHPadTight) * 2 * kModeOrder.length;
+
+  /// [naturalWidth] with the side padding at its tightest: the least width at
+  /// which every word is still whole. Row 1 (`mode_policy_row.dart`) spends it
+  /// to decide between one line and two.
+  static double tightWidth(
+    BuildContext context,
+    AppStrings strings,
+    FlowMode selected,
+  ) =>
       _itemInset * 2 +
       _itemGap * (kModeOrder.length - 1) +
-      _segmentWidths(context, strings, selected)
-          .fold<double>(0, (double a, double b) => a + b);
+      _itemHPadTight * 2 * kModeOrder.length +
+      _wordsWidth(context, strings, selected);
 
-  /// Each segment's own width (padding + its word), in [kModeOrder] order —
-  /// the one measurement both [naturalWidth] and [build]'s flex shares read.
-  static List<double> _segmentWidths(
+  /// The side padding for a control that has [spare] dp more than
+  /// [tightWidth]: shared equally by the words' six sides, never above the
+  /// mock's 14 (three short words are not stretched apart).
+  static double sidePaddingFor(double spare) =>
+      (_itemHPadTight + spare / (2 * kModeOrder.length))
+          .clamp(_itemHPadTight, _itemHPad);
+
+  static double _wordsWidth(
     BuildContext context,
     AppStrings strings,
     FlowMode selected,
@@ -153,66 +178,60 @@ class ModeSegmentedControl extends StatelessWidget {
     // carries letter spacing that a bare style does not model
     // (`AiActionRow.labelledRowWidth` measured that under-bill).
     final TextStyle ambient = DefaultTextStyle.of(context).style;
-    return <double>[
-      for (final FlowMode m in kModeOrder)
-        _itemHPad * 2 +
-            (TextPainter(
-              text: TextSpan(
-                text: strings.modeLabel(m),
-                style: ambient.merge(_labelStyle(m == selected)),
-              ),
-              textDirection: TextDirection.ltr,
-              textScaler: scaler,
-              locale: Localizations.maybeLocaleOf(context),
-              maxLines: 1,
-            )..layout())
-                .width,
-    ];
+    double sum = 0;
+    for (final FlowMode m in kModeOrder) {
+      final TextPainter p = TextPainter(
+        text: TextSpan(
+          text: strings.modeLabel(m),
+          style: ambient.merge(_labelStyle(m == selected)),
+        ),
+        textDirection: TextDirection.ltr,
+        textScaler: scaler,
+        locale: Localizations.maybeLocaleOf(context),
+        maxLines: 1,
+      )..layout();
+      sum += p.width;
+      p.dispose();
+    }
+    return sum;
   }
 
   @override
   Widget build(BuildContext context) {
     // `.seg{display:flex;background:var(--chipbg);border-radius:99px;
-    //       padding:3px;gap:2px}` — a content-sized pill, no border.
+    //       padding:3px;gap:2px}` — no border; the pill takes the width it is
+    // given and the words sit centred in it.
     // ⚠️ The 3px of `padding` is deliberately only HORIZONTAL here; the
     // vertical half rides on each item (see [_itemInset]).
-    final List<double> widths = _segmentWidths(context, strings, mode);
-    return SizedBox(
-      height: _hitHeight,
-      child: Container(
-      padding: const EdgeInsets.symmetric(horizontal: _itemInset),
-      alignment: Alignment.center,
+    return Container(
+      constraints: const BoxConstraints(minHeight: _hitHeight),
+      padding: const EdgeInsets.symmetric(
+        horizontal: _itemInset - _itemGap / 2,
+      ),
       decoration: BoxDecoration(
         color: FlowMicDockColors.chipbg,
-        borderRadius: BorderRadius.circular(99),
+        // Half of one run's height: the same capsule the mock's 99px draws,
+        // and still a corner when the pill holds two runs.
+        borderRadius: BorderRadius.circular(_hitHeight / 2),
       ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          for (int i = 0; i < kModeOrder.length; i++) ...<Widget>[
-            if (i > 0) const SizedBox(width: _itemGap),
-            // Flexible, not Expanded: the mock's items are CONTENT-sized
-            // (`.sgi` has no flex), so three equal thirds would stretch the
-            // English words apart. Flexible still lets a genuinely too-narrow
-            // run squeeze them (their own ellipsis takes over) instead of
-            // overflowing the row.
-            // 🔴 The flex share is each segment's OWN width, not an equal
-            // third (2026-09-30). A Row hands every flexible child at most
-            // 「free space × its flex share」, so with equal shares a long
-            // word was squeezed whenever it was wider than a third of the
-            // pill, even with room to spare overall — measured in de / fr /
-            // es at 360dp with row 1 already giving the segments the room.
-            // Proportional shares make 「the words fit」 mean exactly 「the
-            // sum fits」, which is the sum [naturalWidth] bills. Hundredths
-            // of a dp, because a flex is an int.
-            Flexible(
-              flex: math.max(1, (widths[i] * 100).round()),
-              child: _segment(kModeOrder[i]),
-            ),
+      child: Align(
+        heightFactor: 1,
+        // 🔴 A Wrap, not a Row of Flexibles. A Row that is too narrow takes
+        // the missing width out of the words; here a segment is as wide as its
+        // word asks, and the third one starts a second run when even the whole
+        // screen cannot hold all three (German at 130% on 320dp, in a system
+        // face a little wider than Roboto).
+        child: Wrap(
+          alignment: WrapAlignment.center,
+          children: <Widget>[
+            for (final FlowMode m in kModeOrder)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: _itemGap / 2),
+                child: _segment(m),
+              ),
           ],
-        ],
+        ),
       ),
-    ),
     );
   }
 
@@ -246,7 +265,7 @@ class ModeSegmentedControl extends StatelessWidget {
           //   still centres it inside the 32dp minimum.
           // `.sgi{padding:6px 14px;border-radius:99px}`; `.sgi.on` adds the
           // panel fill and the 0 1 3 rgba(0,0,0,.14) lift.
-          padding: const EdgeInsets.symmetric(horizontal: _itemHPad),
+          padding: EdgeInsets.symmetric(horizontal: sidePadding),
           decoration: on
               ? BoxDecoration(
                   color: FlowMicDockColors.panel,
@@ -266,7 +285,8 @@ class ModeSegmentedControl extends StatelessWidget {
               // criterion must fall on the **rendered result**, not
               // `Text.data`. `compose_three_row_layout_test.dart` asserts
               // `didExceedMaxLines`/intrinsic width vs. the actual box, not
-              // what is written here.
+              // what is written here. The ellipsis is reachable only by ONE
+              // word wider than the whole pill.
               overflow: TextOverflow.ellipsis,
               style: _labelStyle(on),
             ),
@@ -333,8 +353,8 @@ class TranslateTargetChip extends StatelessWidget {
 
   /// The chip's painted width for [target], billed like
   /// [ModeSegmentedControl.naturalWidth] (same constants as [build]). Row 1
-  /// adds it to the segments' bill while translate is selected, because the
-  /// two travel as one group.
+  /// (`mode_policy_row.dart`) adds it to the send chip's bill while translate
+  /// is selected, because those two travel together.
   static double naturalWidth(
     BuildContext context,
     AppStrings strings,
@@ -358,19 +378,30 @@ class TranslateTargetChip extends StatelessWidget {
     return InkWell(
       onTap: enabled && onTap != null ? () => _pick(context) : null,
       borderRadius: BorderRadius.circular(12),
-      child: Container(
-        height: 38,
-        padding: const EdgeInsets.symmetric(horizontal: _hPad),
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: FlowMicColors.tealSoft,
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: Opacity(
-          opacity: enabled ? 1 : 0.45,
-          child: Text(
-            strings.translateTargetLabel(target),
-            style: _labelStyle,
+      // 44dp to touch around a 38dp face, the same one-box answer the segments
+      // give ([ModeSegmentedControl]).
+      child: SizedBox(
+        height: 44,
+        child: Align(
+          widthFactor: 1,
+          child: Container(
+            height: 38,
+            padding: const EdgeInsets.symmetric(horizontal: _hPad),
+            decoration: BoxDecoration(
+              color: FlowMicColors.tealSoft,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Align(
+              widthFactor: 1,
+              child: Opacity(
+                opacity: enabled ? 1 : 0.45,
+                child: Text(
+                  strings.translateTargetLabel(target),
+                  maxLines: 1,
+                  style: _labelStyle,
+                ),
+              ),
+            ),
           ),
         ),
       ),

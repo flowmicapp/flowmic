@@ -74,7 +74,7 @@ function recordingFactory(): { factory: EngineFactory; built: SttEngineId[] } {
 // says. Writing these fixtures the obvious way (Soniox = all languages, per owner's
 // initial-config ruling) is what surfaced it.
 const CLOUD_PRIMARY = {
-  id: 'cloud-primary', provider: 'soniox', model: 'stt-rt-v5',
+  id: 'cloud-primary', provider: 'soniox', model: 'stt-rt-v6',
   api: 'wss://example.invalid/rt', region: '*', languages: ['zh', 'en'],
   role: 'primary', enabled: true, priority: 0, api_key: 'platform-key',
 };
@@ -121,7 +121,7 @@ describe('O-5 is wired: selectRoute runs on the real managed path', () => {
     const sel = lines.find(([m]) => m === 'stt.pool selected a route');
     expect(sel, 'no pool selection line ⇒ selectRoute was never reached').toBeDefined();
     expect(sel?.[1]).toMatchObject({
-      route_id: 'cloud-primary', provider: 'soniox', model: 'stt-rt-v5',
+      route_id: 'cloud-primary', provider: 'soniox', model: 'stt-rt-v6',
       pool_source: 'pool-env', language: 'zh', candidates: 2,
     });
     // ② and the session it produced is the managed one (T7 provenance intact).
@@ -149,7 +149,7 @@ describe('O-5 is wired: selectRoute runs on the real managed path', () => {
     const env = {
       FLOWMIC_MANAGED_STT_ENABLED: '1',
       FLOWMIC_MANAGED_STT_ENGINE: 'soniox',
-      FLOWMIC_MANAGED_STT_MODEL: 'stt-rt-v5',
+      FLOWMIC_MANAGED_STT_MODEL: 'stt-rt-v6',
       FLOWMIC_MANAGED_STT_API_KEY: 'platform-key',
     } as unknown as NodeJS.ProcessEnv;
     const pool = loadPool(env);

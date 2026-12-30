@@ -382,11 +382,11 @@ function wire(db: DbConnection): { mobile: FakeSocket; remainingSttMs: () => num
 }
 
 describe('fix-025 — `audio:auto-stopped{reason:quota_exhausted}` in a production-shaped run', () => {
-  it('🔴 the ceiling a FRESH FREE ACCOUNT gets, with the number: 1,200,000 ms', () => {
+  it('🔴 the ceiling a FRESH FREE ACCOUNT gets, with the number: 7,200,000 ms', () => {
     const { remainingSttMs } = wire(freshDb());
-    // 20 STT minutes (owner 2026-08-02) ⇒ 1,200,000 ms of budget…
-    expect(planLimits('free').stt_minutes).toBe(20);
-    expect(remainingSttMs()).toBe(1_200_000);
+    // 120 STT minutes (owner 2026-12-28; 20 before) ⇒ 7,200,000 ms of budget…
+    expect(planLimits('free').stt_minutes).toBe(120);
+    expect(remainingSttMs()).toBe(7_200_000);
     // …and that number is NOT the engine-session ceiling, which is 300,000 ms and
     // belongs to AUDIO_DEFAULTS. Before this card the first replaced the second
     // and kept the second's label, so a fresh free account's engine session was
@@ -399,9 +399,9 @@ describe('fix-025 — `audio:auto-stopped{reason:quota_exhausted}` in a producti
     const db = freshDb();
     // A fractional row is the normal shape, not a contrived one: recordSttUsage
     // writes `duration_ms / 60_000` and `usage_records.stt_minutes` is REAL.
-    // 19.999 of 20 minutes ⇒ ~60 ms of budget, which is a real clock this test can
+    // 119.999 of 120 minutes ⇒ ~60 ms of budget, which is a real clock this test can
     // wait out — the branch reads the ORIGIN, never the size of the number.
-    db.usage.increment(USER, cycleKey(db), { stt_minutes: 19.999 });
+    db.usage.increment(USER, cycleKey(db), { stt_minutes: 119.999 });
     const { mobile, remainingSttMs } = wire(db);
     expect(remainingSttMs()).toBeCloseTo(60, 3);
 
@@ -435,7 +435,7 @@ describe('fix-025 — `audio:auto-stopped{reason:quota_exhausted}` in a producti
     // was worth removing because the mine and its safety catch live in different
     // files.
     const db = freshDb();
-    db.usage.increment(USER, cycleKey(db), { stt_minutes: 20 });
+    db.usage.increment(USER, cycleKey(db), { stt_minutes: 120 });
     const { mobile, remainingSttMs } = wire(db);
     expect(remainingSttMs()).toBe(0);
 

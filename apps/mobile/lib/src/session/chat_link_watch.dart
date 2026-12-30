@@ -259,6 +259,24 @@ void _giveUpOnLink(ChatController c) {
   c.ucNotify();
 }
 
+/// NR-354 — the pairing was refused WHILE THE LINK IS DOWN (the ladder's own dial,
+/// `ptt_reconnect_ack.dart` `noteLadderTokenRefused`). That verdict lands one
+/// microtask after the status edge of the dial it is about, and it is the last
+/// thing that will ever happen on this link: the ladder has stopped. Waiting for
+/// the 10 s window or for the next edge of the retry budget would be waiting for
+/// an edge nobody will send, so the page is told now.
+///
+/// On a live link this does nothing, as before: the ack-level refusal leaves the
+/// page up until the socket closes. While the album holds the foreground it does
+/// nothing either (RV-60); closing it re-enters [_watchSessionLoss].
+void _giveUpOnRefusedPairing(ChatController c) {
+  if (c.session.authValid.value || c.sessionLost) return;
+  if (c._conn == ConnectionState.connected || AlbumAway.instance.isOpen) return;
+  c._sessionLostTimer?.cancel();
+  c._sessionLostTimer = null;
+  _giveUpOnLink(c);
+}
+
 /// D-1c — pay the postponed stop. Driven by [PttSession.captureStopped] (the
 /// same edge the PC-release exit is re-pulled from) and by
 /// [ChatController.setFloatBubbleActive] when the floating talk button closes.

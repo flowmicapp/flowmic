@@ -17,12 +17,16 @@ import { answeringPool } from './stt-answering-engine.mjs';
 // card MP-11 — `makeBaseEnv` spreads it; the harness owns the file-mail wiring.
 import { mailFileEnv } from './harness.mjs';
 
-/** Both accounts sit on this ceiling. Pushed through the PRODUCTION override
+/** Both signed-in accounts sit on this ceiling. Pushed through the PRODUCTION override
  *  (`FLOWMIC_PLAN_LIMITS`, read by config.ts before any socket exists) rather
  *  than taken from the default table, so a relay answering from a compiled-in
  *  literal cannot pass by coincidence. */
 export const PLAN_MINUTES = 5;
 export const PLAN_MS = PLAN_MINUTES * 60_000;
+/** The site's daily ceiling here, and what the account paying for the demo may spend in
+ *  one cycle: twice that ceiling on each of 31 days (book 22 §4.3). Pinned, not imported. */
+export const DEMO_DAILY_MINUTES = 50;
+export const DEMO_ACCOUNT_MINUTES = 31 * 2 * DEMO_DAILY_MINUTES;
 
 /** The head-room left on the payer's ledger before the recording — small enough
  *  to spend in a second, large enough for a heartbeat to land inside it. */
@@ -184,6 +188,7 @@ export function makeBaseEnv({ dbPath, turnstilePort, llmPort, mailDir }) {
     FLOWMIC_PLAN_LIMITS: JSON.stringify({ free: { stt_minutes: PLAN_MINUTES } }),
     FLOWMIC_USAGE_EVENTS_ENABLED: '1',
     FLOWMIC_WEB_ANON_ENABLED: '1',
+    FLOWMIC_WEB_ANON_DAILY_MINUTES: String(DEMO_DAILY_MINUTES),
     FLOWMIC_TURNSTILE_SECRET: 'g30-secret',
     FLOWMIC_TURNSTILE_VERIFY_URL: `http://127.0.0.1:${turnstilePort}/siteverify`,
     FLOWMIC_TRIAL_IP_SALT: 'g30-salt',

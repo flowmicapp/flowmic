@@ -347,14 +347,14 @@ describe('G-8 ③ — the number comes off the single solver, and the relay arms
   });
 
   it('🔴 A RICH MONTH AND A SHORT SITTING: the relay ends it, and says `hard_limit`', async () => {
-    // THE CARD, end to end through the real audio handler. 20 minutes of month,
+    // THE CARD, end to end through the real audio handler. 120 minutes of month,
     // untouched (`ensureQuota` admits, `remainingSttMs` is 1,200,000 ms), and a
     // sitting ceiling of 300 ms. Before this card nothing on this side of the
     // wire read `continuous_minutes` at all and this run never ended.
     installPlanLimits(tableWithFreeCap(0.005));
     const db = freshDb();
     const mobile = wire(db);
-    expect(guardFor(db, 'saas').remainingSttMs(USER)).toBe(1_200_000);
+    expect(guardFor(db, 'saas').remainingSttMs(USER)).toBe(7_200_000);
 
     let ack: Record<string, unknown> | undefined;
     mobile.fire('audio:start', START, (r) => { ack = r as Record<string, unknown>; });

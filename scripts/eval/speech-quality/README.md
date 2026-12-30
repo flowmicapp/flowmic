@@ -55,6 +55,9 @@ Every runner takes `--ids a,b`, `--dry-run` prints the plan and its cost.
 `--endpoint`, `--stt-cloud <dir>`; `run-polish` takes `--sources stt,ref`,
 `--strengths strict,smooth`, `--model`, `--endpoint`.
 
+`run-stt --model <id>` asks the vendor for another model (default: the product's
+`SONIOX_DEFAULT_MODEL`). See "Comparing two vendor models" below.
+
 STT config variants:
 
 - `hints`: what production sends a user with no terminology configured
@@ -91,7 +94,10 @@ Measured 2026-10-13 (19.2 audio-min): 50, 150 and 300 terms on English jargon
 were within run-to-run noise of each other (15 / 17 / 18 edits against 24 with
 no context); only 150 and 300 helped the mixed items (3 edits against 6); 150
 did not hurt the 56 controls (en 16 -> 11 edits, zh 2 -> 2). `domain` alone
-helped English less (16 edits) and mixed not at all. The product ships 150.
+helped English less (16 edits) and mixed not at all. The product shipped 150
+for every language until 2026-12-26; since then an English session gets 50
+(jargon 12 / 12 / 9 edits at 50 against 10 / 9 / 10 at 150 on stt-rt-v6) and
+every other language still gets 150 (`defaultTermsForLanguage`).
 The list now holds only those 150, so `--size` above 150 measures nothing new;
 the 300-term run used the longer list in the card's first commit. Caveat: the
 list was written by someone who had read this corpus, and 41 of its 150 terms
@@ -144,6 +150,27 @@ direction, not about a real user's day. The simulated dictionary for `ctx` is
 exactly the set of terms being scored, which is the best case for context; a
 real user's dictionary is partial. `score.mjs` honours `EVAL_DEBUG_ID=<id>` to
 print the token streams it compared for one item.
+
+## Comparing two vendor models (SONIOX-V6)
+
+| file | what it is |
+|---|---|
+| `corpus-formats.json` | 57 short items (42 English, 11 Chinese, 4 mixed) whose written form a model may change: prices, dates, versions, codes, addresses, measures, hyphens, and dictated punctuation (Chinese included, which `corpus.json` lacks). `numbers` lists every form that keeps the value, `compact` the form most people would type. |
+| `render-formats.py` | Renders it with a local Kokoro model (sherpa-onnx, CPU, no network) into `eval-audio/formats/`. `gen-audio.mjs` skips these items. |
+| `compare-models.mjs` | Two sets of STT files, and optionally two sets of polish files, side by side: errors, value kept, compact form, refusals by our checks, timing, and every item that differs. Local, no cost. |
+
+```sh
+export FLOWMIC_EVAL_LEDGER=<card>-usage-ledger.jsonl
+FLOWMIC_EVAL_CORPUS=corpus-formats.json node scripts/eval/speech-quality/run-stt.mjs --model stt-rt-v5 --concurrency 3 --out $R/fx-v5-1.jsonl
+FLOWMIC_EVAL_CORPUS=corpus-formats.json node scripts/eval/speech-quality/run-stt.mjs --model stt-rt-v6 --concurrency 3 --out $R/fx-v6-1.jsonl
+FLOWMIC_EVAL_CORPUS=corpus-formats.json node scripts/eval/speech-quality/run-polish.mjs --stt $R/fx-v5-1.jsonl --sources stt --out $R/pol-fx-v5-1.jsonl
+node scripts/eval/speech-quality/compare-models.mjs --names v5,v6 --stt-a $R/fx-v5-1.jsonl --stt-b $R/fx-v6-1.jsonl --polish-a $R/pol-fx-v5-1.jsonl --polish-b $R/pol-fx-v6-1.jsonl --out $R/report.md
+```
+
+Run both models on the same day and alternate the order (A B B A): an old result
+file is another vendor build, not a baseline. Through a local relay, pick the
+model with `run-relay.mjs --relay-env FLOWMIC_MANAGED_STT_MODEL=<id>`, which is
+the setting a server uses.
 
 ## Through a local relay (EVAL-2)
 

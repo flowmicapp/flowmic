@@ -58,16 +58,13 @@ CloudSummaryFetcher refusedCloudSummary(CloudSummaryRefusal refusal) =>
 
 /// A summary with plain numbers, for the tests that only care about the shape.
 ///
-/// ⚠️ Both ends readable. A test that wants the 「that end could not be read」
-/// shape passes `null` for a side explicitly — that state is a MISSING side,
-/// not an 「unlimited」 one (see [CloudMeter]).
+/// ⚠️ Minutes readable. A test that wants the 「could not be read」 shape passes
+/// `noMinutes` — that state is an ABSENT gauge, not an 「unlimited」 one (see
+/// [CloudMeter]).
 CloudSummary testSummary({
   double usedMin = 12,
   double limitMin = 900,
-  double usedTokens = 1000000,
-  double limitTokens = 5000000,
   bool noMinutes = false,
-  bool noTokens = false,
   /// Card CR-9 — the per-sitting ceiling. Defaults to a REAL tier's number
   /// rather than null, because null is the 「we could not read it」 state and a
   /// helper whose default sits in a failure state makes every caller that only
@@ -78,6 +75,5 @@ CloudSummary testSummary({
   int? continuousMinutes = 30,
 }) => CloudSummary(
   minutes: noMinutes ? null : CloudMeter(used: usedMin, limit: limitMin),
-  tokens: noTokens ? null : CloudMeter(used: usedTokens, limit: limitTokens),
   continuousMinutes: continuousMinutes,
 );

@@ -15,7 +15,6 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   asCloudAccountRaw,
   deriveAccountCard,
-  formatTokensM,
   gaugePct,
   LONG_LIVED_KEY_THRESHOLD_MS,
   parseLiveAccount,
@@ -55,11 +54,6 @@ function okRaw(over: {
   expires_at?: string | null;
   used_min?: number;
   limit_min?: number | null;
-  // owner 2026-08-27: the token meter is the gauge's right-hand end. The defaults
-  // are the FREE tier's real pair (1M ceiling), so a fixture that says nothing about
-  // tokens still describes an account the server could actually return.
-  used_tokens?: number;
-  limit_tokens?: number | null;
   // WP-9: device ceilings + the continuous-recording ceiling. Defaults are the
   // FREE tier's real numbers (2 PCs, `null` mobile_limit is WRONG for free —
   // free's `mobiles` is finite too — so the default here is 2, not null; a test
@@ -90,15 +84,9 @@ function okRaw(over: {
       },
       quota: {
         stt: { used_min: over.used_min ?? 3, limit_min: over.limit_min === undefined ? 20 : over.limit_min },
-        llm: {
-          used: over.used_tokens ?? 0,
-          // `used_in` is on the wire too and is the REFERENCE meter — the desktop
-          // must keep ignoring it (billing-service.ts split the two on 2026-08-14
-          // so that one number stopped answering two questions). It is in the
-          // fixture precisely so a parser that grabbed the wrong field would show up.
-          used_in: 999_999_999,
-          limit: over.limit_tokens === undefined ? 1_000_000 : over.limit_tokens,
-        },
+        // On the wire, never read by this app (owner 2026-12-28). Loud figures, so a
+        // card that started drawing them again would show them.
+        llm: { used: 7_770_000, used_in: 999_999_999, limit: 8_880_000 },
         month: '2026-08',
         ...(over.period === null
           ? {}
@@ -301,49 +289,27 @@ describe('③ subscription validity and Cloud Key validity are two values', () =
 
 // ── ④-bis the gauge's arithmetic, on its own ────────────────────────────────
 //
-// owner 2026-08-27. These are the two pure functions the component pastes into a
-// `style` and a `<span>`; they are tested WITHOUT a DOM on purpose, the same split
-// the whole module is built on. A number that is wrong here is wrong on all three
-// surfaces at once (phone / PC / web console draw the same gauge).
-describe('④-bis gaugePct: each side\'s 100% is the CENTRE, so two meters share one rail', () => {
-  it('half a meter fills a quarter of the rail (its own 50%, i.e. 25% of the whole)', () => {
-    expect(gaugePct(10, 20)).toBe(25);
+// The pure function the component pastes into a `style`; tested WITHOUT a DOM on
+// purpose, the same split the whole module is built on.
+describe('④-bis gaugePct: the minutes bar fills the whole rail', () => {
+  it('half the minutes fill half the rail', () => {
+    expect(gaugePct(10, 20)).toBe(50);
     expect(gaugePct(0, 20)).toBe(0);
   });
 
-  it('🔴 a full meter stops exactly at the centre — never past it, so the two sides cannot collide', () => {
-    expect(gaugePct(20, 20)).toBe(50);
-    // Over quota: the bar is CLAMPED. Without this, 3x usage would draw 150% of the
-    // rail and paint straight through the other meter's numbers.
-    expect(gaugePct(60, 20)).toBe(50);
-    expect(gaugePct(20_000_000, 1_000_000)).toBe(50);
+  it('🔴 all of them fill all of it, and more than all of them is CLAMPED', () => {
+    // Up to 0.5.13 a full meter stopped at the centre, because a second one grew in
+    // from the right. Alone, a bar at 50% says "half left" to someone with none.
+    expect(gaugePct(20, 20)).toBe(100);
+    expect(gaugePct(60, 20)).toBe(100);
   });
 
   it('a non-positive limit produces a width, never NaN%', () => {
     // `NaN%` is not an error anywhere — CSS drops the declaration and the bar
     // silently renders at zero, i.e. "you have used none of it".
     expect(gaugePct(0, 0)).toBe(0);
-    expect(gaugePct(5, 0)).toBe(50);
+    expect(gaugePct(5, 0)).toBe(100);
     expect(Number.isNaN(gaugePct(0, 0))).toBe(false);
-  });
-});
-
-describe('④-bis formatTokensM: millions, at most one decimal', () => {
-  it('a whole number of millions carries no decimal point', () => {
-    expect(formatTokensM(1_000_000)).toBe('1');
-    expect(formatTokensM(5_000_000)).toBe('5');
-    expect(formatTokensM(15_000_000)).toBe('15');
-    expect(formatTokensM(0)).toBe('0');
-  });
-
-  it('a partial million keeps exactly one decimal', () => {
-    expect(formatTokensM(450_000)).toBe('0.5');
-    expect(formatTokensM(1_240_000)).toBe('1.2');
-    expect(formatTokensM(12_345_678)).toBe('12.3');
-  });
-
-  it('🔴 it never emits the raw seven-digit count (the reason the unit exists)', () => {
-    expect(formatTokensM(12_345_678)).not.toContain('345');
   });
 });
 
@@ -356,7 +322,7 @@ describe('④ the name and "the actual number in effect" are asserted separately
     // that the name and the number in effect are two claims, and on a gauge the
     // BAR is a third one — a label reading 128/900 above a full bar is the same
     // defect wearing a different shape.
-    expect(c.gauge?.minutes?.pct).toBeCloseTo((128 / 900) * 50, 1);
+    expect(c.gauge?.minutes?.pct).toBeCloseTo((128 / 900) * 100, 1);
     expect(c.gauge?.minutes?.over).toBe(false);
   });
 
@@ -366,39 +332,26 @@ describe('④ the name and "the actual number in effect" are asserted separately
     expect(c.gauge?.minutes?.label).toBe('3 / 20 分钟');
   });
 
-  it('🔴 the token meter is the OTHER end of the same rail, and it is the ENFORCED number', () => {
-    const c = card(
-      okRaw({ plan: 'pro', source: 'paddle', used_min: 128, limit_min: 900, used_tokens: 1_240_000, limit_tokens: 5_000_000 }),
-    );
-    expect(c.gauge?.context?.label).toBe('上下文 1.2 / 5M');
-    expect(c.gauge?.context?.pct).toBeCloseTo((1_240_000 / 5_000_000) * 50, 1);
-    // 🔴 `used_in` (999,999,999 in the fixture) is the reference meter and is NOT
-    // what is charged. If a future edit parsed `used + used_in`, this bar would be
-    // full and this assertion is the only thing that would say so.
-    expect(c.gauge?.context?.over).toBe(false);
-    expect(c.gauge?.context?.label).not.toContain('999');
+  it('🔴 the AI safety limit is on the wire and nothing of it reaches the card', () => {
+    // owner 2026-12-28: only minutes are promised. Positive control first — the
+    // fixture really carries the pair, so the absence below is a decision and not an
+    // empty response.
+    const raw = okRaw({ plan: 'pro', source: 'paddle', used_min: 128, limit_min: 900 });
+    expect(JSON.stringify(raw)).toContain('7770000');
+    const c = card(raw);
+    expect(Object.keys(c.gauge ?? {}).sort()).toEqual(['minutes', 'reset']);
+    expect(JSON.stringify(c)).not.toMatch(/7\.8|7770000|8\.9|8880000|999999999/);
   });
 
-  it('🔴 used ≥ limit ⇒ the bar reaches the centre and flags WARNING, and the numbers stay truthful', () => {
+  it('🔴 used ≥ limit ⇒ the bar is full and flags WARNING, and the numbers stay truthful', () => {
     const c = card(
-      okRaw({ plan: 'free', source: 'none', used_min: 33, limit_min: 20, used_tokens: 2_000_000, limit_tokens: 1_000_000 }),
+      okRaw({ plan: 'free', source: 'none', used_min: 33, limit_min: 20 }),
     );
     expect(c.gauge?.minutes?.over).toBe(true);
-    expect(c.gauge?.minutes?.pct).toBe(50);
+    expect(c.gauge?.minutes?.pct).toBe(100);
     // 🔴 R11: the warning colour does not get to round the number down to the
     // ceiling. What was used is what is printed — 33, not 20.
     expect(c.gauge?.minutes?.label).toBe('33 / 20 分钟');
-    expect(c.gauge?.context?.over).toBe(true);
-    expect(c.gauge?.context?.label).toBe('上下文 2 / 1M');
-  });
-
-  it('🔴 one meter unreadable ⇒ that END of the gauge is absent, the other one still draws', () => {
-    // A zero-length bar would read as 「you have used none of it」, which is an
-    // answer we do not have. Two questions, two answers — and one of them is
-    // 「we could not read this」.
-    const noTokens = card(okRaw({ plan: 'pro', source: 'paddle', used_min: 128, limit_min: 900, limit_tokens: null }));
-    expect(noTokens.gauge?.context).toBeNull();
-    expect(noTokens.gauge?.minutes?.label).toBe('128 / 900 分钟'); // positive control
   });
 
   it('🔴 a null limit is NOT rendered as "unlimited" — the premise for that reading died on 2026-08-07', () => {
@@ -417,8 +370,6 @@ describe('④ the name and "the actual number in effect" are asserted separately
       sub_expires_at: null,
       used_min: 128,
       limit_min: null,
-      used_tokens: 12,
-      limit_tokens: null,
       pc_limit: null,
       mobile_limit: null,
       continuous_minutes: null,
@@ -456,17 +407,17 @@ describe('④ the name and "the actual number in effect" are asserted separately
     expect(paid.gauge?.minutes?.label).not.toContain('不计费');
   });
 
-  it('🔴 limit is empty ⇒ that side does not render, exempt or not, the same either way (null now has only one meaning)', () => {
+  it('🔴 limit is empty ⇒ the gauge does not render, exempt or not, the same either way (null now has only one meaning)', () => {
     // Since 2026-08-07, an exempt account also gets a finite number, so
     // limit=null can only mean "we couldn't compute it". A missing bar is
     // better than a fabricated number — both branches must do this.
     const unknownPaid = card(
-      okRaw({ plan: 'pro', source: 'paddle', quota_exempt: false, used_min: 12, limit_min: null, limit_tokens: null }),
+      okRaw({ plan: 'pro', source: 'paddle', quota_exempt: false, used_min: 12, limit_min: null }),
     );
     expect(unknownPaid.gauge).toBeNull();
     expect(unknownPaid.planBadge).toBe('PRO'); // the name is still there, the number is not —— two questions, two answers
     const unknownExempt = card(
-      okRaw({ source: 'permanent_free', quota_exempt: true, used_min: 128, limit_min: null, limit_tokens: null }),
+      okRaw({ source: 'permanent_free', quota_exempt: true, used_min: 128, limit_min: null }),
     );
     expect(unknownExempt.gauge).toBeNull();
     expect(unknownExempt.sourceBadge).toBe('长期免费'); // same as above: what justifies still being able to answer
@@ -521,7 +472,6 @@ describe('④-ter the reset line: a quota that does not say when it starts over 
     // "fixed" this by making the gauge depend on the cycle would break every
     // client talking to a relay older than 2026-09-05.
     expect(c.gauge?.minutes?.label).toBe('3 / 20 分钟');
-    expect(c.gauge?.context?.label).toBe('上下文 0 / 1M');
   });
 
   it('a boundary already gone by says nothing rather than a stale date', () => {
@@ -676,12 +626,6 @@ describe('⑤ BILL-1: the exemption sentence never claims boundlessness, in any 
       expect(exempt.gauge?.minutes?.label).toContain('3000');
       // ② the wording: no locale is allowed to answer "unlimited" any more.
       expect(exempt.gauge?.minutes?.label).not.toMatch(UNBOUNDED[loc]);
-      // ②-bis owner 2026-08-27 put a SECOND label on this rail, and it is the one
-      //    with no history of this defect — which is exactly why it is checked:
-      //    「unlimited」 has been deleted from the minutes end, and re-introducing it
-      //    at the token end would be the same lie in a place no assertion watched.
-      expect(exempt.gauge?.context?.label).not.toMatch(UNBOUNDED[loc]);
-      expect(exempt.gauge?.context?.label).toContain('1'); // the 1M ceiling really reached this locale
       // ③ POSITIVE CONTROL #1 — this locale really did render a usage line, so ②
       //    passing cannot mean 「the label was null/empty and matched nothing」.
       expect(exempt.gauge?.minutes?.label).not.toBeUndefined();
@@ -706,10 +650,6 @@ describe('⑤ BILL-1: the exemption sentence never claims boundlessness, in any 
       ).gauge?.minutes?.label;
     });
     expect(new Set(rendered).size).toBe(UI_LOCALES.length);
-    // ⚠️ Deliberately NOT extended to the context label. 「上下文」 is the same word
-    // in Simplified and Traditional Chinese, so zh-CN and zh-TW share that string
-    // legitimately — a uniqueness check there would demand a difference that does
-    // not exist and would be satisfied only by making one of them wrong.
   });
 });
 

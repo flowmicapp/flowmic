@@ -24,6 +24,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use flowmic_desktop_lib::socket::session_stop::withdraw_cloud_sessions;
 use flowmic_desktop_lib::socket::{self, Channel, DesktopSocket, InjectDeduper, SocketConfig};
+use tungstenite::protocol::{Role, WebSocket};
 use tungstenite::Message;
 
 const KEY: &str = "header.payload-under-test.signature";
@@ -71,16 +72,31 @@ struct StubRelay {
 /// time handling a packet rather than waiting in a read.
 const FLOOD_PAYLOAD: usize = 256 * 1024;
 
+/// Heartbeat packets in one websocket message (Engine.IO joins them with 0x1e). The
+/// client answers each with a pong and none of them reaches a handler of ours.
+const PINGS_PER_MESSAGE: usize = 512;
+
+/// What the stub does once a session has sent `pc:register`.
+#[derive(Clone, Copy, PartialEq)]
+enum Then {
+    /// Stays quiet, and closes its side when the client says it is leaving.
+    Listen,
+    /// Writes events with a large payload and never reads again.
+    FloodEvents,
+    /// Writes heartbeat packets, reads the pongs, and never closes its side: the
+    /// connection then ends only when the client lets go of its socket, i.e. when the
+    /// polling thread is gone.
+    FloodPings,
+    /// Says Engine.IO `close` once and keeps the TCP connection open.
+    SayClose,
+}
+
 impl StubRelay {
     fn start() -> Self {
-        Self::start_with(false)
+        Self::start_with(Then::Listen)
     }
 
-    fn start_flooding() -> Self {
-        Self::start_with(true)
-    }
-
-    fn start_with(flood: bool) -> Self {
+    fn start_with(then: Then) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let seen = Arc::new(Seen::default());
@@ -88,7 +104,7 @@ impl StubRelay {
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 let seen = accepting.clone();
-                std::thread::spawn(move || serve(stream, seen, flood));
+                std::thread::spawn(move || serve(stream, seen, then));
             }
         });
         Self { url, seen }
@@ -149,7 +165,7 @@ fn settle() {
     std::thread::sleep(Duration::from_millis(300));
 }
 
-fn serve(stream: TcpStream, seen: Arc<Seen>, flood: bool) {
+fn serve(stream: TcpStream, seen: Arc<Seen>, then: Then) {
     let mine = stream.try_clone().unwrap();
     seen.streams.lock().unwrap().push(stream.try_clone().unwrap());
     let Ok(mut ws) = tungstenite::accept(stream) else { return };
@@ -167,15 +183,31 @@ fn serve(stream: TcpStream, seen: Arc<Seen>, flood: bool) {
             if !registered {
                 registered = true;
                 seen.registers.fetch_add(1, Ordering::SeqCst);
-                if flood {
-                    let big = "x".repeat(FLOOD_PAYLOAD);
-                    let frame = format!(r#"42["flood","{big}"]"#);
-                    // Ends when the client closes the connection, never otherwise.
-                    while ws.send(Message::text(frame.clone())).is_ok() {}
-                    break;
+                match then {
+                    Then::Listen => {}
+                    Then::FloodEvents => {
+                        let big = "x".repeat(FLOOD_PAYLOAD);
+                        let frame = format!(r#"42["flood","{big}"]"#);
+                        // Ends when the client closes the connection, never otherwise.
+                        while ws.send(Message::text(frame.clone())).is_ok() {}
+                        break;
+                    }
+                    Then::FloodPings => {
+                        // A second writer on the same connection, so the pongs are read
+                        // meanwhile. Nothing else writes once this runs.
+                        let raw = mine.try_clone().unwrap();
+                        std::thread::spawn(move || {
+                            let mut out = WebSocket::from_raw_socket(raw, Role::Server, None);
+                            let frame = vec!["2"; PINGS_PER_MESSAGE].join("\u{1e}");
+                            while out.send(Message::text(frame.clone())).is_ok() {}
+                        });
+                    }
+                    Then::SayClose => {
+                        let _ = ws.send(Message::text("1"));
+                    }
                 }
             }
-        } else if text == "1" {
+        } else if text == "1" && then == Then::Listen {
             // Engine.IO close: the client is leaving. A real relay closes here too.
             let _ = ws.close(None);
         }
@@ -341,7 +373,7 @@ fn a_replaced_session_stops_once_its_successor_exists() {
 #[test]
 fn a_close_that_lands_while_a_packet_is_handled_still_ends_the_thread() {
     let _guard = one_at_a_time();
-    let relay = StubRelay::start_flooding();
+    let relay = StubRelay::start_with(Then::FloodEvents);
     let session = open_session(&relay, "flooded");
     let deadline = Instant::now() + DIAL_DEADLINE;
     while relay.seen.registers.load(Ordering::SeqCst) < 1 {
@@ -358,4 +390,43 @@ fn a_close_that_lands_while_a_packet_is_handled_still_ends_the_thread() {
     relay.wait_for_open_now(0);
     std::thread::sleep(SILENCE);
     assert_eq!(relay.connect_packets().len(), 1, "{:?}", relay.connect_packets());
+}
+
+/// NR-442. The same close while the polling thread is answering heartbeats. No handler
+/// of ours runs there, so no checkpoint of ours can end the thread; seen in the field as
+/// one spinning core per closed session, and as a connection the client never closed.
+/// Several rounds, because a close that lands between reading a ping and answering it
+/// fails the answer and ends the thread anyway.
+#[test]
+fn a_close_that_lands_while_a_heartbeat_is_answered_still_ends_the_thread() {
+    let _guard = one_at_a_time();
+    let relay = StubRelay::start_with(Then::FloodPings);
+    for round in 1..=8 {
+        let session = open_session(&relay, &format!("heartbeat-{round}"));
+        relay.wait_until_fully_up(round);
+        assert_eq!(relay.open_now(), 1, "positive control: the connection of round {round} is up");
+        drop(session);
+        relay.wait_for_open_now(0);
+    }
+    assert_eq!(relay.connections(), 8, "a closed session dialed again");
+}
+
+/// NR-442, the other way into the same state: the service says Engine.IO `close` and
+/// the client marks the connection closed by itself, on the polling thread, with no
+/// `close` event for us. The session in use must reach the redial loop at once (not at
+/// the next heartbeat) and must leave no thread behind.
+#[test]
+fn a_transport_closed_by_the_service_ends_the_thread_and_reaches_the_redial_loop() {
+    let _guard = one_at_a_time();
+    let relay = StubRelay::start_with(Then::SayClose);
+    let (rebuilds, hook) = rebuild_counter();
+    let session = open_session_with(&relay, "said-close", Some(hook));
+    relay.wait_until_fully_up(1);
+    let asked = Instant::now();
+    wait_for_rebuild(&rebuilds);
+    assert!(asked.elapsed() < SILENCE, "found by the heartbeat, not by the close: {:?}", asked.elapsed());
+    drop(session);
+    relay.wait_for_open_now(0);
+    assert_eq!(rebuilds.load(Ordering::SeqCst), 1, "one loss, one rebuild");
+    assert_eq!(relay.connections(), 1);
 }

@@ -61,7 +61,7 @@ export interface TimelineRow {
    *  find. */
   control_kind: string | null;
   /** REQ-12-13 — what THIS MACHINE did with that key: `sent` / `no_target` /
-   *  `foreground_refused` / `os_refused` / `send_failed` / `not_primary`
+   *  `foreground_refused` / `os_refused` / `send_failed` / `too_late` / `not_primary`
    *  (`socket::control_row::ControlOutcome`). A CODE, not a sentence — same reason
    *  as above. null on every other row. */
   control_outcome: string | null;
@@ -179,6 +179,8 @@ export interface TimelineRow {
    *  the text actually landed" — the second question is still `target`'s alone, and
    *  still only on success. */
   focus_process?: string | null;
+  /** NR-424: the last verdict put the text into a window that shows another computer. */
+  to_other_computer?: boolean;
   /** 🔴 ③evidence for this row, as Stage 1b read it. See [[FocusEvidence]]: absent / null
    *  means the probe never ran, which is NOT `'unknown'` and must never be normalised
    *  into it. Drives the "injected" / "input sent" split in lib/status.ts.
@@ -305,6 +307,9 @@ export interface InjectResult {
    *  only; the frame emitted back on the socket stays exactly
    *  InjectResultSchema. */
   entry_kind?: 'image';
+  /** NR-424, BRIDGE-LOCAL — never a wire field. The text went into a window that shows another
+   *  computer; what became of it there is not known (`row_transit.rs` `mark_other_computer`). */
+  to_other_computer?: boolean;
   /** RV-72, CLIENT-LOCAL — never a wire field. WHICH ROW this verdict belongs to.
    *
    *  `entry_id` cannot answer it any more, and that is the whole point of the ruling

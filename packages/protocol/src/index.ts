@@ -37,4 +37,6 @@ export * from './phone-prefs';
 export * from './stt-polish';
 export * from './stt-refine';
 export * from './recovery-protocol';
+// 04 §3.3-f (2026-12-28) — the two spellings of `audio:chunk`, and the name both ends say to agree on the second.
+export * from './audio-chunk';
 export * from './cloud-summary';

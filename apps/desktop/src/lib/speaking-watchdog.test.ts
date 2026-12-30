@@ -1,5 +1,15 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { LATCH_WATCHDOG_MS, SpeakingWatchdog } from './speaking-watchdog';
+import { engineAtWork, LATCH_WATCHDOG_MS, SpeakingWatchdog } from './speaking-watchdog';
+
+describe('engineAtWork', () => {
+  it('counts the statuses that also keep the lock on the target window', () => {
+    const { statuses } = JSON.parse(readFileSync(
+      new URL('../../../../verify/fixtures/engine-status-sign-of-life.json', import.meta.url), 'utf8')) as { statuses: Record<string, boolean> };
+    expect(Object.keys(statuses)).toHaveLength(4);
+    for (const [status, keeps] of Object.entries(statuses)) expect(engineAtWork(status), status).toBe(keeps);
+  });
+});
 
 describe('SpeakingWatchdog — capsule latch backstop (07 §3, WP-R2-3)', () => {
   it('a normal final→inject closure never trips the watchdog', () => {

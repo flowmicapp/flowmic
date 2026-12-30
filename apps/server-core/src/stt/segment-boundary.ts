@@ -178,9 +178,9 @@ export const WORD_GAP_CERTAIN_MIN_MS = 2_000;
  * ⚠️ THE MARGIN exists because the budget is checked once per fed chunk, i.e.
  * the crossing is noticed only on the chunk that crosses it. The phone's chunks
  * are ~200 ms and no part of the protocol pins that size, so 2 s is ten of
- * today's and still leaves 28 s of usable leg. (A replayed tail is bounded by
- * `replayWindowMs` = 5 s and only ever lands on a leg whose count was just
- * reset, so it cannot jump the budget on its own.)
+ * today's and still leaves 28 s of usable leg. (What was said while the model
+ * loaded is handed over in one go and can be longer: the engine then decodes it
+ * in pieces, `sherpa/decode-pieces.ts`.)
  *
  * ⚠️ 0 = 「this engine declared nothing」 = unbounded, which is byte-for-byte
  * today's behaviour. Every network engine, and every local pack that is not
@@ -302,7 +302,7 @@ export function segmentCutDecision(input: SegmentCutInput): SegmentCutDecision {
  *
  * WHERE THE FULL STOP COMES FROM. Not from the flush, and not from us — from the
  * recognizer, and our own engine layer already had it written down:
- * `engines/sherpa-local.ts:266` — 「SenseVoice punctuates AS A FUNCTION OF THE
+ * `engines/sherpa-local.ts:198` — 「SenseVoice punctuates AS A FUNCTION OF THE
  * SPAN, so a 「。」 turns into a 「，」 the moment more speech follows it」.
  * ⇒ A segment boundary does not merely SPLIT the text. It changes what the
  * engine DECIDES the text is: hand it half a clause as a closed span and it
@@ -395,7 +395,11 @@ export interface SoftSegmentCadenceHooks {
   /** card RC-U — true while the TIMED rotation is on hold (the vendor's backlog is over
    *  `BACKLOG_HOLDS_CUT_ARMS_MS`, `engine-backlog.ts`). Read by phase 2 only: the NR-60 audio budget
    *  ({@link SoftSegmentCadence.rotateLegForAudioBudget}) is a decoder limit and never waits on it.
-   *  Absent ⇒ never on hold. */
+   *  Absent ⇒ never on hold.
+   *  card NR-446 — also true for the whole life of a leg whose engine declares `finalsOnlyAtFlush` (Soniox), once the stall watch acts (card
+   *  NR-448, `FLOWMIC_STT_STALL_WATCH=on`; in every other mode such a leg is changed like the rest): the
+   *  change broke off a word at 74–87 % of its places and left a full stop in mid-sentence, and that vendor needs
+   *  no bound of 45 s. What ends such a leg instead: book 06 §2 item 2, the NR-446 block. */
   holdLegRotation?(): boolean;
 }
 

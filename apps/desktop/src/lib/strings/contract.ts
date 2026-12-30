@@ -111,6 +111,15 @@ export interface SettingsMsg {
    *  their earlier attempt was not wasted; without it, a download that starts at
    *  21 % reads as a progress bar that is broken. */
   modelResumedFrom(size: string): string;
+  /** LANG-MATCH — the four sentences about the language on screen
+   *  (lib/model-offer.ts decides which). `lang` is a finished display name and
+   *  stands first with a colon, so no language has to inflect it. */
+  modelOfferMissing(lang: string, size: string): string;
+  modelOfferBetter(lang: string, size: string): string;
+  modelOfferBetterReady(lang: string): string;
+  /** Shown on two places of one page (the routing table's row and the card),
+   *  so it says 「the table on this page」, never 「above」. */
+  modelOfferNone(lang: string): string;
 
   /** en `Local model ready: sherpa-onnx-sense-voice-…`. The green half of the
    *  routing table's per-row verdict (owner 2026-08-27 §2-3); the red half is
@@ -125,7 +134,7 @@ export interface SettingsMsg {
    *  the card below.
    *
    *  ⚠️ The id is passed in already resolved (lib/model-status.ts
-   *  `readyPackForLang` mirrors the server's ladder). This catalogue only
+   *  `readyPackForLang` looks up the server's answer). This catalogue only
    *  decides where it sits in the sentence. */
   sttModelReady(model: string): string;
 }

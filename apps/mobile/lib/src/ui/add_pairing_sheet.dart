@@ -556,21 +556,30 @@ class _AddPairingSheetState extends State<_AddPairingSheet>
     );
   }
 
-  Widget _tabs(AppStrings s) => Row(
-    children: <Widget>[
-      _tabButton(s.pairTabScan, PairTab.scan),
-      const SizedBox(width: 8),
-      _tabButton(s.pairTabManual, PairTab.manual),
-    ],
+  Widget _tabs(AppStrings s) => _buttonPair(
+    _tabButton(s.pairTabScan, PairTab.scan),
+    _tabButton(s.pairTabManual, PairTab.manual),
   );
 
   /// P2 — the manual tab's channel selector: 「本地局域网 | 云端中继」.
-  Widget _channelSegments(AppStrings s) => Row(
-    children: <Widget>[
-      _channelSegment(s.localLan, PairChannel.lan),
-      const SizedBox(width: 8),
-      _channelSegment(s.cloudRelay, PairChannel.cloud),
-    ],
+  Widget _channelSegments(AppStrings s) => _buttonPair(
+    _channelSegment(s.localLan, PairChannel.lan),
+    _channelSegment(s.cloudRelay, PairChannel.cloud),
+  );
+
+  /// Two buttons side by side, always equally high: a label that needs a
+  /// second line on a narrow phone makes both higher (NR-425).
+  Widget _buttonPair(Widget left, Widget right) => IntrinsicHeight(
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[left, const SizedBox(width: 8), right],
+    ),
+  );
+
+  static const BoxConstraints _buttonHeight = BoxConstraints(minHeight: 36);
+  static const EdgeInsets _buttonPadding = EdgeInsets.symmetric(
+    horizontal: 8,
+    vertical: 6,
   );
 
   void _selectChannel(PairChannel channel) {
@@ -602,7 +611,8 @@ class _AddPairingSheetState extends State<_AddPairingSheet>
         key: ValueKey<String>(cloud ? 'pair.channel.cloud' : 'pair.channel.lan'),
         onTap: () => _selectChannel(channel),
         child: Container(
-          height: 36,
+          constraints: _buttonHeight,
+          padding: _buttonPadding,
           alignment: Alignment.center,
           decoration: BoxDecoration(
             color: on ? soft : Colors.transparent,
@@ -618,12 +628,15 @@ class _AddPairingSheetState extends State<_AddPairingSheet>
                 color: on ? ink : FlowMicColors.t2,
               ),
               const SizedBox(width: 5),
-              Text(
-                label,
-                style: TextStyle(
-                  color: on ? ink : FlowMicColors.t2,
-                  fontSize: 13,
-                  fontWeight: on ? FontWeight.w600 : FontWeight.w400,
+              Flexible(
+                child: Text(
+                  label,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: on ? ink : FlowMicColors.t2,
+                    fontSize: 13,
+                    fontWeight: on ? FontWeight.w600 : FontWeight.w400,
+                  ),
                 ),
               ),
             ],
@@ -642,7 +655,8 @@ class _AddPairingSheetState extends State<_AddPairingSheet>
           _scanNotice = null;
         }),
         child: Container(
-          height: 36,
+          constraints: _buttonHeight,
+          padding: _buttonPadding,
           alignment: Alignment.center,
           decoration: BoxDecoration(
             color: on ? FlowMicColors.surface2 : Colors.transparent,
@@ -651,6 +665,7 @@ class _AddPairingSheetState extends State<_AddPairingSheet>
           ),
           child: Text(
             label,
+            textAlign: TextAlign.center,
             style: TextStyle(
               color: on ? FlowMicColors.brand : FlowMicColors.t2,
               fontSize: 13,

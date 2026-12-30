@@ -35,14 +35,12 @@
 // the facts the disk cannot state: which file, which source, whether this
 // attempt resumed, and from where.
 
-import { createHash } from 'node:crypto';
-import { createReadStream, createWriteStream, existsSync, mkdirSync, statSync, copyFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import { rename } from 'node:fs/promises';
-import { Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
-import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { archivePartPath, installFromArchive, sha256File } from './model-archive';
+import type { ModelArchive } from './model-catalog';
+import { fetchPart, requireSpace, type freeBytesAt } from './model-part';
 import {
   SHERPA_MODEL_FILES, SHERPA_PER_FILE_SOURCES, SHERPA_GITHUB_TARBALL, SHERPA_REPO,
   type ModelFile, type ModelSource,
@@ -104,6 +102,8 @@ export type ModelFetchEvent =
   /** Every per-file source failed for this file; the archive fallback follows. */
   | { kind: 'per-file-exhausted'; file: string; error: unknown }
   | { kind: 'archive-start'; source: typeof GITHUB_TARBALL_SOURCE; url: string }
+  /** The server answered; `resumed_from_bytes` as in `file-start`. */
+  | { kind: 'archive-resumed'; resumed_from_bytes: number }
   | { kind: 'archive-done'; source: typeof GITHUB_TARBALL_SOURCE };
 
 export type ModelFetchSink = (event: ModelFetchEvent) => void;
@@ -136,18 +136,10 @@ export interface ModelFetchOptions {
   files?: readonly ModelFile[];
   /** Test seam: the ordered per-file sources. */
   sources?: readonly ModelSource[];
-  /** Test seam: the archive fallback URL. */
-  tarballUrl?: string;
-  /** The directory name the archive extracts into. Every model's tarball has
-   *  its own root (LM-CAT made this a parameter; the SenseVoice int8 root
-   *  stays the default so legacy callers are byte-identical). */
-  tarballRoot?: string;
-}
-
-async function sha256File(p: string): Promise<string> {
-  const h = createHash('sha256');
-  await pipeline(createReadStream(p), h);
-  return h.digest('hex');
+  /** The pack as one archive. Absent = SenseVoice's, for legacy callers. */
+  archive?: ModelArchive;
+  /** Test seam: how much room the disk has. */
+  freeAt?: typeof freeBytesAt;
 }
 
 /** True iff `dest` exists and passes the size (+ sha256 if pinned) gate. */
@@ -180,6 +172,17 @@ export async function isModelComplete(
   return true;
 }
 
+/** What is not on disk yet of the files that declare a size. */
+export function bytesMissing(dir: string, files: readonly ModelFile[]): number {
+  let missing = 0;
+  for (const f of files) {
+    const dest = join(dir, f.path);
+    const have = existsSync(dest) ? statSync(dest).size : existsSync(`${dest}.part`) ? statSync(`${dest}.part`).size : 0;
+    missing += Math.max(0, (f.size ?? 0) - have);
+  }
+  return missing;
+}
+
 function throwIfAborted(signal: AbortSignal | undefined): void {
   if (signal?.aborted) throw new ModelFetchCancelled();
 }
@@ -201,7 +204,6 @@ async function downloadOne(
   if (await isFileValid(dest, file)) { emit({ kind: 'file-skipped', file: file.path }); return true; }
 
   const part = `${dest}.part`;
-  let start = existsSync(part) ? statSync(part).size : 0;
   let lastErr: unknown;
   for (const src of sources) {
     throwIfAborted(opts.signal);
@@ -210,30 +212,21 @@ async function downloadOne(
       // Before the dial — see `file-attempt`'s own note for why this cannot
       // wait for the response headers.
       emit({ kind: 'file-attempt', file: file.path, source: src.name });
-      const headers: Record<string, string> = start > 0 ? { Range: `bytes=${start}-` } : {};
-      const res = await fetch(url, { headers, redirect: 'follow', ...(opts.signal ? { signal: opts.signal } : {}) });
-      if (!res.ok && res.status !== 206) throw new Error(`HTTP ${res.status}`);
-      if (!res.body) throw new Error('empty body');
-      // Server ignored Range (200 on a resume attempt) → restart clean.
-      const append = res.status === 206 && start > 0;
-      if (start > 0 && !append) start = 0;
-      // Announced AFTER the response headers are in, never before: until the
-      // server has answered 206 we do not know whether this attempt resumes or
-      // restarts, and announcing an intention as a fact is how `resumed_from_bytes`
-      // would come to mean 「we asked to resume」 instead of 「we did」.
-      emit({ kind: 'file-start', file: file.path, source: src.name, resumed_from_bytes: append ? start : 0 });
-      const out = createWriteStream(part, { flags: append ? 'a' : 'w' });
-      await pipeline(
-        Readable.fromWeb(res.body as Parameters<typeof Readable.fromWeb>[0]),
-        out,
-        ...(opts.signal ? [{ signal: opts.signal }] : []),
-      );
-      const bytes = statSync(part).size;
-      if (file.size && bytes !== file.size) throw new Error(`size ${bytes} != ${file.size}`);
+      // Announced only once the server has answered, never before: until then we
+      // do not know whether this attempt resumes or restarts, and announcing an
+      // intention as a fact is how `resumed_from_bytes` would come to mean 「we
+      // asked to resume」 instead of 「we did」.
+      const bytes = await fetchPart({
+        url, part, size: file.size, signal: opts.signal,
+        onStart: (from) => emit({ kind: 'file-start', file: file.path, source: src.name, resumed_from_bytes: from }),
+      });
       if (file.sha256) {
         emit({ kind: 'file-verifying', file: file.path });
         const got = await sha256File(part);
-        if (got !== file.sha256) throw new Error(`sha256 mismatch: ${got}`); // fail-loud
+        if (got !== file.sha256) {
+          rmSync(part, { force: true }); // wrong, not short: nothing to continue from
+          throw new Error(`sha256 mismatch: ${got}`); // fail-loud
+        }
       }
       await rename(part, dest);
       emit({ kind: 'file-done', file: file.path, source: src.name, bytes });
@@ -245,7 +238,6 @@ async function downloadOne(
       if (e instanceof ModelFetchCancelled || isAbortError(e)) throw new ModelFetchCancelled();
       lastErr = e;
       emit({ kind: 'source-failed', file: file.path, source: src.name, error: e });
-      start = existsSync(part) ? statSync(part).size : 0;
     }
   }
   emit({ kind: 'per-file-exhausted', file: file.path, error: lastErr ?? new Error('no per-file source is configured') });
@@ -256,45 +248,26 @@ function isAbortError(e: unknown): boolean {
   return e instanceof Error && (e.name === 'AbortError' || e.name === 'ModelFetchCancelled');
 }
 
-/** Third source (spike §3.2): download + extract the GitHub int8 tarball, then
- *  copy the needed members into `dir`. Uses the system `tar` (bsdtar handles
- *  .tar.bz2, present on Win10+/macOS/Linux). */
-async function downloadViaGithubTarball(
-  dir: string,
-  files: readonly ModelFile[],
-  opts: ModelFetchOptions,
-): Promise<void> {
+/** SenseVoice's archive, for callers that name no row. */
+export const LEGACY_ARCHIVE: ModelArchive = {
+  url: SHERPA_GITHUB_TARBALL,
+  root: SHERPA_REPO.replace('-2024-07-17', '-int8-2024-07-17'),
+};
+
+async function downloadViaArchive(dir: string, files: readonly ModelFile[], opts: ModelFetchOptions): Promise<void> {
   const emit = opts.onEvent ?? ((): void => {});
-  const url = opts.tarballUrl ?? SHERPA_GITHUB_TARBALL;
-  const work = join(tmpdir(), `flowmic-sherpa-${Date.now()}`);
-  mkdirSync(work, { recursive: true });
-  const archive = join(work, 'model.tar.bz2');
-  emit({ kind: 'archive-start', source: GITHUB_TARBALL_SOURCE, url });
-  const res = await fetch(url, { redirect: 'follow', ...(opts.signal ? { signal: opts.signal } : {}) });
-  if (!res.ok || !res.body) throw new Error(`github tarball HTTP ${res.status}`);
-  await pipeline(
-    Readable.fromWeb(res.body as Parameters<typeof Readable.fromWeb>[0]),
-    createWriteStream(archive),
-    ...(opts.signal ? [{ signal: opts.signal }] : []),
-  );
-  const r = spawnSync('tar', ['-xjf', archive, '-C', work], { stdio: 'ignore' });
-  if (r.status !== 0) {
-    throw new Error(`tar extraction failed (status ${r.status ?? 'n/a'}) — is 'tar' on PATH?`);
+  const archive = opts.archive ?? LEGACY_ARCHIVE;
+  emit({ kind: 'archive-start', source: GITHUB_TARBALL_SOURCE, url: archive.url });
+  try {
+    await installFromArchive(dir, files, archive, {
+      ...(opts.signal ? { signal: opts.signal } : {}),
+      ...(opts.freeAt ? { freeAt: opts.freeAt } : {}),
+      onResumed: (from) => emit({ kind: 'archive-resumed', resumed_from_bytes: from }),
+    });
+  } catch (e) {
+    if (isAbortError(e)) throw new ModelFetchCancelled();
+    throw e;
   }
-  // The archive extracts into a repo-named subdir; copy needed files. The
-  // root differs per model (and, on the SenseVoice pack, from the repo id —
-  // the int8 tarball inserts `-int8-`), so it is caller-declared.
-  const extractedRoot = join(
-    work,
-    opts.tarballRoot ?? `${SHERPA_REPO.replace('-2024-07-17', '-int8-2024-07-17')}`,
-  );
-  for (const f of files) {
-    const src = join(extractedRoot, f.path);
-    if (!existsSync(src)) throw new Error(`github tarball missing member ${f.path}`);
-    mkdirSync(dirname(join(dir, f.path)), { recursive: true });
-    copyFileSync(src, join(dir, f.path));
-  }
-  rmSync(work, { recursive: true, force: true });
   emit({ kind: 'archive-done', source: GITHUB_TARBALL_SOURCE });
 }
 
@@ -314,14 +287,18 @@ export async function fetchSherpaModel(dir: string, opts: ModelFetchOptions = {}
   const sources = opts.sources ?? SHERPA_PER_FILE_SOURCES;
   throwIfAborted(opts.signal);
   mkdirSync(dir, { recursive: true });
+  // A pack with no per-file source asks for its archive's room there instead.
+  if (sources.length > 0) await requireSpace(dir, bytesMissing(dir, files), opts.freeAt);
   let allPerFile = true;
   for (const f of files) {
     if (!(await downloadOne(dir, f, sources, opts))) { allPerFile = false; break; }
   }
   if (!allPerFile) {
     throwIfAborted(opts.signal);
-    await downloadViaGithubTarball(dir, files, opts);
+    await downloadViaArchive(dir, files, opts);
   }
+  // An earlier attempt may have left part of the archive; nobody needs it now.
+  rmSync(archivePartPath(dir, opts.archive ?? LEGACY_ARCHIVE), { force: true });
   // Final integrity gate — never proceed on an unverified model.
   if (!(await isModelComplete(dir, files))) {
     throw new Error(`sherpa model failed post-download integrity gate at ${dir}`);

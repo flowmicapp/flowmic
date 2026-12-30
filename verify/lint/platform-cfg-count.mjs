@@ -153,14 +153,27 @@ const EXPECTED = {
   // not-linux 18 -> 16 (the paste hold constant and the save/restore imports are macOS's and
   // Linux's only now). Ran on Ubuntu 24.04: clippy `--lib --features app -- -D warnings` clean,
   // `cargo test --lib --features app` 1261 passed, 0 failed.
-  'cfg(target_os = "linux")': 56,
-  'cfg(not(target_os = "linux"))': 16,
+  // 56 -> 61 (2026-12-28, LANG-MATCH): `sidecar/io.rs` gives the local service the glibc settings that
+  // return a released speech model's memory (constant, function, call) plus their two tests. Same machine:
+  // clippy `--lib --features app -- -D warnings` clean, `cargo test --lib --features app` 1301 passed, 0 failed.
+  // 61 -> 64, compound 38 -> 39, `cfg!(windows)` 7 -> 8 (2026-12-30): `capsule_style.rs` names the check that
+  // keeps the capsule away on Wayland (policy, reason, `capsule_shows_by_itself`) and tests it.
+  // Same machine: clippy and `cargo test --lib --features app capsule` clean. No Mac-only line was added.
+  // 64 -> 74, compound 39 -> 41, `cfg(not(windows))` 28 -> 27 (2026-12-30): the place the Linux capsule comes
+  // up at (`capsule_style.rs` "WHERE THE LINUX CAPSULE COMES UP", its callers in `shell/mod.rs` and
+  // `capsule_drag.rs`). Checked with a real X11 window manager: `src-tauri/tests/linux_capsule_live.rs`.
+  // `capsule_hide` on macOS still calls the same `w.hide()`.
+  'cfg(target_os = "linux")': 74,
+  // not-linux 16 -> 15, compound 37 -> 38 (2026-12-30, NR-498): `capsule_click_through` asks tao
+  // on the Mac only; Windows got a function of its own. The Mac line itself is unchanged.
+  // Ran on the Mac mini at this commit: `cargo check` and `cargo test --lib --features app capsule`.
+  'cfg(not(target_os = "linux"))': 15,
   // DN-2 (2026-12-16): compound 35 -> 36, `inject/text_dispatch.rs`
   // `ConsoleFlattening` carries the same `any(not(target_os = "linux"), test)`
   // gate as `type_or_paste_routed`, the one function that reads it (clippy's
   // too_many_arguments on Windows). Grouping only; no Linux branch was added.
   // 36 -> 37 (2026-12-23, NR-396): `text_dispatch.rs::is_not_typed_after`. Linux and macOS tests ran (1288 passed on the Mac).
-  'cfg linux compound': 37,
+  'cfg linux compound': 41,
   // Non-Windows: not compiled on the lead box. These are the ones that matter.
   //
   // 23 → 24 (2026-09-02, B2-X): `portable::commands::main_window_hwnd` gained
@@ -195,6 +208,10 @@ const EXPECTED = {
   // Linux: `cargo test --lib` 1056 passed on dev-vm-11 at the DW-2 merge.
   // Mac: `cargo test --lib inject::` 304 passed (1 ignored) on flowmic-mac,
   // a copy of the merged tree in ~/r0137-dw2, stable toolchain.
+  // 27 → 28 (2026-12-30): `sidecar/job.rs` `end_all` answers `true` where there is
+  // no job. Compiled and tested on Linux (`cargo test --lib --features app`); macOS
+  // takes the same line.
+  // 28 -> 27 (2026-12-30): `capsule_hide` has a Linux branch of its own, see the Linux row.
   'cfg(not(windows))': 27,
   // 11 → 12 (2026-08-22, the clipboard restore-race fix): ONE new non-Windows
   // arm — `readback::watch`'s inert stub for hosts with no UIA.
@@ -382,7 +399,10 @@ const EXPECTED = {
   // 97 -> 101 (2026-12-24, NR-402): `webview_env.rs` (the Windows half and one
   // re-export) and the two call sites in `lib.rs`. Windows-SIDE row; other systems
   // have no WebView2.
-  'cfg(windows)': 101,
+  // 101 → 102 (2026-12-30): the same function on Windows.
+  // 102 → 107 (2026-12-30, NR-498): `capsule_style.rs` click-through on the window
+  // itself (three functions, one test, one quotation of the attribute in a test).
+  'cfg(windows)': 107,
   // 26 → 31 (2026-08-22): five new Windows-only sites in `inject/readback.rs` —
   // the UIA `watch`, its bounded read, the read itself, `POLL_INTERVAL` and the
   // `Duration` import. Windows-SIDE row, so it owes no Mac run; it is here as the
@@ -452,7 +472,7 @@ const EXPECTED = {
   // `cfg!(windows)` short-circuit in that call is gone. Windows-SIDE row.
   // 6 -> 7 (2026-12-23, NR-388): `socket/inject_queue.rs` has its thread on Windows only;
   // elsewhere the job runs on the caller's thread, as before. Windows-SIDE row.
-  'cfg!(windows)': 7,
+  'cfg!(windows)': 8,
 };
 
 // ⚠️ Still invisible after the 2026-08-12 widening — DECLARED, not silent

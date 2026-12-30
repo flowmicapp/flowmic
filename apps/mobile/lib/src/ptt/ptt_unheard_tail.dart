@@ -115,6 +115,27 @@ extension PttSessionUnheardTail on PttSession {
     return true;
   }
 
+  /// The stop of a long recording left on a live line, and the line then stayed
+  /// away past the grace. The relay sends the terminal final to the socket that
+  /// asked (server-core `audio.handler.ts` `resolveSocket`), so it goes to nobody.
+  /// Owe what is not on a row yet. Without this the manifest named no owed range,
+  /// which the recovery reads as the WHOLE recording, and every sentence already
+  /// on the page came back a second time.
+  ///
+  /// Measured by the one author of an owed tail ([_accountOwedTail]): it knows the
+  /// clock may run ahead of the sound, and that a recording whose rows reach its
+  /// end must be SAID to owe nothing. The words are the recovery's from here on: a
+  /// final that comes all the same is dropped, or they would be on the page twice.
+  void _oweTailOfLostStop() {
+    final String? id = articles.liveArticleId;
+    final RetainedAudioSpill? spill = audio.retainedAudio;
+    final LiveAudioAttempt? attempt = spill?.liveAttempt;
+    if (id == null || spill == null || attempt == null || !spill.retainFromFirstFrame) return;
+    if (RetainedAudioSpill.sessionKeyOf(attempt.recordingId) != id) return;
+    articles.attempts.supersedeLive(attempt.attemptId);
+    _accountOwedTail(id, spill, stopLost: true);
+  }
+
   /// RC4-S5 follow-up (MAIN ruling) — how long PROCESSING waits for a LONG
   /// recording's terminal final after its stop, or null for every other stop
   /// (push-to-talk keeps the RC-M idle net). Read BEFORE `endContinuous()`.

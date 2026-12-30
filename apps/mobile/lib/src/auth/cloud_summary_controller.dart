@@ -191,11 +191,6 @@ class CloudSummaryController extends ChangeNotifier {
   /// does not meter (standalone / self-hosted), and this card is only ever shown
   /// to a signed-in cloud account — so the honest response is to change nothing
   /// rather than to blank a gauge that is about a different deployment.
-  ///
-  /// ⚠️ THE TOKEN METER IS UNTOUCHED, deliberately. This frame says nothing
-  /// about LLM tokens, and carrying the old value forward is exactly right:
-  /// re-stating a number is not the same as re-measuring it, and the two halves
-  /// of this gauge have always been independently nullable for that reason.
   void applyBudget(BillingBudget budget) {
     if (_disposed) return;
     final CloudSummary? had = _summary;
@@ -248,7 +243,6 @@ class CloudSummaryController extends ChangeNotifier {
     if (clamped == meter.used && resets == had.resetsAt) return; // no repaint for no change
     _summary = CloudSummary(
       minutes: CloudMeter(used: clamped, limit: meter.limit),
-      tokens: had.tokens,
       continuousMinutes: had.continuousMinutes,
       resetsAt: resets,
     );

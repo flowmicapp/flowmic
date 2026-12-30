@@ -107,6 +107,12 @@ enum DeliveryFace {
   injectionUncertain,
   noted,
 
+  /// NR-362 — the sentence was written out after the press (from the recording
+  /// kept on this phone) and has not reached the computer; the user did not ask
+  /// for record-only. Its own face because [noted] says 「you chose this」.
+  /// Contract: docs/rebuild/15-DELIVERY-CHANNELS-STATES-AND-FAILURES.md §2.8.
+  unsent,
+
   /// 🔴 window-B4-5 / owner's 2026-08-01 ruling — "delivery" is phone→PC,
   /// "injection" is PC→focused input field (「投递」是手机→PC，「注入」是
   /// PC→焦点输入框). This is the PC saying, BY NAME, that it tried the
@@ -481,7 +487,7 @@ DeliveryFace deliveryFaceOf(
       //   explicitly that resend is what the user should do.
       return DeliveryFace.failed;
     case EntryStatus.noted:
-      return DeliveryFace.noted;
+      return entry.keptUnsent ? DeliveryFace.unsent : DeliveryFace.noted;
   }
 }
 
@@ -747,6 +753,15 @@ StatusMeta deliveryFaceMeta(DeliveryFace face, AppStrings strings) {
         Icons.inbox_outlined,
         '',
         strings.recordOnly,
+      );
+    case DeliveryFace.unsent:
+      // Amber: nothing went wrong and one step is open to the user. A phone,
+      // because that is where the sentence is.
+      return StatusMeta(
+        FlowMicColors.amber,
+        Icons.smartphone,
+        '',
+        strings.statusUnsent,
       );
   }
 }

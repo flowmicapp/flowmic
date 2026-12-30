@@ -69,6 +69,7 @@ part 'recovery_leg_attempt.dart';
 
 part 'recovery_leg_settle.dart';
 part 'recovery_leg_kept_words.dart'; // NR-137
+part 'recovery_leg_noted_rows.dart'; // NR-362
 part 'recovery_leg_rows.dart'; // NR-137 round 5
 part 'recovery_leg_silence.dart'; // KL-1
 part 'recovery_leg_engine.dart'; // KL-3

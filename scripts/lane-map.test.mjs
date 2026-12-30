@@ -266,7 +266,8 @@ section('6 the docs row is the two unconditional stages only, and unknown paths 
 for (const input of ['packages/protocol/src/error-codes.ts',
   'apps/desktop/src/main-window/TimelinePage.vue',
   'apps/desktop/src-tauri/tauri.conf.json', 'i18n/desktop/en.json',
-  'scripts/i18n/gen-desktop-ts.mjs', 'scripts/linux-copy-render.mjs']) {
+  'scripts/i18n/gen-desktop-ts.mjs', 'scripts/linux-copy-render.mjs',
+  'scripts/devices-signout-render.mjs']) {
   check(selectStages([input]).stages.includes('verify:linux-copy-render'),
     `${input} must execute the rendered Linux reason gate`);
 }

@@ -65,14 +65,8 @@ export function buildPasswordResetLink(baseUrl: string, to: string, resetToken: 
 /**
  * The message itself. English only, plain text, no HTML part.
  *
- * ⚠️ THE FOUR-LANGUAGE i18n DISCIPLINE DOES NOT REACH HERE, and the reason is
- * mechanical rather than a preference: `AppStrings` / `error-codes.ts` are
- * translated because the reader's language is KNOWN (the phone and the console
- * each have a locale). At this point we have an email address and nothing else
- * — the account row carries no language column — so any 「translation」 would be
- * a guess rendered as a fact. English is stated as the deliberate choice rather
- * than smuggled in as a default; when an account grows a language preference,
- * this function is the one place that has to change.
+ * English only for every account, by decision and not for want of a language
+ * field: docs/decisions/2026-12-29-owner-emails-english-only.md.
  *
  * No HTML part on purpose: a password-reset mail with markup is the shape every
  * phishing filter is tuned for, and a plain-text body renders identically

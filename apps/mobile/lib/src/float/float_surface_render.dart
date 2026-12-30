@@ -130,7 +130,11 @@ extension _FloatSurfaceRender on FloatSurface {
       if (!_awaitingPttUpEnd &&
           ((sessionAcceptsPttDown(_controller.sessionState) &&
                   (finalDelivered || failure != null)) ||
-              _controller.sessionState == SessionState.disconnected)) {
+              // NR-480 — and the notice that says what became of it is not
+              // still being decided: closing here would drop it.
+              (_controller.sessionState == SessionState.disconnected &&
+                  (failure != null ||
+                      !_controller.session.releasedPressVerdictPending)))) {
         if (failure != null) {
           if (_settledTimerForEntryId != failure.id) {
             _settledTimerForEntryId = failure.id;
@@ -153,11 +157,16 @@ extension _FloatSurfaceRender on FloatSurface {
       _resultResetTimer?.cancel();
       _resultResetTimer = null;
       _settledTimerForEntryId = null;
+      // NR-478 — a stretch is missing and the sentence is still to come. The
+      // person looks at another app, so the notice has to be here too, and the
+      // card keeps waiting: it must not end before the sentence does.
+      final BannerItem? notice =
+          _controller.sttStalled?.finalFollows ?? false ? failure : null;
       return FloatRenderState(
         phase: FloatRenderPhase.working,
         text: _workingText(),
-        status: s.pttProcessing,
-        tone: FloatRenderTone.neutral,
+        status: notice?.message ?? s.pttProcessing,
+        tone: notice == null ? FloatRenderTone.neutral : FloatRenderTone.warn,
       );
     }
 
@@ -306,6 +315,7 @@ extension _FloatSurfaceRender on FloatSurface {
   FloatRenderTone _toneForFace(DeliveryFace face) => switch (face) {
     DeliveryFace.injected || DeliveryFace.noted => FloatRenderTone.ok,
     DeliveryFace.refused || DeliveryFace.failed => FloatRenderTone.error,
+    DeliveryFace.unsent ||
     DeliveryFace.queued ||
     DeliveryFace.delivering ||
     DeliveryFace.undelivered ||

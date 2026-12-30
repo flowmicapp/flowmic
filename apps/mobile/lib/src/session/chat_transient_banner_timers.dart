@@ -219,6 +219,14 @@ const List<String> _autoHideBannerKeys = <String>[
 ///     `_autoStopped`/`_sttStalled` itself, and the LLM/send/image failures
 ///     reach null only through the dismiss this same timer fires — so the
 ///     NEXT occurrence always gets its own full window, never a stolen one.
+///
+/// NR-480 — ONE EXCEPTION: a notice about the lost line itself
+/// ([kLineLostStopReasons]) is raised while 「Reconnecting」 holds the slot, where
+/// nobody can read it without opening the list. Its window therefore starts when
+/// the line is back. It has to end some time, though, when it says the recording
+/// is WAITING: from [kLiveSettlePendingGraceMs] on, the row under the banner says
+/// that itself (`ui/pending_recovery_entry.dart`), and a second one would be the
+/// same sentence twice.
 void reconcileBannerAutoHideRouted(ChatController c) {
   // NR-385 — a repaint asked for by work still in flight at dispose must not
   // arm a timer nobody is left to cancel.
@@ -233,15 +241,30 @@ void reconcileBannerAutoHideRouted(ChatController c) {
       c._bannerLastSeen.remove(key);
       continue;
     }
-    if (c._bannerLastSeen.containsKey(key) &&
-        c._bannerLastSeen[key] == face.value) {
+    final bool covered = key == BannerIds.autoStop && _lineNoticeCovered(c);
+    final Object value = (face.value, covered);
+    if (c._bannerLastSeen[key] == value) {
       continue; // unchanged since the last tick — the running timer stays put
     }
-    c._bannerLastSeen[key] = face.value;
+    c._bannerLastSeen[key] = value;
     c._bannerAutoHideTimers.remove(key)?.cancel();
-    c._bannerAutoHideTimers[key] = Timer(kBannerAutoHideAfter, face.dismiss);
+    if (covered && c._autoStopReason != kLocalStopReasonReleasedLineLostWaiting) {
+      continue; // no window yet: it opens when the line is back
+    }
+    c._bannerAutoHideTimers[key] = Timer(
+        covered
+            ? const Duration(milliseconds: kLiveSettlePendingGraceMs)
+            : kBannerAutoHideAfter,
+        face.dismiss);
   }
 }
+
+/// Is the notice about the lost line behind the 「Reconnecting」 banner right now?
+/// That banner is up exactly while this is not `connected` (`banner_queue.dart`
+/// `_linkBanner`).
+bool _lineNoticeCovered(ChatController c) =>
+    kLineLostStopReasons.contains(c._autoStopReason) &&
+    c.connection != ConnectionState.connected;
 
 /// VERBATIM MOVE of `ChatController.dispose()`'s old body — see the file
 /// header for the two permitted diffs (the banner-timer cancellation, marked
@@ -295,6 +318,7 @@ Future<void> disposeRouted(ChatController c) async {
   c.session.reconnectAckLost.removeListener(c.notifyUi);
   c.session.reconnect.scheduledAttempt.removeListener(c.notifyUi);
   c.session.captureStopped.removeListener(c._onCaptureStopped); // D-1c
+  c.session.authValid.removeListener(c._onAuthValidChanged); // NR-354
   c.session.continuous.away.lastReturn
       .removeListener(c._onContinuousAwayReturn); // NR-213
   c.awayGaps

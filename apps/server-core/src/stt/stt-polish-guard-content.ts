@@ -39,6 +39,9 @@
 // attempt). The lists cover English plus the French, Spanish and German
 // function words; other Latin-script languages get the rule without a list.
 
+import { blankRanges, sentenceStartsAt } from './stt-guard-look-back';
+import { nearWords } from './stt-guard-near-words';
+import { editCount, keepOps, LONG_WORD, OP_EQ, OP_INS } from './stt-char-diff';
 import { dictationCommandRegExp } from './stt-polish-guard-dictation-words';
 import { isLatinNumberWord } from './stt-polish-guard-numwords';
 import { isLemmaWord } from './stt-polish-guard-lemmas';
@@ -123,7 +126,7 @@ function tokens(s: string, blankEnglish = true): Token[] {
   const blanked = blankEnglish ? s.replace(SPOKEN_PUNCT_RE, ' ') : s;
   return [...blanked.matchAll(TOKEN_RE)].map((m) => {
     const text = m[0].toLowerCase().replace(/’/gu, "'");
-    const sentenceStart = /(?:^|[.!?:;。！？\n«»“"])[\s\p{Pi}\p{Ps}]*$/u.test(blanked.slice(0, m.index));
+    const sentenceStart = sentenceStartsAt(blanked, m.index);
     return { text, latin: /^\p{Script=Latin}/u.test(text), title: /^\p{Lu}/u.test(m[0]), sentenceStart };
   });
 }
@@ -153,6 +156,7 @@ function isContent(w: string): boolean {
 function editDistance(a: string, b: string): number {
   const A = [...a];
   const B = [...b];
+  if (A.length > LONG_WORD && B.length > LONG_WORD) return editCount(A, B);
   let prev = Array.from({ length: B.length + 1 }, (_, j) => j);
   for (let i = 1; i <= A.length; i++) {
     const cur = [i];
@@ -164,37 +168,23 @@ function editDistance(a: string, b: string): number {
   return prev[B.length]!;
 }
 
-function sameWordFamily(a: string, b: string): boolean {
-  const longest = Math.max([...a].length, [...b].length);
-  if (editDistance(a, b) <= Math.max(1, Math.floor(longest / 3))) return true;
-  let p = 0;
-  while (p < a.length && p < b.length && a[p] === b[p]) p += 1;
-  return p >= 4 && p >= 0.6 * Math.min(a.length, b.length);
-}
-
 interface Hunk { raw: number[]; pol: number[] }
 
 /** Word-level LCS: the stretches of tokens that changed, as index lists. */
 function hunks(a: readonly Token[], b: readonly Token[]): { hunks: Hunk[]; rawHunk: Map<number, Hunk> } {
   const n = a.length;
   const m = b.length;
-  const dp: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0));
-  for (let i = n - 1; i >= 0; i--) {
-    for (let j = m - 1; j >= 0; j--) {
-      dp[i]![j] = a[i]!.text === b[j]!.text ? dp[i + 1]![j + 1]! + 1 : Math.max(dp[i + 1]![j]!, dp[i]![j + 1]!);
-    }
-  }
   const out: Hunk[] = [];
   const rawHunk = new Map<number, Hunk>();
   let cur: Hunk | null = null;
   let i = 0;
   let j = 0;
   const open = (): Hunk => { cur ??= { raw: [], pol: [] }; return cur; };
-  while (i < n || j < m) {
-    if (i < n && j < m && a[i]!.text === b[j]!.text) {
+  for (const op of keepOps(a.map((t) => t.text), b.map((t) => t.text), 0, n, m)) {
+    if (op === OP_EQ) {
       if (cur) { out.push(cur); cur = null; }
       i += 1; j += 1;
-    } else if (j < m && (i >= n || dp[i]![j + 1]! >= dp[i + 1]![j]!)) {
+    } else if (op === OP_INS) {
       open().pol.push(j); j += 1;
     } else {
       const h = open(); h.raw.push(i); rawHunk.set(i, h); i += 1;
@@ -228,18 +218,33 @@ function counts(ts: readonly Token[], key: (w: string) => string): Map<string, n
   return out;
 }
 
+/** The counted forms of a text by the stem they share, in the order they were counted. */
+function formsByStem(forms: ReadonlyMap<string, number>): Map<string, [string, number][]> {
+  const out = new Map<string, [string, number][]>();
+  for (const e of forms) { const l = out.get(stem(e[0])); if (l === undefined) out.set(stem(e[0]), [e]); else l.push(e); }
+  return out;
+}
+
+function firstPlaces(ts: readonly Token[]): Map<string, number> {
+  const out = new Map<string, number>();
+  ts.forEach((t, k) => { if (!out.has(t.text)) out.set(t.text, k); });
+  return out;
+}
+
 /** A content word that changed only in grammatical number, or null. */
 export function pluralDrift(raw: string, polished: string): string | null {
   const a = tokens(raw);
   const b = tokens(polished);
   const ra = counts(a, (w) => w);
   const rb = counts(b, (w) => w);
+  let sameStem: Map<string, [string, number][]> | undefined;
+  let firstAt: Map<string, number> | undefined;
   for (const [form, n] of ra) {
     if ((rb.get(form) ?? 0) >= n) continue;
-    for (const [other, k] of rb) {
-      if (other === form || stem(other) !== stem(form) || (ra.get(other) ?? 0) >= k) continue;
+    for (const [other, k] of (sameStem ??= formsByStem(rb)).get(stem(form)) ?? []) {
+      if (other === form || (ra.get(other) ?? 0) >= k) continue;
       // The new form agrees with the determiner just before it: a grammar fix.
-      const at = b.findIndex((t) => t.text === other);
+      const at = (firstAt ??= firstPlaces(b)).get(other) ?? -1;
       const det = at > 0 ? b[at - 1]!.text : '';
       const plural = stem(other) !== other;
       const agrees = plural ? (PLURAL_DET.has(det) || (/^[0-9]+$/u.test(det) && det !== '1')) : SINGULAR_DET.has(det);
@@ -257,8 +262,7 @@ export function contentDrift(
   lang?: string,
   excused: readonly (readonly [number, number])[] = [],
 ): string | null {
-  let raw = rawIn;
-  for (const [at, end] of excused) raw = raw.slice(0, at) + ' '.repeat(end - at) + raw.slice(end);
+  const raw = blankRanges(rawIn, excused);
   const polished = polishedIn;
   // ML-1: in a French / Spanish / German session a number word is compared by
   // value by the numbers gate (quinientos -> 500 is a rewrite, not a lost word).
@@ -266,8 +270,13 @@ export function contentDrift(
   // A negation / modal / quantifier of the session language is compared by
   // lemma class (stt-polish-guard-lemmas.ts): on devrait -> nous devrions is
   // one modal in another person, not a lost word.
-  const numberWord = (w: string): boolean => lang !== undefined && NUMBER_WORD_LANGS.has(lang)
-    && (isLatinNumberWord(w) || (lang === 'de' && w === 'halb') || isLemmaWord(w, lang));
+  const numberWords = new Map<string, boolean>();
+  const numberWord = (w: string): boolean => {
+    if (lang === undefined || !NUMBER_WORD_LANGS.has(lang)) return false;
+    let is = numberWords.get(w);
+    if (is === undefined) { is = isLatinNumberWord(w) || (lang === 'de' && w === 'halb') || isLemmaWord(w, lang); numberWords.set(w, is); }
+    return is;
+  };
   const a = tokens(raw, false);
   const b = tokens(polished, false);
   const ra = counts(a, stem);
@@ -279,20 +288,13 @@ export function contentDrift(
   const { rawHunk } = hunks(a, b);
   const introduced = introducedTerms(raw, polished, terms);
   const unexcused = new Map<string, number>();
-  for (const [i, h] of rawHunk) {
-    const w = a[i]!.text;
-    if (!a[i]!.latin || !isContent(w) || !deficit.has(stem(w)) || numberWord(w)) continue;
+  // A stretch can be the whole text and hold thousands of words: what every one
+  // of them asks about it is read once.
+  const readStretch = (h: Hunk) => {
     const polWords = h.pol.map((j) => b[j]!.text);
     const rawWords = h.raw.map((k) => a[k]!.text);
-    const at = h.raw.indexOf(i);
-    // R1: a near spelling that flips polarity is not a correction (import ->
-    // export, include -> exclude, hire -> fire, legal -> illegal).
-    const corrected = polWords.some((u) => /^\p{Script=Latin}/u.test(u) && sameWordFamily(stem(w), stem(u))
-      && !polarPair(w, u));
-    const joined = (at + 1 < rawWords.length && polWords.includes(w + rawWords[at + 1]))
-      || (at > 0 && polWords.includes(rawWords[at - 1] + w))
-      || polWords.some((u, k) => k + 1 < polWords.length && u + polWords[k + 1] === w);
     const polText = polWords.join(' ');
+    const polJoined = polWords.join('');
     const rawLetters = rawWords.join('').length;
     // The term must look like what it replaced (cube control -> kubectl,
     // lock store -> Rockstore): a coding term is not a licence to swap
@@ -302,7 +304,7 @@ export function contentDrift(
     const byTerm = introduced.some((t) => {
       const tl = t.toLowerCase();
       const spelling = tl.replace(/[^\p{L}\p{N}]/gu, '');
-      return (polText.includes(tl) || polWords.join('').includes(spelling))
+      return (polText.includes(tl) || polJoined.includes(spelling))
         && rawLetters <= 3 * tl.length + 3
         && editDistance(rawSpelling, spelling) <= Math.ceil(0.4 * Math.max(rawSpelling.length, spelling.length));
     });
@@ -310,8 +312,31 @@ export function contentDrift(
     // output replaced it with a few Han characters in the same place.
     const polHan = h.pol.filter((j) => /^\p{Script=Han}$/u.test(b[j]!.text)).length;
     const rawContent = h.raw.filter((k) => a[k]!.latin && isContent(a[k]!.text)).length;
-    const crossScript = rawContent === 1 && polHan > 0 && polHan <= 3;
-    const symbol = writtenAsSymbol(w, raw, polished);
+    return {
+      rawWords, byTerm, rawContent,
+      crossScript: rawContent === 1 && polHan > 0 && polHan <= 3,
+      whole: new Set(polWords),
+      split: new Set(polWords.slice(1).map((u, k) => polWords[k]! + u)),
+      // R1: a near spelling that flips polarity is not a correction (import ->
+      // export, include -> exclude, hire -> fire, legal -> illegal).
+      near: nearWords(polWords, stem, polarPair),
+    };
+  };
+  const stretches = new Map<Hunk, ReturnType<typeof readStretch>>();
+  const symbols = new Map<string, boolean>();
+  for (const [i, h] of rawHunk) {
+    const w = a[i]!.text;
+    if (!a[i]!.latin || !isContent(w) || !deficit.has(stem(w)) || numberWord(w)) continue;
+    let s = stretches.get(h);
+    if (s === undefined) { s = readStretch(h); stretches.set(h, s); }
+    const { rawWords, byTerm, crossScript, rawContent } = s;
+    const at = i - h.raw[0]!; // a stretch is one run of words
+    const corrected = s.near(w);
+    const joined = (at + 1 < rawWords.length && s.whole.has(w + rawWords[at + 1]))
+      || (at > 0 && s.whole.has(rawWords[at - 1] + w))
+      || s.split.has(w);
+    let symbol = symbols.get(w);
+    if (symbol === undefined) { symbol = writtenAsSymbol(w, raw, polished); symbols.set(w, symbol); }
     // R1: a misheard word replaced in place by one that sounds the same in the
     // session language (pool -> pull, Looks -> Logs, Dupin -> du pain). Only
     // when it is the stretch's one content word; the guards that keep

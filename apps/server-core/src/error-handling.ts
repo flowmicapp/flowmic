@@ -209,6 +209,22 @@ export function installProcessGuards(opts: ProcessGuardOpts): () => void {
 
 /** The slice of Socket the wrapper touches — structural so unit tests can
  *  drive a plain EventEmitter-backed fake. */
+/**
+ * NR-477 — the work of a repeating timer. A throw in a timer callback is an
+ * uncaughtException, so {@link installProcessGuards} would end the process and every
+ * recording on it because, for example, the database was locked at the minute a sweep
+ * ran. Here it is logged with its name and place, and the timer stays armed.
+ */
+export function timerWork(name: string, fn: () => void, logger: GuardLogger = log): () => void {
+  return () => {
+    try {
+      fn();
+    } catch (err) {
+      logger.error('timer work failed — it runs again at its next time', { name, error: errorPlace(err), stack: errorFrames(err) });
+    }
+  };
+}
+
 export interface WrappableSocket {
   id: string;
   on(event: string, listener: (...args: unknown[]) => void): unknown;

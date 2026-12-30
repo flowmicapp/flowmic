@@ -61,6 +61,10 @@
 // against and `capsule_watch` refused to do. That would patch the symptom at N call
 // sites while the cause kept overwriting. The cause now has a name, so it gets one
 // fix at one place.
+//
+// Since 2026-12-30 click-through on Windows no longer goes through tao at all
+// (`click_through_windows` below), because the same `apply_diff` also hid the window.
+// The hand-over stays: any other flag change would still rewrite the ex-style.
 
 use tauri::AppHandle;
 
@@ -159,6 +163,52 @@ pub fn configure_capsule_window(app: &AppHandle) {
     );
 }
 
+/// Let clicks through the capsule, or stop doing so. Set on the window itself and not
+/// through tao's `set_ignore_cursor_events`: `surface_capsule_native` shows the capsule
+/// around tao, so tao holds it for hidden and its `apply_diff` calls
+/// `ShowWindow(SW_HIDE)` at every flag change. That took each confirmation off the
+/// screen at the moment it appeared (ledger NR-498). This never shows or hides the
+/// window, so it cannot bring back a capsule that was closed either.
+#[cfg(windows)]
+pub(super) fn click_through_windows(w: &tauri::WebviewWindow, ignore: bool) {
+    capsule_watch::observe_window(w, "click_through");
+    let Ok(h) = w.hwnd() else {
+        crate::forensic::record("capsule", "click-through FAILED: no HWND for the capsule window");
+        return;
+    };
+    let now = set_click_through(windows::Win32::Foundation::HWND(h.0), ignore);
+    if now != click_through_style(now, ignore) {
+        crate::forensic::record(
+            "capsule",
+            &format!("click-through {ignore} FAILED: still {}", capsule_watch::decode(now)),
+        );
+    }
+}
+
+/// Only the two bits tao uses for this; every other bit stays as it is.
+#[cfg(windows)]
+fn click_through_style(ex_style: isize, ignore: bool) -> isize {
+    use windows::Win32::UI::WindowsAndMessaging::{WS_EX_LAYERED, WS_EX_TRANSPARENT};
+    let bits = (WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0) as isize;
+    if ignore { ex_style | bits } else { ex_style & !bits }
+}
+
+/// Returns the ex-style the window holds afterwards.
+#[cfg(windows)]
+fn set_click_through(hwnd: windows::Win32::Foundation::HWND, ignore: bool) -> isize {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, SWP_FRAMECHANGED,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    };
+    unsafe {
+        let want = click_through_style(GetWindowLongPtrW(hwnd, GWL_EXSTYLE), ignore);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, want);
+        let keep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+        let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, keep | SWP_FRAMECHANGED);
+        GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
+    }
+}
+
 #[cfg(target_os = "linux")]
 pub fn configure_capsule_window(app: &AppHandle) {
     use gtk::prelude::*;
@@ -186,14 +236,7 @@ pub fn configure_capsule_window(app: &AppHandle) {
             let display = native.display().name();
             let wslg = matches!(display.as_str(), ":0" | ":0.0")
                 && std::path::Path::new("/mnt/wslg/versions.txt").is_file();
-            let policy = if backend != crate::focus::linux_session::DisplayBackend::X11 {
-                Err(format!("backend={backend:?} has no verified non-activating surface"))
-            } else if wslg {
-                Err("WSLg X11 first-map activates the host window despite GTK focus hints".into())
-            } else {
-                Ok(())
-            };
-            let _ = LINUX_AMBIENT_POLICY.set(policy);
+            let _ = LINUX_AMBIENT_POLICY.set(linux_ambient_policy(backend, wslg));
             crate::forensic::record("capsule", &format!(
                 "Linux configure backend={:?} accept_focus={} focus_on_map={} active={}",
                 crate::focus::linux_session::current_backend(), native.accepts_focus(),
@@ -292,18 +335,120 @@ pub(super) fn requested_size_linux(window: &tauri::WebviewWindow, width: f64, he
     });
 }
 
+// ── WHERE THE LINUX CAPSULE COMES UP ─────────────────────────────────────────
+//
+// A window that is not resizable and changed its size while hidden is placed anew by the
+// window manager at the next show. Measured with 0.5.17 on xfwm4: first at 520,12, from
+// the second sentence on in the middle of the screen. So the place is remembered here and
+// given back at every show. Only two things are a place: one we asked for (`capsule_move`)
+// and one the user dragged the capsule to. Where the window manager put it is not.
+
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct LinuxPlace {
+    at: Option<(f64, f64)>,
+    dragged: bool,
+}
+
+#[cfg(target_os = "linux")]
+static LINUX_PLACE: std::sync::Mutex<LinuxPlace> = std::sync::Mutex::new(LinuxPlace { at: None, dragged: false });
+
+#[cfg(target_os = "linux")]
+fn linux_place() -> std::sync::MutexGuard<'static, LinuxPlace> {
+    LINUX_PLACE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// `capsule_move` asked for this place (logical px).
+#[cfg(target_os = "linux")]
+pub(super) fn placed_linux(x: f64, y: f64) {
+    *linux_place() = LinuxPlace { at: Some((x, y)), dragged: false };
+}
+
+/// The user took hold of the capsule: where it is when it goes away is its new place.
+#[cfg(target_os = "linux")]
+pub(super) fn dragged_linux() {
+    linux_place().dragged = true;
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn hide_linux(window: &tauri::WebviewWindow) {
+    use tauri::Manager;
+    let mut place = linux_place();
+    if std::mem::take(&mut place.dragged) {
+        if let Some(p) = super::capsule_drag::capsule_position(window.app_handle().clone()) {
+            place.at = Some((p.x, p.y));
+        }
+    }
+    drop(place);
+    let _ = window.hide();
+}
+
+/// Is any part of a capsule at `at` on one of these monitors (x, y, width, height)?
+#[cfg(any(test, target_os = "linux"))]
+fn on_some_monitor(at: (f64, f64), size: (f64, f64), monitors: &[(f64, f64, f64, f64)]) -> bool {
+    monitors.iter().any(|&(x, y, w, h)| {
+        at.0 < x + w && at.0 + size.0 > x && at.1 < y + h && at.1 + size.1 > y
+    })
+}
+
+/// Its remembered place, unless the monitor it was on is gone: then the window manager
+/// chooses, and the capsule can at least be seen.
+#[cfg(target_os = "linux")]
+fn linux_place_on_screen(window: &tauri::WebviewWindow) -> Option<tauri::LogicalPosition<f64>> {
+    use gtk::prelude::*;
+    let at = linux_place().at?;
+    let display = window.gtk_window().ok()?.display();
+    let monitors: Vec<_> = (0..display.n_monitors())
+        .filter_map(|i| display.monitor(i))
+        .map(|m| m.geometry())
+        .map(|g| (f64::from(g.x()), f64::from(g.y()), f64::from(g.width()), f64::from(g.height())))
+        .collect();
+    let size = match LINUX_CAPSULE_INPUT.lock() {
+        Ok(state) => (state.width, state.height),
+        Err(poisoned) => { let s = poisoned.into_inner(); (s.width, s.height) }
+    };
+    on_some_monitor(at, size, &monitors).then(|| tauri::LogicalPosition::new(at.0, at.1))
+}
+
+#[cfg(target_os = "linux")]
+fn linux_ambient_policy(backend: crate::focus::linux_session::DisplayBackend, wslg: bool) -> Result<(), String> {
+    if backend != crate::focus::linux_session::DisplayBackend::X11 {
+        Err(format!("backend={backend:?} has no verified non-activating surface"))
+    } else if wslg {
+        Err("WSLg X11 first-map activates the host window despite GTK focus hints".into())
+    } else {
+        Ok(())
+    }
+}
+
+/// Why the capsule is not shown in this session, or `None` when it may be.
+#[cfg(target_os = "linux")]
+fn linux_suppression(policy: Option<&Result<(), String>>) -> Option<&str> {
+    match policy {
+        Some(Ok(())) => None,
+        Some(Err(reason)) => Some(reason.as_str()),
+        None => Some("native capsule configuration unavailable"),
+    }
+}
+
+/// Can the capsule come up without somebody asking for it? The two web views read it
+/// here (`src/lib/capsule-autohide.ts`): where it cannot, hiding it after every sentence
+/// would take it away for good. The same answers that `surface_capsule` acts on.
+#[tauri::command]
+#[allow(unreachable_code)] // Linux returns first; the last line still compiles everywhere
+pub fn capsule_shows_by_itself() -> bool {
+    #[cfg(target_os = "linux")]
+    return linux_suppression(LINUX_AMBIENT_POLICY.get()).is_none();
+    cfg!(windows) || super::ambient_surface_may_show(false)
+}
+
 #[cfg(target_os = "linux")]
 pub(super) fn surface_linux(window: &tauri::WebviewWindow, user_gesture: bool) {
     use gtk::prelude::*;
     use tauri::Manager;
     use std::sync::atomic::{AtomicBool, Ordering};
     static REPORTED: AtomicBool = AtomicBool::new(false);
-    let suppression = match LINUX_AMBIENT_POLICY.get() {
-        Some(Ok(())) => None,
-        Some(Err(reason)) => Some(reason.as_str()),
-        None => Some("native capsule configuration unavailable"),
-    };
-    if let Some(reason) = suppression {
+    if let Some(reason) = linux_suppression(LINUX_AMBIENT_POLICY.get()) {
         if !REPORTED.swap(true, Ordering::Relaxed) {
             crate::forensic::record("capsule", &format!("Linux ambient capsule suppressed: {reason}; main window remains available"));
         }
@@ -331,10 +476,53 @@ pub(super) fn surface_linux(window: &tauri::WebviewWindow, user_gesture: bool) {
     if !user_gesture && crate::focus::current_foreground_target().is_none() {
         return;
     }
+    // Before the show, so it is not seen elsewhere first; after it, for a window manager
+    // that does not honour the first one. Not while it is on screen: the page asks for a
+    // show every 2 s, and the user may be dragging it.
+    let place = if window.is_visible().unwrap_or(false) { None } else { linux_place_on_screen(window) };
+    let put = || if let Some(at) = place { let _ = window.set_position(at); };
+    put();
     // GTK keeps the configured accept-focus/focus-on-map hints while mapping.
     // The capsule remains nonfocusable even when summoned from the tray.
     if let Err(error) = window.show() {
         crate::forensic::record("capsule", &format!("Linux surface failed user_gesture={user_gesture}: {error}"));
+    }
+    put();
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_ambient_tests {
+    use super::{linux_ambient_policy, linux_suppression};
+    use crate::focus::linux_session::DisplayBackend;
+
+    #[test]
+    fn only_a_real_x11_session_lets_the_capsule_come_up_by_itself() {
+        let shows = |backend, wslg| linux_suppression(Some(&linux_ambient_policy(backend, wslg))).is_none();
+        assert!(shows(DisplayBackend::X11, false));
+        assert!(!shows(DisplayBackend::X11, true));
+        assert!(!shows(DisplayBackend::Wayland, false));
+        assert!(!shows(DisplayBackend::Unknown, false));
+    }
+
+    #[test]
+    fn a_capsule_that_was_never_configured_does_not() {
+        assert!(linux_suppression(None).is_some());
+    }
+}
+
+#[cfg(test)]
+mod place_tests {
+    use super::on_some_monitor;
+
+    #[test]
+    fn a_place_counts_only_while_some_of_the_capsule_would_be_on_a_monitor() {
+        let two = [(0.0, 0.0, 1920.0, 1080.0), (-1280.0, 0.0, 1280.0, 1024.0)];
+        let size = (560.0, 76.0);
+        assert!(on_some_monitor((520.0, 12.0), size, &two));
+        assert!(on_some_monitor((-1000.0, 500.0), size, &two));
+        assert!(on_some_monitor((-300.0, 500.0), size, &two[..1])); // partly over the edge
+        assert!(!on_some_monitor((-1000.0, 500.0), size, &two[..1])); // that monitor is gone
+        assert!(!on_some_monitor((500.0, 1080.0), size, &two));
     }
 }
 
@@ -429,5 +617,60 @@ mod tests {
             hand_over < manual_or,
             "the hand-over must come FIRST — it rewrites the ex-style from tao's flags",
         );
+    }
+
+    /// Runs everywhere: the window library must not be asked for click-through on
+    /// Windows. Its name is assembled at runtime so that prose cannot match it.
+    #[test]
+    fn windows_does_not_switch_click_through_with_tao() {
+        let body = include_str!("mod.rs")
+            .split("pub fn capsule_click_through(")
+            .nth(1)
+            .and_then(|rest| rest.split("#[tauri::command]").next())
+            .expect("control: the command is in mod.rs");
+        assert!(body.contains("#[cfg(windows)]\n        capsule_style::click_through_windows(&w, ignore);"));
+        let tao = format!("w.set_{}(ignore)", "ignore_cursor_events");
+        let gate = "#[cfg(all(not(windows), not(target_os = \"linux\")))]\n        let _ = ";
+        assert_eq!(body.matches(&tao).count(), 1, "control: the Mac still asks tao");
+        assert!(body.contains(&format!("{gate}{tao}")), "tao hides the capsule on Windows");
+    }
+
+    /// A real window, shown around tao like the capsule: the switch neither hides it
+    /// nor shows a hidden one, takes no focus, and touches no other ex-style bit.
+    #[cfg(windows)]
+    #[test]
+    fn the_switch_never_hides_shows_or_activates_the_window() {
+        use windows::core::w;
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        unsafe {
+            let base = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
+            let hwnd = CreateWindowExW(
+                base, w!("STATIC"), w!("click-through test"), WS_POPUP, 10, 10, 80, 40, None, None, None, None,
+            )
+            .expect("a window");
+            let bits = |v: isize| v as u32 & (WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0);
+            let start = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let front = GetForegroundWindow();
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            if !IsWindowVisible(hwnd).as_bool() {
+                // A service or ssh: windows are never shown there, whoever asks.
+                eprintln!("NOT CHECKED: this session has no desktop");
+                let _ = DestroyWindow(hwnd);
+                return;
+            }
+            for shown in [true, false] {
+                let _ = ShowWindow(hwnd, if shown { SW_SHOWNOACTIVATE } else { SW_HIDE });
+                for _ in 0..3 {
+                    let on = super::set_click_through(hwnd, true);
+                    assert_eq!(bits(on), WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0);
+                    assert_eq!(on as u32 & base.0, base.0);
+                    assert_eq!(IsWindowVisible(hwnd).as_bool(), shown);
+                    assert_eq!(super::set_click_through(hwnd, false), start);
+                    assert_eq!(IsWindowVisible(hwnd).as_bool(), shown);
+                }
+            }
+            assert_eq!(GetForegroundWindow(), front);
+            let _ = DestroyWindow(hwnd);
+        }
     }
 }

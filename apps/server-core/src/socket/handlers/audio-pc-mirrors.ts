@@ -15,7 +15,7 @@
 import type { Socket } from 'socket.io';
 import type { RoomStore } from '../../room/store';
 import type { AudioSessionState } from '../../engine/audio-registry';
-import { getRoomUuid } from '../wire';
+import { getAuth, getRoomUuid } from '../wire';
 import { hashedRoomId } from '../../http/presence-routes';
 import { log } from '../../log';
 
@@ -74,4 +74,25 @@ export function createPcMirrors(socket: Socket, store: RoomStore<Socket>): PcMir
   }
 
   return { mirrorToPc, mirrorPhoneLifecycleToPc };
+}
+
+/** NR-360 — what [[AudioSessionRegistry.dispose]] runs when it throws a recording
+ *  away. The computer is the one THIS pairing is bound to, read at `audio:start`
+ *  and compared with the one in the room now: "whoever is in the room" is not an
+ *  answer (book 15 §3.2, the crossing rule of `inject:request`). A computer that is
+ *  not there needs no telling: it shows nothing.
+ *
+ *  Holds the ids and not the phone's socket: that socket is usually gone by then. */
+export function discardTeller(
+  store: Pick<RoomStore<Socket>, 'getPc'>,
+  roomUuid: string,
+  boundPcId: string | undefined,
+  send: (pc: Socket) => void,
+): () => void {
+  return () => {
+    const pc = store.getPc(roomUuid);
+    if (!pc || boundPcId === undefined || getAuth(pc)?.deviceId !== boundPcId) return;
+    send(pc);
+    log.info('audio: a recording was discarded without a stop; its computer was told', { room: hashedRoomId(roomUuid) });
+  };
 }

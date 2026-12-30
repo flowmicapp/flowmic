@@ -39,7 +39,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSSRApp } from 'vue';
 import { renderToString } from 'vue/server-renderer';
 import CapsuleApp from './CapsuleApp.vue';
-import { fireAudioStopForTest, fireRealAudioStartForTest, fireSttFinalForTest, fireSttInterimForTest, fireTickForTest, onEngineStatus, state } from './controller';
+import { fireAudioStopForTest, fireRealAudioStartForTest, fireSttFinalForTest, fireSttInterimForTest, fireTickForTest, onEngineStatus, speakingForTest, state } from './controller';
 import { ENGINE_RECONNECT_WORST_CASE_MS } from '@flowmic/protocol';
 import { S } from '../lib/strings';
 
@@ -74,6 +74,24 @@ ${row}`);
 }
 
 describe('capsule engine-status — the loading value', () => {
+  it('a model that loads for longer than 6 s does not close the open press; silence still does', () => {
+    vi.useFakeTimers();
+    let now = 5_000_000;
+    vi.setSystemTime(now);
+    fireRealAudioStartForTest({ mode: 'realtime' });
+    for (let i = 0; i < 4; i++) {
+      onEngineStatus({ provider: 'sherpa-local', status: 'loading' });
+      now += 5_000;
+      vi.setSystemTime(now);
+      fireTickForTest();
+      expect(speakingForTest(), `after ${(i + 1) * 5} s of loading`).toBe(true);
+    }
+    now += 1_500;
+    vi.setSystemTime(now);
+    fireTickForTest();
+    expect(speakingForTest(), 'no frame for 6.5 s').toBe(false);
+  });
+
   it('records loading as its own state (it is not "ready" and not "unknown")', () => {
     onEngineStatus({ provider: 'sherpa-local', status: 'loading' });
     expect(state.engineStatus).toBe('loading');

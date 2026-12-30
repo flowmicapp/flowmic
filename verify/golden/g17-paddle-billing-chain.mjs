@@ -86,14 +86,16 @@ import { ROOT, SERVER_DIST, startSaasServer, verifyRegisteredEmail, mailFileEnv,
 // PLAN_LIMITS — would have kept this path green through that re-cut and through
 // every future one, including a silent one. A test that reads the value it is
 // checking asserts nothing at all; red-until-updated IS the mechanism.
-const FREE_STT_MIN = 20;
+// 2026-12-28: minutes 20 / 1000 / 3,000 → 120 / 1,200 / 3,600; the token cells here did not move
+// (docs/decisions/2026-12-28-owner-plan-minutes-and-token-ceilings.md).
+const FREE_STT_MIN = 120;
 const FREE_LLM = 1_000_000;
 // 2026-09-23: 900 → 1000 (docs/decisions/2026-09-23-owner-nr89-nr90-unshelve-price-and-token-caps.md §1-5).
-const PRO_STT_MIN = 1000;
+const PRO_STT_MIN = 1_200;
 // 2026-08-27: 20M → 5M (docs/decisions/2026-08-27-owner-quota-gauge-and-token-caps.md).
 // 2026-09-23: 5M → 10M (docs/decisions/2026-09-23-owner-nr89-nr90-unshelve-price-and-token-caps.md §1-3).
 const PRO_LLM = 10_000_000;
-const MAX_STT_MIN = 3_000;
+const MAX_STT_MIN = 3_600;
 // 2026-08-27: 100M → 15M (docs/decisions/2026-08-27-owner-quota-gauge-and-token-caps.md).
 // 2026-09-23: 15M → 50M (same ruling §1-3). MAX_STT_MIN stays 3,000 (§1-5).
 const MAX_LLM = 50_000_000;
@@ -385,7 +387,7 @@ export const G17 = {
       const proQuota = await quotaOf(payer.token);
       if (proQuota?.stt?.limit_min !== PRO_STT_MIN || proQuota?.llm?.limit !== PRO_LLM) {
         // 🔴 THE RED LINE OF THE WINDOW. A build that flips the label and not the
-        // limit shows "upgraded" while the gate still enforces the free 20 minutes.
+        // limit shows "upgraded" while the gate still enforces the free minutes.
         return FAIL(`the console says pro but the QUOTA does not (expected ${PRO_STT_MIN} min / ${PRO_LLM}): ${JSON.stringify(proQuota)}`);
       }
       const stored = subRow('sub_g17_a');
@@ -650,7 +652,7 @@ export const G17 = {
       // 🔴 THE LABEL AND THE NUMBER ARE CHECKED SEPARATELY, and they now say
       // different things — `d8` above proved "free / permanent_free / exempt",
       // this proves "and the enforced ceiling is MAX's". A build that keeps the
-      // three labels while the ceiling drifts back to ∞ (or down to free's 20)
+      // three labels while the ceiling drifts back to ∞ (or down to free's number)
       // passes one and fails the other, which is the whole point.
       if (exemptQuota?.stt?.limit_min !== MAX_STT_MIN || exemptQuota?.llm?.limit !== MAX_LLM) {
         return FAIL(

@@ -49,6 +49,7 @@
 
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
+import { errorPlace } from '../obs/no-text';
 
 /** What a replica compares. `boot` changes when the writer process restarts,
  *  so 「the counter went back to 0」 can never read as 「nothing changed」. */
@@ -122,7 +123,7 @@ export interface RevocationHint {
 }
 
 export interface RevocationHintOptions {
-  log: { info(msg: string, meta?: Record<string, unknown>): void };
+  log: { info(msg: string, meta?: Record<string, unknown>): void; warn?(msg: string, meta?: Record<string, unknown>): void };
   pollMs?: number;
   bootId?: string;
   setIntervalFn?: (fn: () => void, ms: number) => unknown;
@@ -172,6 +173,21 @@ export function installRevocationHint(db: DatabaseSync, opts: RevocationHintOpti
   const boot = opts.bootId ?? randomUUID();
   const current = (): RevocationHintState => ({ boot, gen: Number((readGen.get() as { gen: number }).gen) });
 
+  // NR-477 — the timers and the closed request below have nobody to catch a throw, so a
+  // counter that cannot be read would end the process. `null` = not known just now.
+  let unread = false;
+  const currentOrNull = (): RevocationHintState | null => {
+    try {
+      const now = current();
+      unread = false;
+      return now;
+    } catch (err) {
+      if (!unread) opts.log.warn?.('node.revocation_hint: the counter could not be read', { error: errorPlace(err) });
+      unread = true;
+      return null;
+    }
+  };
+
   const pollMs = opts.pollMs ?? REVOCATION_HINT_POLL_MS;
   const setIntervalFn = opts.setIntervalFn ?? ((fn, ms) => setInterval(fn, ms));
   const clearIntervalFn = opts.clearIntervalFn ?? ((h) => clearInterval(h as NodeJS.Timeout));
@@ -190,7 +206,8 @@ export function installRevocationHint(db: DatabaseSync, opts: RevocationHintOpti
     }
   };
   const tick = (): void => {
-    const now = current();
+    const now = currentOrNull();
+    if (now === null) return; // the next poll asks again
     for (const w of [...waiters]) {
       if (now.gen !== w.seenGen) w.settle(now);
     }
@@ -224,18 +241,21 @@ export function installRevocationHint(db: DatabaseSync, opts: RevocationHintOpti
         };
       });
       waiters.add(waiter);
-      deadline = setTimeoutFn(() => waiter.settle(current()), Math.min(waitMs, REVOCATION_HINT_MAX_WAIT_MS));
+      // Not known ⇒ the replica is told what it already has: it asks again, and a change
+      // it has not seen still differs from that.
+      const settleNow = (): void => waiter.settle(currentOrNull() ?? { boot, gen: waiter.seenGen });
+      deadline = setTimeoutFn(settleNow, Math.min(waitMs, REVOCATION_HINT_MAX_WAIT_MS));
       if (typeof (deadline as { unref?: () => void })?.unref === 'function') (deadline as { unref: () => void }).unref();
       if (timer === null) {
         timer = setIntervalFn(tick, pollMs);
         if (typeof (timer as { unref?: () => void })?.unref === 'function') (timer as { unref: () => void }).unref();
       }
-      return { promise, cancel: () => waiter.settle(current()) };
+      return { promise, cancel: () => { if (!settled) settleNow(); } };
     },
     stop() {
       stopped = true;
-      const now = current();
-      for (const w of [...waiters]) w.settle(now);
+      const now = currentOrNull();
+      for (const w of [...waiters]) w.settle(now ?? { boot, gen: w.seenGen });
       if (timer !== null) {
         clearIntervalFn(timer);
         timer = null;

@@ -80,6 +80,8 @@ void _maybeLeaveOnSessionLostRouted(_ChatFlowPageState s) {
   // `onPcPresenceChangedRouted`), and leaves with its own sentence.
   final String sentence = s.controller.session.ephemeralSession.value
       ? s._strings.ephemeralSessionEnded
+      : _computerRemovedPairingRouted(s)
+      ? s._strings.pcReleasedRevokedNotice
       : s._strings.sessionLostToast;
   WidgetsBinding.instance.addPostFrameCallback((_) {
     if (!s.mounted) return;
@@ -88,6 +90,22 @@ void _maybeLeaveOnSessionLostRouted(_ChatFlowPageState s) {
     );
     Navigator.of(s.context).popUntil((Route<dynamic> r) => r.isFirst);
   });
+}
+
+/// NR-354 — the link is down for good because the server said, by name, that this
+/// pairing is gone. 「Repeated reconnect attempts failed」 would then be about a
+/// network that is fine. Same sentence as the live release with `revoked`, because
+/// it is the same event heard late.
+///
+/// Not for the light-record row (`isCloudChannel`): no computer is involved there,
+/// and its next tap signs it in again by itself (session/cloud_readmit.dart). Not
+/// for an expired account login either, which also drops `authValid`.
+bool _computerRemovedPairingRouted(_ChatFlowPageState s) {
+  final PttSession session = s.controller.session;
+  return !session.authValid.value &&
+      !session.authWasExpired &&
+      !session.isCloudChannel &&
+      session.lastReconnectRefusal?.code == 'AUTH_TOKEN_INVALID';
 }
 
 /// 🔴 fix-001 / owner's 2026-08-11 iron rule — 「出现胶囊窗口的时候，**有且只能

@@ -307,6 +307,11 @@ mixin ChatStrings on AppStringsLeaves {
   /// deleted pairing stays owed (`OutboxPendingView.owedEntryIds` doc).
   String get statusNoAnswerYet => _lfStatusNoAnswerYet;
 
+  /// NR-362 — the pill of `DeliveryFace.unsent`: written out later, has not
+  /// reached the computer. No cause (the phone does not know it), no 「pending」
+  /// (no queue owes it), no 「failed」 (nothing was tried). Doc 15 §2.8.
+  String get statusUnsent => _lfStatusUnsent;
+
   /// 📤 Window B3-2b — THE DELIVERY IS ON DISK AND HAS NEVER BEEN ON THE WIRE.
   ///
   /// Split out of [statusDelivering], which it used to be rendered as. That was

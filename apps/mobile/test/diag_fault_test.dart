@@ -18,6 +18,8 @@ import 'package:flowmic/src/session/outbox_item.dart';
 import 'package:flowmic/src/session/outbox_store.dart';
 import 'package:flowmic/src/signaling/socket_core.dart';
 import 'package:flowmic/src/signaling/wire_payloads.dart' show InjectOrigin;
+import 'package:flowmic/src/timeline/timeline_persistence.dart'
+    show TimelineLocalStorageError;
 import 'package:flowmic/src/timeline/timeline_sqlite.dart';
 import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_test/flutter_test.dart';
@@ -150,6 +152,34 @@ void main() {
         'PlatformException');
     expect(diagFault(StateError('MARKER')), 'StateError');
     expect(diagFault('MARKER thrown as a string'), 'String');
+  });
+
+  test('NR-423: a refused certificate keeps its number, a wrapped error names '
+      'the one inside', () {
+    expect(
+      diagFault(const HandshakeException('MARKER', OSError('MARKER', 268435581))),
+      'HandshakeException(268435581)',
+    );
+    expect(diagFault(const TlsException('MARKER')), 'TlsException');
+    expect(
+      diagFault(TimelineLocalStorageError(
+          const FileSystemException('MARKER', 'MARKER', OSError('MARKER', 28)))),
+      'TimelineLocalStorageError(FileSystemException(28))',
+    );
+  });
+
+  test('NR-423: a fault of our own code says where, and nothing it was given',
+      () {
+    Object? thrown;
+    try {
+      SocketCore().emit('MARKER', const <String, Object?>{});
+    } on Object catch (e) {
+      thrown = e;
+    }
+    expect('$thrown', contains('MARKER'), reason: 'positive control');
+    final String said = diagFault(thrown!);
+    expect(said, matches(r'^\w+Error@src/signaling/socket_core\.dart:\d+$'));
+    expect(said, isNot(contains('MARKER')));
   });
 
   test('the trail itself refuses sentences and objects, and keeps scalars', () {

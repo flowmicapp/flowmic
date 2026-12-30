@@ -1,7 +1,8 @@
 // VERBATIM main 547fb222c apps/server-core/src/stt/stt-polish-guard-numctx.ts (fourth review, full proof).
 // Main's polish check, frozen: a line with no licensed term unit is accepted only if
-// this accepts it too (stt-polish-guard.ts checkMeaningPreserved). Only import paths
-// differ; test/stt-polish-guard-main-frozen.test.ts undoes them and checks the hash.
+// this accepts it too (stt-polish-guard.ts checkMeaningPreserved). Only import paths and
+// the "CHEAP" stretches differ; test/stt-polish-guard-main-frozen.test.ts undoes them and checks the hash.
+import { beforeSpaces, runStart } from '../stt-guard-look-back'; // CHEAP import
 // NR-245 (GUARD-2, 2026-10-13): a number belongs to what it counts.
 //
 // 「三个苹果五个梨」 -> 「三个梨五个苹果」 keeps the values in order (3, 5), every
@@ -35,11 +36,15 @@ function afterContext(surface: string, end: number): string {
 }
 
 function beforeContext(surface: string, at: number): string {
-  const head = surface.slice(0, at).replace(/\s+$/u, '');
-  const latin = /\p{Script=Latin}+$/u.exec(head);
-  if (latin) return latin[0].toLowerCase();
+// CHEAP
+  const end = beforeSpaces(surface, at);
+  const latin = runStart(surface, end, /\p{Script=Latin}/u);
+  if (latin < end) return surface.slice(latin, end).toLowerCase();
+// CHEAP end
   let out = '';
-  for (const c of [...head].reverse()) {
+// CHEAP
+  for (const c of [...surface.slice(Math.max(0, end - 8), end)].reverse()) { // three characters at most are looked at
+// CHEAP end
     if (!/\p{Script=Han}/u.test(c) || STOP.test(c) || /[零〇一幺二两三四五六七八九十百千万亿第]/u.test(c) || out.length >= 2) break;
     out = c + out;
   }
@@ -47,13 +52,22 @@ function beforeContext(surface: string, at: number): string {
 }
 
 function swapped(values: readonly string[], a: readonly string[], b: readonly string[]): boolean {
-  for (let i = 0; i < a.length; i++) {
-    for (let j = i + 1; j < a.length; j++) {
-      if (values[i] === values[j] || !a[i] || !a[j] || a[i] === a[j]) continue;
-      if (a[i] === b[j] && a[j] === b[i]) return true;
-    }
-  }
-  return false;
+// CHEAP
+  // By what a number counted before and counts now, not every number against every number.
+  const by = new Map<string, Set<string>>();
+  const pair = (x: string, y: string): string => `${x}|${y}`;
+  a.forEach((x, i) => {
+    const y = b[i];
+    if (!x || !y || x === y) return;
+    const seen = by.get(pair(x, y));
+    if (seen === undefined) by.set(pair(x, y), new Set([values[i]!])); else seen.add(values[i]!);
+  });
+  return a.some((x, i) => {
+    const y = b[i];
+    const other = x && y && x !== y ? by.get(pair(y, x)) : undefined;
+    return other !== undefined && (other.size > 1 || !other.has(values[i]!));
+  });
+// CHEAP end
 }
 
 /** True when two numbers with different values trade the nouns they count.

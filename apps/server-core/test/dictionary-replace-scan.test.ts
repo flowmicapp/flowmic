@@ -35,17 +35,32 @@ const bigList = (): TermRule[] => [
 const BASE = '今天我们开会讨论了部署到库伯耐提斯的方案，然后用飞麦克记录客户的需求，nova desk 和 kube forge 都要升级到最新版本。';
 const textOf = (n: number): string => BASE.repeat(Math.ceil(n / BASE.length) + 1).slice(0, n);
 
-/** Best of five, after one warm-up: the cheapest run is the least disturbed. */
-function cost(rules: TermRule[], text: string): number {
-  const rep = buildDictionaryReplacer(rules);
-  rep.apply(text);
-  let best = Infinity;
-  for (let k = 0; k < 5; k += 1) {
-    const t0 = performance.now();
-    rep.apply(text);
-    best = Math.min(best, performance.now() - t0);
+interface Run { rep: ReturnType<typeof buildDictionaryReplacer>; text: string; best: number }
+
+/** How many times one run costs what the other costs. The two take turns, so a
+ *  busy machine slows both, and each keeps its cheapest of 40 runs (best of five,
+ *  one after the other, read 10.45 for a linear 4 beside a full check, 2026-12-28).
+ *  One list means one replacer: of two, V8 may compile only one while the machine
+ *  is busy, and the other stays about three times slower (16.3 for a linear 4).
+ *  While the ratio is 10 or more they go on for up to 10 s; code that is slow in
+ *  earnest gets no better by it. */
+function costRatio(one: [TermRule[], string], other: [TermRule[], string]): number {
+  const rep = buildDictionaryReplacer(one[0]);
+  const [a, b] = [
+    { rep, text: one[1], best: Infinity },
+    { rep: other[0] === one[0] ? rep : buildDictionaryReplacer(other[0]), text: other[1], best: Infinity },
+  ] as [Run, Run];
+  const ratio = (): number => a.best / Math.max(b.best, 0.01);
+  for (const r of [a, b]) r.rep.apply(r.text);
+  const from = performance.now();
+  for (let k = 0; k < 5 || ((k < 40 || ratio() >= 10) && performance.now() - from < 10_000); k += 1) {
+    for (const r of [a, b]) {
+      const t0 = performance.now();
+      r.rep.apply(r.text);
+      r.best = Math.min(r.best, performance.now() - t0);
+    }
   }
-  return Math.max(best, 0.01);
+  return ratio();
 }
 
 describe('the scan costs about the same for a long list as for a short one', () => {
@@ -54,13 +69,13 @@ describe('the scan costs about the same for a long list as for a short one', () 
     expect(buildDictionaryReplacer(big).ruleCount).toBe(691);
     const small = packRules(DICTIONARY_PACKS.slice(0, 2).map((p) => p.id));
     const text = textOf(2000);
-    const ratio = cost(big, text) / cost(small, text);
+    const ratio = costRatio([big, text], [small, text]);
     expect(ratio).toBeLessThan(10);
   }, 120_000);
 
   it('and grows with the text, not faster: 8,000 vs 2,000 characters on 691 forms, ratio under 10 (linear is 4)', () => {
     const big = bigList();
-    expect(cost(big, textOf(8000)) / cost(big, textOf(2000))).toBeLessThan(10);
+    expect(costRatio([big, textOf(8000)], [big, textOf(2000)])).toBeLessThan(10);
   }, 120_000);
 });
 
@@ -136,7 +151,7 @@ describe('the scan does a bounded amount of work per character, whatever the lis
     const shared = STEP_CASES[0]![1]();
     const small = packRules(DICTIONARY_PACKS.slice(0, 2).map((p) => p.id));
     const text = '的'.repeat(2000);
-    expect(cost(shared, text) / cost(small, text)).toBeLessThan(10);
+    expect(costRatio([shared, text], [small, text])).toBeLessThan(10);
   }, 120_000);
 });
 

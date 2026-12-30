@@ -26,6 +26,7 @@
 import { z } from 'zod';
 import { FocusCategorySchema, NonEmpty, PolishWhenSchema } from './protocol-primitives';
 import { PhonePrefsSchema } from './phone-prefs';
+import { AudioChunkSchema } from './audio-chunk';
 import { AudioStartRecoveryFieldsSchema, CoverageReceiptFieldsSchema } from './recovery-protocol';
 
 // ─── §3.3 audio / STT ─────────────────────────────────────────────────
@@ -100,7 +101,8 @@ export const AudioStartSchema       = z.object({
   // on either end.
   ...AudioStartRecoveryFieldsSchema.shape,
 });
-export const AudioChunkSchema       = z.object({ seq: z.number().int().nonnegative(), data_b64: NonEmpty, ts_ms: z.number().int() });
+// `audio:chunk` has two spellings since 2026-12-28 (04 §3.3-f); both live in audio-chunk.ts.
+export { AudioChunkSchema };
 export const AudioPauseSchema       = z.object({ reason: NonEmpty });
 export const AudioResumeSchema      = z.object({});
 /**

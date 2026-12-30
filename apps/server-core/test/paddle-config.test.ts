@@ -221,14 +221,14 @@ describe('A1 — FLOWMIC_PLAN_LIMITS reaches planLimits() by the time loadConfig
     // with the configured number, with nobody having called an installer.
     expect(planLimits('free').stt_minutes).toBe(25);
     expect(planLimits('pro').llm_tokens).toBe(3_000_000);
-    expect(planLimits('max').stt_minutes).toBe(3_000); // untouched
+    expect(planLimits('max').stt_minutes).toBe(3_600); // untouched
   });
 
   it('an unconfigured boot leaves the defaults in force', () => {
     loadConfig(SAAS);
-    expect(planLimits('free').stt_minutes).toBe(20);
-    expect(planLimits('pro').stt_minutes).toBe(1000);
-    expect(planLimits('max').stt_minutes).toBe(3_000);
+    expect(planLimits('free').stt_minutes).toBe(120);
+    expect(planLimits('pro').stt_minutes).toBe(1_200);
+    expect(planLimits('max').stt_minutes).toBe(3_600);
   });
 
   it('malformed JSON fails the boot instead of silently using defaults', () => {
@@ -272,6 +272,6 @@ describe('A1 — FLOWMIC_PLAN_LIMITS reaches planLimits() by the time loadConfig
   it('an explicit override argument wins over the env var', () => {
     process.env.FLOWMIC_PLAN_LIMITS = '{"free":{"stt_minutes":25}}';
     loadConfig({ ...SAAS, planLimits: null });
-    expect(planLimits('free').stt_minutes).toBe(20);
+    expect(planLimits('free').stt_minutes).toBe(120);
   });
 });

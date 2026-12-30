@@ -57,6 +57,14 @@ extension PttSessionLinkLoss on PttSession {
   /// continuous session still falls through to here.
   void _onLinkLossEdge(FlowmicStateSnapshot snap) {
     if (snap.session != SessionState.disconnected) return;
+    if (fsm.releasedPressLost) {
+      if (!openSessionIsRecovery) unawaited(_announceReleasedPressLost());
+      return;
+    }
+    if (fsm.longStopLost) {
+      if (!openSessionIsRecovery) _oweTailOfLostStop();
+      return;
+    }
     final RecorderState rec = audio.currentState;
     if (rec != RecorderState.recording && rec != RecorderState.paused) return;
     if (_keepOpenForContinuous(rec)) return;
@@ -223,8 +231,25 @@ extension PttSessionLinkLoss on PttSession {
   bool stopContinuousOffline() {
     // RC-3 — the LINK cause only. An engine outage leaves the socket up, so the
     // ordinary release (`audio:stop`, the terminal final) is still true there.
-    if (continuousOffline != ContinuousOffline.linkKept) return false;
+    //
+    // NR-480 — OR NO SESSION AT ALL: the 3 s grace is over, the link is back and
+    // the relay has not let us in yet (or has refused). The uplink fact already
+    // says 「up」 there, so this answered false, `pttUp` returned on a session that
+    // is not `recording`, and the microphone stayed open with the long recording
+    // already declared over.
+    final bool linkGone = continuousOffline == ContinuousOffline.linkKept;
+    final SessionState session = fsm.session;
+    final bool noSession = continuousStillCapturing &&
+        (session == SessionState.idle || session == SessionState.disconnected);
+    if (!linkGone && !noSession) return false;
+    // Restated, as `stopForLinkLoss` does: the owed tail is measured only while
+    // this says that nobody is listening.
+    audio.noteUplinkDown();
     _stopContinuousWithoutRelay(sessionLost: false);
+    // NR-480 — stopped INSIDE the 3 s grace, the session was still `recording` and
+    // nothing ended it when the link came back in time: 「recording」 with the
+    // microphone off, and no button to press.
+    fsm.onContinuousStoppedOffline();
     return true;
   }
 
@@ -264,6 +289,10 @@ extension PttSessionLinkLoss on PttSession {
       'session_lost': sessionLost,
     });
     unawaited(_announceConfirmedLinkLoss(audio.tailRetentionConfirmed));
+    // NR-480 — `stopForLinkLoss` marked the uplink down, and with the link UP no
+    // edge would ever mark it up again: the next long recording on this
+    // connection would be told it is offline, and its stop would send nothing.
+    if (transport.currentStatus == SocketStatus.connected) audio.noteUplinkUp();
     timings.active?.close(incomplete: true);
   }
 
@@ -320,6 +349,39 @@ extension PttSessionLinkLoss on PttSession {
       _autoStoppedCtl.add(kept ? kLocalStopReasonLinkLossKept : kLocalStopReasonLinkLoss);
     }
   }
+
+  /// NR-480 — the button was let go, the line was away, and it stayed away past
+  /// the grace. The capture is over and nothing goes on the wire; what is left is
+  /// to SAY it, because this used to end in silence whether the words were kept
+  /// or gone.
+  ///
+  /// Not confirmed as kept ⇒ 「say it again」: at worst the sentence is there
+  /// twice, and the other mistake is a person waiting for words that are gone.
+  Future<void> _announceReleasedPressLost() async {
+    // Set synchronously, inside the snapshot's own delivery: the floating card
+    // reads it when it draws that snapshot, and waits instead of closing.
+    releasedPressVerdictPending = true;
+    final bool kept = await audio.releaseRetentionConfirmed
+        .timeout(const Duration(seconds: 2), onTimeout: () => false);
+    final String reason = !kept
+        ? kLocalStopReasonReleasedLineLost
+        : _serverTakesAudioBack
+            ? kLocalStopReasonReleasedLineLostWaiting
+            : kLocalStopReasonLinkLossKept;
+    diag('audio.link_loss.released_press', <String, Object?>{'reason': reason});
+    if (!_autoStoppedCtl.isClosed) _autoStoppedCtl.add(reason);
+    // After the notice has been delivered, not before it.
+    await null;
+    releasedPressVerdictPending = false;
+  }
+
+  /// Will the recovery pass be allowed to transcribe what this phone kept? The
+  /// gate that pass asks (`recovery_journal_leg.dart` `currentTier`), on what this
+  /// server last said about itself, with the stricter of its two bars.
+  bool get _serverTakesAudioBack =>
+      evaluateRecoveryGate(caps: reconnect.serverCapabilities, metered: true)
+          .tier
+          .mayStart;
 
   bool _keepOpenForContinuous(RecorderState rec) {
     if (!continuous.isActive) return false;

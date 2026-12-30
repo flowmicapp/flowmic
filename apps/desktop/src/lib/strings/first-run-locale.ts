@@ -169,9 +169,9 @@ export function settleLocalePrompt(kv: KvStore): void {
  * used. `setLocale` also swaps the reactive catalogue synchronously, which is
  * what makes the choice take effect on the very next frame, no reload.
  *
- * The caller (FirstRunLocale.vue) additionally calls `notifyPrefsChanged()` —
+ * The caller (FirstRunLocale.vue) additionally calls `sharePref` —
  * exactly as PrefsAppearance.vue does — which is what carries the choice to
- * the capsule window and, through main.ts's UI_PREFS_SYNC handler, into the
+ * the capsule window and, through main.ts's prefs-sync handler, into the
  * Rust shell via `reportUiLocale` (tray / exit dialog / autostart strings,
  * card U6). That emit is a Tauri round-trip and cannot be asserted in a node
  * test, so it stays in the component behind a literal anchor rather than being

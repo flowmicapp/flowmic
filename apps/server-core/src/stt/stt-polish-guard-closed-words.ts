@@ -63,7 +63,7 @@ const WORDS: readonly CountedWord[] = [
   ...EN.map((word) => ({ word, re: new RegExp(wholeWord(word), 'giu') })),
   ...EN_CLASSES.map(([word, ws]) => ({ word, re: new RegExp(ws.map(wholeWord).join('|'), 'giu') })),
   // The ordinal, not the time unit: "a second", "one second", "per second", "5 second".
-  { word: 'second', re: new RegExp(`(?<!(?:^|[^\\p{L}])(?:a|one|per|each|[0-9]+)\\s+)${wholeWord('second')}`, 'giu') },
+  { word: 'second', re: new RegExp(`(?=second)(?<!(?:^|[^\\p{L}])(?:a|one|per|each|[0-9]+)\\s+)${wholeWord('second')}`, 'giu') },
 ];
 
 /** The counted words themselves (the licence test generates over them). */

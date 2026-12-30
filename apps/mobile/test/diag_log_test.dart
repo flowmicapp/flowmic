@@ -97,7 +97,6 @@ void main() {
       String? seenToken;
       final DiagUploadResult r = await uploadDiagnostics(
         endpoint: 'http://192.168.1.5:41879',
-        deviceLabel: 'Phone-1234',
         token: 'pair-tok-aaaaaaaaaaaaaaaaaaaaaaaa',
         poster: (Uri url, String body, String? token) async {
           expect(url.toString(), 'http://192.168.1.5:41879/api/diag/mobile');
@@ -108,7 +107,7 @@ void main() {
       );
       expect(r.outcome, DiagUploadOutcome.delivered);
       expect(r.lines, 2);
-      expect(sentBody, contains('Phone-1234'));
+      expect(sentBody, contains('"device":"${Platform.operatingSystem}"'));
       expect(seenToken, 'pair-tok-aaaaaaaaaaaaaaaaaaaaaaaa');
     });
 
@@ -120,7 +119,6 @@ void main() {
         String? seen;
         final DiagUploadResult r = await uploadDiagnostics(
           endpoint: 'http://192.168.1.5:41879',
-          deviceLabel: 'p',
           token: tok,
           poster: (Uri url, String body, String? token) async {
             seen = token;
@@ -163,7 +161,6 @@ void main() {
       final String base = 'http://127.0.0.1:${server.port}';
       final DiagUploadResult withTok = await uploadDiagnostics(
         endpoint: base,
-        deviceLabel: 'Phone',
         token: 'pair-tok-bbbbbbbbbbbbbbbbbbbbbbbb',
       );
       expect(withTok.outcome, DiagUploadOutcome.delivered);
@@ -175,7 +172,6 @@ void main() {
       diag('wire2');
       final DiagUploadResult noTok = await uploadDiagnostics(
         endpoint: base,
-        deviceLabel: 'Phone',
         token: null,
       );
       expect(noTok.outcome, DiagUploadOutcome.delivered);
@@ -188,7 +184,6 @@ void main() {
       Future<DiagUploadResult> upload(int status, {String? endpoint = 'http://pc:41879'}) =>
           uploadDiagnostics(
             endpoint: endpoint,
-            deviceLabel: 'p',
             token: null,
             poster: (Uri url, String body, String? token) async =>
                 (status: status, body: '{"error":"x"}'),
@@ -199,7 +194,6 @@ void main() {
 
       final DiagUploadResult dead = await uploadDiagnostics(
         endpoint: 'http://pc:41879',
-        deviceLabel: 'p',
         token: null,
         poster: (Uri url, String body, String? token) async =>
             throw const SocketExceptionStub(),
@@ -210,7 +204,6 @@ void main() {
       DiagLog.instance.clear();
       final DiagUploadResult empty = await uploadDiagnostics(
         endpoint: 'http://pc:41879',
-        deviceLabel: 'p',
         token: null,
         poster: (Uri url, String body, String? token) async =>
             (status: 200, body: '{}'),

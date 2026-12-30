@@ -203,6 +203,29 @@ const String kConfigSnapshotMode = 'mode';
 const String kConfigSnapshotSourceLang = 'sourceLang';
 const String kConfigSnapshotPrefsDigest = 'prefsDigest';
 
+/// NR-362 — where the press's words were meant to go (`inject` / `none`).
+const String kConfigSnapshotDelivery = 'delivery';
+
+/// True unless the recording itself says that its words were meant for the
+/// computer. One that does not say (made before NR-362, 0.5.13 and earlier)
+/// answers true: part of it may have been typed already and nothing noted it,
+/// and unknown must never be shown as 「not sent to the computer」.
+bool recordedAsRecordOnly(Map<String, Object?> configSnapshot) =>
+    configSnapshot[kConfigSnapshotDelivery] != 'inject';
+
+/// Written once words of this recording stand on a row of their own, so before
+/// it is transcribed (again): by the press (`chat_utterance_settle.dart`
+/// `_noteRowOfRecording`) or by an earlier recovery (`recovery_leg_noted_rows
+/// .dart`).
+const String kConfigSnapshotWordsOnRows = 'wordsOnRows';
+
+/// True when part of this recording already stands on a row. That row was sent,
+/// or can be; what a recovery writes out is the WHOLE recording, so its row must
+/// not say 「not sent to the computer」 or offer to send it: those words would
+/// land twice.
+bool recordedWithWordsOnRows(Map<String, Object?> configSnapshot) =>
+    configSnapshot[kConfigSnapshotWordsOnRows] == '1';
+
 /// Build the snapshot written at recording time (§A6 R-5).
 ///
 /// CALLER: `PttSessionEdges.pttDown` (ptt/ptt_edges.dart), immediately before
@@ -211,9 +234,11 @@ Map<String, Object?> recordingConfigSnapshot({
   required String mode,
   required String sourceLang,
   Map<String, Object?>? prefs,
+  String? delivery,
 }) =>
     <String, Object?>{
       kConfigSnapshotMode: mode,
+      kConfigSnapshotDelivery: ?delivery,
       kConfigSnapshotSourceLang: sourceLang,
       kConfigSnapshotPrefsDigest: digestPrefs(prefs),
     };

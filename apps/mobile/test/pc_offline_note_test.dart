@@ -522,7 +522,7 @@ void main() {
       // 🔴 **This case is therefore no longer "conservative", and that
       // must be said**: Ahem@700 gives this human-sentence row ~672px, the
       // English sentence's intrinsic width is 1299.5px ⇒ about 2 lines
-      // (`maxLines: 5`); on a real 411dp device with a real font the same
+      // (`maxLines: 10`); on a real 411dp device with a real font the same
       // sentence needs about 790px / 383px ⇒ also about 2 lines. **The two
       // are roughly equivalent, not "the test is stricter than a real
       // device"** ⇒ this case only answers "all four languages on both

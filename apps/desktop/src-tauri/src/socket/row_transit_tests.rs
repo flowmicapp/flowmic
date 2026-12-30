@@ -160,6 +160,31 @@ fn the_bridge_copy_carries_the_row_address_and_the_socket_copy_does_not() {
     }
 }
 
+/// NR-424: our own window is told that the text went into a window that shows another computer; the
+/// phone is not, for the protocol has no such key. Windows' Remote Desktop pastes by itself.
+#[test]
+fn the_bridge_copy_says_when_the_window_shows_another_computer() {
+    let to = |program: &str, title: &str, ok: bool| {
+        let (sink, log) = capturing();
+        let f = frame(json!({ "text": "x", "request_id": "rq-1" }));
+        let target = json!({ "window_title": title, "process_name": program, "injected_at": "1" });
+        let r = json!({ "ok": ok, "mode": "clipboard", "inject_target": target });
+        let minted = mint_row(&sink, Channel::Lan, &f, &req_of(&f), Some(r)).expect("minted");
+        forward_verdict(&sink, Channel::Lan, &req_of(&f), &minted);
+        assert!(minted.result.get("to_other_computer").is_none(), "not on the socket copy");
+        let log = log.lock().unwrap();
+        let (_, sent) = log.iter().find(|(ch, _)| ch == bridge::channel::INJECT_RESULT).expect("forwarded");
+        sent.get("to_other_computer").cloned()
+    };
+    for (program, title) in [("rustdesk", ""), ("AnyDesk.exe", ""), ("vncviewer", ""), ("chrome", "PC - Chrome Remote Desktop")] {
+        assert_eq!(to(program, title, true), Some(Value::from(true)), "{program}");
+    }
+    for (program, title) in [("mstsc", ""), ("virtualboxvm", ""), ("chrome", "noVNC"), ("notepad", "rustdesk"), ("", "")] {
+        assert_eq!(to(program, title, true), None, "{program} {title}");
+    }
+    assert_eq!(to("rustdesk", "", false), None, "nothing was sent");
+}
+
 /// owner 2026-07-31 ruling ② "one re-delivery = one new row on the PC". The phone keeps `entry_id`
 /// across a re-delivery (A-58 correlation) and mints a NEW `request_id`; before
 /// RV-72 the second delivery folded onto the first row and the words that were

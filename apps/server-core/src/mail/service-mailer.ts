@@ -3,7 +3,7 @@
 //   src/http/ops-purchase-routes.ts (the completion notice's one production caller)
 //   src/http/service-purchase-routes.ts (the withdrawal acknowledgement's)
 //   src/mail/subscription-mailer.ts — the sibling this is shaped after, including
-//     its argument for English-only and for no HTML part
+//     its argument for no HTML part
 //   Directive 2011/83/EU (CRD) art. 11(3) (acknowledging a withdrawal), art. 11a (the withdrawal function itself), art. 16(a)
 //   *** HUMAN-AUDIT SENSITIVE (billing / legal) — reviewable in isolation ***
 //
@@ -35,11 +35,8 @@
 // the account — the same standard the withdrawal acknowledgement and the
 // password reset already run on, and the artefact a dispute turns on.
 //
-// ── LANGUAGE: ENGLISH ──────────────────────────────────────────────────────
-// Same three reasons the subscription mailer states in full (one channel, one
-// language; owner's English-first ruling; nine-locale mail templates are a
-// surface somebody has to own). ⇒ if this product ever localizes its mail it is
-// one card covering all of them, not this file quietly going first.
+// ── LANGUAGE: ENGLISH ONLY ─────────────────────────────────────────────────
+// docs/decisions/2026-12-29-owner-emails-english-only.md
 
 import type { RefundReleaseReason } from '../db/repos/one-time-purchase.repo';
 import type { MailMessage, MailProvider } from './provider';

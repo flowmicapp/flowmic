@@ -51,6 +51,15 @@ import {
   type CloudStatus,
 } from '../lib/channel';
 import { useCloudAccount } from '../lib/use-cloud-account';
+import {
+  CAPSULE_AUTOHIDE_KEY,
+  capsuleAutoHideOffered,
+  capsuleAutoHideValue,
+  learnCapsuleShowsByItself,
+  readCapsuleAutoHide,
+  writeCapsuleAutoHide,
+} from '../lib/capsule-autohide';
+import { sharePref } from '../lib/prefs-sync';
 import { clearPos } from '../lib/capsule-position';
 import { localKv } from '../lib/storage';
 import InjectDisclosure from './components/InjectDisclosure.vue';
@@ -161,6 +170,21 @@ async function loadCloud(): Promise<void> {
 
 function goDevices(): void {
   navigateMain('devices');
+}
+
+/** Read back after writing: a store that refused the write must not leave a check mark
+ *  the capsule does not follow. */
+const capsuleAutoHide = ref(readCapsuleAutoHide(localKv, settingsPlatform.value));
+const capsuleAutoHideShown = ref(capsuleAutoHideOffered(settingsPlatform.value));
+async function loadCapsuleAutoHide(): Promise<void> {
+  await learnCapsuleShowsByItself(settingsPlatform.value);
+  capsuleAutoHideShown.value = capsuleAutoHideOffered(settingsPlatform.value);
+  capsuleAutoHide.value = readCapsuleAutoHide(localKv, settingsPlatform.value);
+}
+function toggleCapsuleAutoHide(): void {
+  writeCapsuleAutoHide(localKv, !capsuleAutoHide.value);
+  capsuleAutoHide.value = readCapsuleAutoHide(localKv, settingsPlatform.value);
+  sharePref(CAPSULE_AUTOHIDE_KEY, capsuleAutoHideValue(capsuleAutoHide.value));
 }
 
 function resetCapsulePos(): void {
@@ -310,6 +334,7 @@ onMounted(async () => {
   // Re-read the real system autostart state on platforms where the feature is
   // implemented. Linux has no autostart registration to read.
   if (autostartSupported.value) void loadAutostart();
+  void loadCapsuleAutoHide();
   await nextTick();
   const anchor = document.getElementById('set-account');
   scroller = anchor ? scrollParentOf(anchor) : null;
@@ -441,6 +466,20 @@ onUnmounted(() => {
             role="alert"
           >
             {{ autostartError }}
+          </div>
+          <!-- The capsule goes away once the text has landed (owner 2026-12-30); not on
+               macOS and Wayland, lib/capsule-autohide.ts says why -->
+          <div
+            v-if="capsuleAutoHideShown"
+            data-capsule-autohide
+            class="card pad prefs-row as-toggle"
+            @click="toggleCapsuleAutoHide"
+          >
+            <span class="chk" :class="{ on: capsuleAutoHide }"><Icon name="check" /></span>
+            <div>
+              <div class="prefs-label">{{ S.set_prefs_capsule_autohide }}</div>
+              <div class="muted" style="font-size:12px;margin-top:2px">{{ S.set_prefs_capsule_autohide_hint }}</div>
+            </div>
           </div>
           <div class="card pad prefs-row">
             <div>

@@ -1,5 +1,5 @@
 // G36 — the BUILT relay, on the Node that production runs, settles what people do:
-// a recording that ends with the key, one that the relay ends because the minutes are
+// a recording that ends with the key, the same one compressed, one that the relay ends because the minutes are
 // used up, one with a recording id, one on the replica, one website trial and one
 // translation. Every figure is read back from the database file.
 //
@@ -20,7 +20,8 @@ import path from 'node:path';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { openServerDb } from './server-db.mjs';
-import { answeringPool, ANSWERED_TEXT } from './stt-answering-engine.mjs';
+import { newOpusEncoder, opusPieces } from '../../apps/server-core/test/helpers/opus-encoder.mjs';
+import { answeringPool, ANSWERED_TEXT, lastSoundHeard } from './stt-answering-engine.mjs';
 import { startSiteverifyStub } from './g26-site-demo-fixtures.mjs';
 import { startLlmStub, LLM_TOKENS_IN, LLM_TOKENS_OUT } from './g30-payer-matrix-fixtures.mjs';
 import { productionNode, productionNodeApplies, PRODUCTION_NODE_VERSION } from './production-node.mjs';
@@ -39,16 +40,27 @@ const SITE = 'http://localhost:5173';
 const BAD = /fatal:|ERR_SQLITE|errcode|usage NOT recorded|finish error|no such (table|column)|pull FAILED/;
 const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
 
-/** Say [ms] of sound; let go, or go on until the relay ends the recording itself. */
-async function say(phone, ms, { more = {}, untilEnded = false } = {}) {
+/**
+ * Say [ms] of sound and let go. With `untilEnded` the person does not let go: the relay ends the recording. Then
+ * the [ms] are sent at once, so all of it is there long before that end however late this process gets to run,
+ * and the charge can be told exactly. `goOn`: more sound follows until the end.
+ * `pieces`: what to send in place of silence, one for every 100 ms.
+ */
+async function say(phone, ms, { more = {}, untilEnded = false, goOn = false, pieces = null } = {}) {
   const rec = recordAll(phone);
   const started = await ack(phone, 'audio:start', { ...START, ...more });
   if (started?.error) throw new Error(`audio:start refused: ${JSON.stringify(started)}`);
   const has = (event) => rec.frames.some((f) => f.event === event);
   const pcm = Buffer.alloc(3_200).toString('base64');
-  for (let seq = 0; untilEnded ? !has('audio:auto-stopped') && seq < 100 : seq * 100 < ms; seq += 1) {
-    phone.emit('audio:chunk', { seq, data_b64: pcm, ts_ms: seq * 100 });
+  const chunk = (seq) => phone.emit('audio:chunk', { seq, ts_ms: seq * 100, ...(pieces ? pieces[seq] : { data_b64: pcm }) });
+  let seq = 0;
+  for (; seq * 100 < ms; seq += 1) {
+    chunk(seq);
+    if (!untilEnded) await sleep(100);
+  }
+  for (let i = 0; untilEnded && i < 100 && !has('audio:auto-stopped'); i += 1) {
     await sleep(100);
+    if (goOn) chunk(seq++);
   }
   if (untilEnded && !has('audio:auto-stopped')) throw new Error('the relay never ended a recording that had no minutes left');
   if (!untilEnded) phone.emit('audio:stop', {});
@@ -56,6 +68,16 @@ async function say(phone, ms, { more = {}, untilEnded = false } = {}) {
   await waitUntil(() => text() !== undefined, 'the text of a recording never came');
   if (!text().args[0].text.toLowerCase().includes(ANSWERED_TEXT.split(' ')[0])) throw new Error(`the text was ${JSON.stringify(text().args[0].text)}`);
   await sleep(200); // the charge is written after the text
+}
+
+/** One second of a 440 Hz tone, as the pieces of 100 ms a compressing phone would send
+ *  (docs/rebuild/04-PROTOCOL-SPEC.md §3.3-f). */
+const compressedTone = () => opusPieces(newOpusEncoder(24_000), Int16Array.from({ length: 16_000 }, (_, i) => Math.round(8_000 * Math.sin(2 * Math.PI * 440 * i / 16_000))), 1_600);
+/** How much of [sound] is the 440 Hz tone: 1 = all of it. */
+function toneShare(sound) {
+  let s = 0; let c = 0; let all = 0;
+  sound.forEach((v, i) => { const w = 2 * Math.PI * 440 * i / 16_000; s += v * Math.sin(w); c += v * Math.cos(w); all += v * v; });
+  return all === 0 ? 0 : (2 * (s * s + c * c)) / (sound.length * all);
 }
 
 export const G36 = {
@@ -100,6 +122,7 @@ export const G36 = {
       FLOWMIC_TURNSTILE_VERIFY_URL: `http://127.0.0.1:${turnstile.port}/siteverify`,
       FLOWMIC_TRIAL_IP_SALT: 'g36-salt',
       FLOWMIC_STT_POOL: answeringPool('g36'),
+      FLOWMIC_AUDIO_OPUS_ENABLED: '1', // off by default (04 §3.3-f)
       FLOWMIC_USAGE_EVENTS_ENABLED: '1',
       FLOWMIC_PLAN_LIMITS: JSON.stringify({ free: { stt_minutes: PLAN_MINUTES } }),
       FLOWMIC_MANAGED_LLM_ENABLED: '1',
@@ -148,15 +171,33 @@ export const G36 = {
       if ((bad = healthy('a recording with an id'))) return FAIL(bad);
       if (used(user.id).ms !== 2_000 || rows(user.id) !== 2) return FAIL(`the recording with an id left ${JSON.stringify(used(user.id))} and ${rows(user.id)} usage row(s)`);
 
+      // The same second, compressed: a phone that asked is told that it may, the bundle's own
+      // decoder turns it into sound again, and it costs what a second costs.
+      const asked = await plug(writer.url);
+      const told = await ack(asked, 'mobile:reconnect', { token: desk.pair.mobile_token, device_uid: 'mu-g36-desk', client_caps: ['audio.chunk_opus'] });
+      if (desk.pair.capabilities?.includes('audio.chunk_opus')) return FAIL('a phone that did not ask was told about compressed sound');
+      if (told.capabilities?.includes('audio.chunk_opus') !== true) return FAIL(`a phone that asked was told ${JSON.stringify(told.capabilities)}`);
+      await say(asked, 1_000, { pieces: compressedTone() });
+      desk.phone = asked; // the same phone, on its new connection
+      if ((bad = healthy('a compressed recording'))) return FAIL(bad);
+      if (used(user.id).ms !== 3_000 || rows(user.id) !== 3) return FAIL(`the compressed recording left ${JSON.stringify(used(user.id))} and ${rows(user.id)} usage row(s)`);
+      const sound = lastSoundHeard('g36');
+      if (sound.length !== 16_000 || toneShare(sound) < 0.9) return FAIL(`the engine heard ${sound.length} samples, ${toneShare(sound).toFixed(2)} of them the tone that was sent`);
+
       // ── 2 · a recording that the relay ends: the minutes are used up
       const setUsed = (ms) => db.prepare('UPDATE usage_records SET stt_minutes=? WHERE user_id=?').run(ms / 60_000, user.id);
       const full = PLAN_MINUTES * 60_000;
-      setUsed(full - 1_500);
-      await say(desk.phone, 0, { untilEnded: true });
-      if ((bad = healthy('a recording that ran out of minutes'))) return FAIL(bad);
-      if (used(user.id).ms !== full) return FAIL(`the recording that ran out left ${used(user.id).ms} ms, not ${full}`);
-      desk.phone.emit('audio:stop', {}); // the person lets go
-      await sleep(300);
+      // The relay ends it 1.5 s after it began, by the clock. The charge is the sound that arrived, and no more
+      // than the 1.5 s that were left. The second one also needs the first to have given back what it held.
+      for (const [said, goOn, charged] of [[2_000, true, 1_500], [1_000, false, 1_000]]) {
+        setUsed(full - 1_500);
+        await say(desk.phone, said, { untilEnded: true, goOn });
+        if ((bad = healthy('a recording that ran out of minutes'))) return FAIL(bad);
+        const ms = used(user.id).ms - (full - 1_500);
+        if (ms !== charged) return FAIL(`the relay ended a recording with 1500 ms left, ${said} ms had arrived${goOn ? ' and more followed' : ''}: ${ms} ms charged, not ${charged}`);
+        desk.phone.emit('audio:stop', {}); // the person lets go
+        await sleep(300);
+      }
       setUsed(2_000);
 
       // ── 3 · a translation
@@ -212,7 +253,7 @@ export const G36 = {
 
       const live = relays.filter((r) => !r.stopping);
       await Promise.all(live.map(stop));
-      return PASS(`${PRODUCTION_NODE_VERSION}: 2 recordings by key, 1 that ran out of minutes, 1 on the replica, 1 trial, 1 translation, every figure right, nothing failed in the log`);
+      return PASS(`${PRODUCTION_NODE_VERSION}: 3 recordings by key (1 compressed), 2 that ran out of minutes, 1 on the replica, 1 trial, 1 translation, every figure right, nothing failed in the log`);
     } finally {
       for (const s of sockets) s.disconnect();
       for (const r of relays) { r.stopping = true; try { r.child.kill('SIGKILL'); } catch { /* gone */ } }

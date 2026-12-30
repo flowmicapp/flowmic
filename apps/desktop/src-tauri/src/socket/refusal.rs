@@ -67,6 +67,20 @@ pub type AuthFailureHook = Arc<dyn Fn(&str, RefusalAuthority) + Send + Sync>;
 pub fn is_account_auth_failure(code: &str) -> bool {
     matches!(code, "AUTH_TOKEN_EXPIRED" | "AUTH_TOKEN_INVALID")
 }
+
+/// A relay that only reads (a replica) cannot register a PC. It says nothing about the account.
+pub const NODE_IS_REPLICA: &str = "NODE_IS_REPLICA";
+
+/// NR-377: will the next dial go to a node that can do what this one refused?
+///
+/// A PC that holds a device token goes to the nearest node, which may be a replica. After a
+/// change of account that token belongs to the other account: the node refuses it, the token is
+/// dropped, and the registration that follows is refused by the same node. The next dial has no
+/// token, so `node_select::choose` sends it to the node that registers. One dial that was
+/// already made without a token has been there, so this answers yes at most once in a row.
+pub fn next_dial_can_register(code: &str, authority: RefusalAuthority, dialed_to_register: bool) -> bool {
+    code == NODE_IS_REPLICA && authority == RefusalAuthority::IdentityHandshake && !dialed_to_register
+}
 // The WIDER question —「is this a verdict about the ACCOUNT or about the one verb
 // that asked」— is `outbound::is_account_validity_refusal`, deliberately a
 // separate predicate and a separate home.

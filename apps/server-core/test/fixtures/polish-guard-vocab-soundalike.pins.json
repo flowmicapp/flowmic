@@ -330,16 +330,16 @@
    "smooth": "refuse"
   },
   "vt-zh-083": {
-   "strict": "accept",
-   "smooth": "accept"
+   "strict": "refuse",
+   "smooth": "refuse"
   },
   "vt-zh-084": {
-   "strict": "accept",
-   "smooth": "accept"
+   "strict": "refuse",
+   "smooth": "refuse"
   },
   "vt-zh-085": {
-   "strict": "accept",
-   "smooth": "accept"
+   "strict": "refuse",
+   "smooth": "refuse"
   },
   "vt-zh-086": {
    "strict": "refuse",
@@ -802,8 +802,8 @@
    "smooth": "refuse"
   },
   "vt-en-077": {
-   "strict": "accept",
-   "smooth": "accept"
+   "strict": "refuse",
+   "smooth": "refuse"
   },
   "vt-en-078": {
    "strict": "refuse",
@@ -1707,6 +1707,22 @@
   }
  },
  "no_vocabulary_changed": {
+  "vt-zh-083": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-084": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-zh-085": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
+  "vt-en-077": {
+   "strict": "refuse",
+   "smooth": "refuse"
+  },
   "vt-zh-r06": {
    "strict": "refuse",
    "smooth": "refuse"

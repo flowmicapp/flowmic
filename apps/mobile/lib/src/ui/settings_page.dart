@@ -470,10 +470,9 @@ class SettingsPage extends StatelessWidget {
           // tier visible on both clients.
           //
           // 🔴 FULL CARD WIDTH, so it sits in the OUTER column rather than in
-          // the copy column beside the cloud icon: a two-way bar is read by
-          // comparing its two halves, and 32dp of icon gutter shifts the centre
-          // tick away from the optical middle of the card. The labels above it
-          // are also the widest strings on this row in de/ru.
+          // the copy column beside the cloud icon: a bar is read against its own
+          // track, and the reset line under it is the widest string on this card
+          // in de/ru.
           //
           // Signed out ⇒ not built at all: there is no account to have a quota,
           // and a gauge that could only ever be empty is a control that answers

@@ -145,6 +145,7 @@ List<MetaRow> metaRows(DateTime now) {
     bool verdict = false,
     Delivery delivery = Delivery.inject,
     bool landed = false,
+    bool keptUnsent = false,
   }) => MetaRow(
     id,
     queued,
@@ -173,6 +174,7 @@ List<MetaRow> metaRows(DateTime now) {
               : null,
           failureReason: code,
           cachedByVerdict: verdict,
+          keptUnsent: keptUnsent,
           lastResentAt: resentAt,
         ),
     owed: owed,
@@ -198,6 +200,13 @@ List<MetaRow> metaRows(DateTime now) {
       verdict: true,
     ),
     r('noted', EntryStatus.noted, delivery: Delivery.none),
+    // NR-362 — written out later, never sent.
+    r(
+      'unsent',
+      EntryStatus.noted,
+      delivery: Delivery.none,
+      keptUnsent: true,
+    ),
     r(
       'noFocus',
       EntryStatus.cached,

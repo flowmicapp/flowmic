@@ -47,13 +47,13 @@ const emit = defineEmits<{ (e: 'retry'): void }>();
 //      be reached right now";
 //   ② Account — **the whole line is absent when there is no live answer** (not
 //      "—", and definitely not the internal id);
-//   ④ This cycle — the two-ended quota gauge (owner 2026-08-27). One rail, one
-//      centre tick: minutes grow inward from the left, LLM context grows inward
-//      from the right. An END whose meter could not be read is ABSENT (no bar, no
-//      label) rather than drawn at zero — a zero-length bar reads as "you have used
-//      none of it", which is not an answer we have. Every width and every sentence
-//      is decided in lib/cloud-account.ts [quotaGauge]; this file only paints them,
-//      which is why the honesty rules stay testable without a browser;
+//   ④ This cycle — the minutes gauge: one bar, one sentence under it. Minutes that
+//      could not be read ⇒ the whole row is absent rather than drawn at zero — a
+//      zero-length bar reads as "you have used none of it", which is not an answer we
+//      have. The width and the sentence are decided in lib/cloud-account-gauge.ts
+//      [quotaGauge]; this file only paints them, which is why the honesty rules stay
+//      testable without a browser. AI processing has a safety limit and no row here
+//      (owner 2026-12-28);
 //   ④-quater whose minutes — present ONLY while a recording in this room is being
 //      charged somewhere other than the obvious place: to the OTHER end's account
 //      (card MP-3, so ④ stands still), or to THIS account because somebody else is
@@ -102,26 +102,14 @@ const hasRowsAbove = computed(
       <div class="qg">
         <div class="qg-track">
           <div
-            v-if="card.gauge.minutes"
             class="qg-fill min"
             :class="{ over: card.gauge.minutes.over }"
             :style="{ width: card.gauge.minutes.pct + '%' }"
           ></div>
-          <div
-            v-if="card.gauge.context"
-            class="qg-fill ctx"
-            :class="{ over: card.gauge.context.over }"
-            :style="{ width: card.gauge.context.pct + '%' }"
-          ></div>
-          <div class="qg-tick"></div>
         </div>
-        <div class="qg-labels">
-          <span v-if="card.gauge.minutes" class="qg-min">{{ card.gauge.minutes.label }}</span>
-          <span v-if="card.gauge.context" class="qg-ctx">{{ card.gauge.context.label }}</span>
-        </div>
-        <!-- ④-ter When it starts over. Its own row under the two number labels,
-             because it speaks about BOTH meters and belongs to neither end.
-             Absent — not blank, not a dash — when the server did not say; see
+        <div class="qg-min">{{ card.gauge.minutes.label }}</div>
+        <!-- ④-ter When it starts over. Absent — not blank, not a dash — when
+             the server did not say; see
              lib/cloud-account.ts [resetLine]. -->
         <div v-if="card.gauge.reset" class="qg-reset">{{ card.gauge.reset }}</div>
       </div>
@@ -169,13 +157,10 @@ const hasRowsAbove = computed(
 .chip { font-size: 11px; padding: 1px 7px; border-radius: 999px; line-height: 1.6; }
 .chip.plan { background: var(--amber-soft); color: var(--amber-ink); }
 .chip.src { background: var(--teal-soft); color: var(--teal-ink); }
-/* ④ THE QUOTA GAUGE (owner 2026-08-27). One track, one centre tick: speech minutes
-   fill from the left edge inwards, LLM context fills from the right edge inwards,
-   and each meter's 100% IS the centre — so the two can never overlap and no reader
-   can mistake one bar for the other. The widths arrive already clamped from
-   lib/cloud-account.ts [gaugePct]; nothing here does arithmetic.
-   Colours are the two channel/brand inks already in tokens.css — no private hex,
-   and both themes are covered because every value is a token. */
+/* ④ THE MINUTES GAUGE. One bar that fills the rail from the left. The width arrives
+   already clamped from lib/cloud-account-gauge.ts [gaugePct]; nothing here does
+   arithmetic. The colours are inks already in tokens.css — no private hex, and both
+   themes are covered because every value is a token. */
 .ca-gauge-line { align-items: center; }
 .qg { flex: 1 1 220px; min-width: 170px; display: flex; flex-direction: column; gap: 4px; }
 .qg-track {
@@ -184,21 +169,12 @@ const hasRowsAbove = computed(
 }
 .qg-fill { position: absolute; top: 0; bottom: 0; border-radius: 999px; }
 .qg-fill.min { left: 0; background: var(--brand); }
-.qg-fill.ctx { right: 0; background: var(--teal); }
-/* used ≥ limit: the fill has reached the centre. The COLOUR changes, the numbers
-   below do not — the label keeps saying what was really used. */
+/* used ≥ limit: the bar is full. The COLOUR changes, the numbers below do not — the
+   label keeps saying what was really used. */
 .qg-fill.over { background: var(--amber); }
-/* The midpoint. Drawn over the fills so "this side is full" is visible as the bar
-   arriving AT the mark rather than merely being long. */
-.qg-tick { position: absolute; left: 50%; top: 0; bottom: 0; width: 1px; background: var(--surface); }
-.qg-labels { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; font-size: 11px; color: var(--t2); }
-/* Each label sits under its own end, so which number belongs to which bar needs no
-   legend. `margin-left:auto` keeps the right one right-aligned even when the left
-   meter could not be read and its span is absent. */
-.qg-ctx { margin-left: auto; text-align: right; }
-/* ④-ter The reset sentence. It WRAPS rather than truncating: the two labels above
-   can be cut because each is "number / number" and the front carries the answer,
-   while this one is a sentence — and 0.2.53 is the standing bill for cutting one
+.qg-min { font-size: 11px; color: var(--t2); }
+/* ④-ter The reset sentence. It WRAPS rather than truncating: it is a sentence, and
+   0.2.53 is the standing bill for cutting one
    (a refusal code reached a real phone as "INJ…"). German is the long case here. */
 .qg-reset { font-size: 11px; color: var(--t3); line-height: 1.35; }
 /* ④-quater Whose minutes (cards MP-3 / MP-8). An EMPTY key cell rather than a label: the

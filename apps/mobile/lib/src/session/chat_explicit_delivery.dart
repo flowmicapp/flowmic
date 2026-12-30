@@ -221,13 +221,39 @@ extension ChatExplicitDelivery on ChatController {
       unawaited(
         store.articleHolds
             .waitFor(entry.articleId)
-            .then((_) => delivery.reInject(entry))
+            .then((_) => _sendRowAgain(entry))
             .whenComplete(() => delivery.endReinject(entry.id)),
       );
     } else {
       unawaited(
-        delivery.reInject(entry).whenComplete(() => delivery.endReinject(entry.id)),
+        _sendRowAgain(entry).whenComplete(() => delivery.endReinject(entry.id)),
       );
     }
+  }
+
+  /// A row goes to the computer it was spoken to, never to another one that
+  /// happens to be connected now (doc 15 §2.8). Until now only the screen kept
+  /// them apart, by not showing it. Compared by MACHINE: `scope.ownerIds` holds
+  /// every connection id known for the connected computer, so the same one
+  /// reached over the other channel is accepted. No owner or no connection:
+  /// nothing to compare. Those, a picture, a light record and a row deleted
+  /// meanwhile get the answer [ManualDelivery.reInject] always gave them.
+  Future<ComposeSendFailure?> _sendRowAgain(TimelineEntry entry) async {
+    final TimelineEntry? row = store.findById(entry.id);
+    final String? owner = row?.spokenToInstanceId;
+    final Set<String> connected = session.scope.ownerIds;
+    if (owner == null ||
+        row!.origin != 'paired' ||
+        row.isImage ||
+        connected.isEmpty ||
+        connected.contains(owner)) {
+      return delivery.reInject(entry);
+    }
+    diag('reinject.other_computer', <String, Object?>{'entry_id': entry.id});
+    return delivery.failSettled(
+      <String>[entry.id],
+      ComposeSendFailure.notConnected,
+      code: kRowLinkDownCode,
+    );
   }
 }

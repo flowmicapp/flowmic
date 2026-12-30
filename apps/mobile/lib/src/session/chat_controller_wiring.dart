@@ -178,6 +178,7 @@ extension ChatControllerWiring on ChatController {
     // (chat_link_watch.dart `_stopHeldLadderRouted`). One producer for that
     // edge, two consumers: this and the PC-release exit's re-pull.
     session.captureStopped.addListener(_onCaptureStopped);
+    session.authValid.addListener(_onAuthValidChanged); // NR-354, chat_link_watch.dart
     // NR-213 — the return edge of a long recording (continuous_away.dart),
     // and the gap store's own load landing.
     session.continuous.away.lastReturn.addListener(_onContinuousAwayReturn);

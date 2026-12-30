@@ -319,6 +319,8 @@ function koSino(run: string): { len: number; value: bigint; units: boolean } | n
   return { len: k, value: total + section + (pending ?? 0n), units };
 }
 
+const KO_TENS_LONGEST_FIRST = Object.keys(KO_NATIVE_TENS).sort((a, b) => b.length - a.length);
+const KO_ONES_LONGEST_FIRST = Object.keys(KO_NATIVE_ONES).sort((a, b) => b.length - a.length);
 function koEojeol(word: string, next: string): bigint | null {
   if (/^시월/u.test(word)) return 10n;
   if (/^유월/u.test(word)) return 6n;
@@ -326,9 +328,9 @@ function koEojeol(word: string, next: string): bigint | null {
   let rest = word;
   let value = 0n;
   let parts = '';
-  const tens = Object.keys(KO_NATIVE_TENS).sort((a, b) => b.length - a.length).find((t) => rest.startsWith(t));
+  const tens = KO_TENS_LONGEST_FIRST.find((t) => rest.startsWith(t));
   if (tens) { value += KO_NATIVE_TENS[tens]!; rest = rest.slice(tens.length); parts += tens; }
-  const ones = Object.keys(KO_NATIVE_ONES).sort((a, b) => b.length - a.length).find((o) => rest.startsWith(o));
+  const ones = KO_ONES_LONGEST_FIRST.find((o) => rest.startsWith(o));
   if (ones) { value += KO_NATIVE_ONES[ones]!; rest = rest.slice(ones.length); parts += ones; }
   if (parts.length > 0) {
     const counterNext = KO_NATIVE_COUNTER.test(rest) || (rest === '' && KO_NATIVE_COUNTER.test(next));

@@ -15,6 +15,7 @@
 
 import { createRequire } from 'node:module';
 import type { DatabaseSync } from 'node:sqlite';
+import { timedOpen } from './timed-open';
 import { ADDITIVE_INT_COLUMNS, ADDITIVE_TEXT_COLUMNS, INIT_SQL } from './schema';
 
 // esbuild (via tsup) does not yet recognize the newer `node:sqlite` builtin and
@@ -729,8 +730,15 @@ export function openDatabase(dbPath: string): DatabaseSync {
     // NR-161: WAL still has one writer. Set the connection-local wait before
     // migrations too; a concurrent writer must not make startup fail at once.
     db.exec('PRAGMA busy_timeout=5000');
+    // A new file gets its whole schema in ONE commit. Statement by statement it is
+    // about 70, each waiting for the disk: 5 to 14 s on a busy one, while the
+    // desktop waits for this service to answer (07 §5). WAL cannot be switched on
+    // inside a transaction. A file that has tables is migrated as before.
+    const fresh = db.prepare('SELECT 1 FROM sqlite_master LIMIT 1').get() === undefined;
+    if (fresh) db.exec('PRAGMA journal_mode = WAL; BEGIN IMMEDIATE');
     db.exec(INIT_SQL);
     reconcileSchema(db);
+    if (fresh) db.exec('COMMIT');
   } catch (err) {
     db.close();
     throw new Error(`FlowMic DB migration failed: ${(err as Error).message}`);
@@ -741,7 +749,7 @@ export function openDatabase(dbPath: string): DatabaseSync {
 export function createDbConnection(
   opts: { dbPath: string; encryptionKey: Buffer; now?: () => number },
 ): DbConnection {
-  const db = openDatabase(opts.dbPath);
+  const db = timedOpen(() => openDatabase(opts.dbPath));
   return {
     raw: db,
     users: makeUserRepo(db),

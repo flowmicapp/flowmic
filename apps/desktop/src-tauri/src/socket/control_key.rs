@@ -39,8 +39,8 @@ use crate::socket::bridge::BridgeSink;
 use crate::socket::channel::Channel;
 use crate::socket::control_row::{self, ControlOutcome, KeyReceipt};
 use crate::socket::fanout::PrimaryGate;
-use crate::socket::inject_ops::{run_control_key_at, Aim, TargetIntent};
-use crate::socket::inject_queue;
+use crate::socket::inject_ops::{control_key_too_late, run_control_key_at, Aim, TargetIntent};
+use crate::socket::inject_queue::{self, Turn};
 use crate::socket::wire;
 
 /// Register the `control:key` handler on `builder`.
@@ -119,11 +119,15 @@ pub(in crate::socket) fn on_control_key(
             return;
         }
         // In its turn (0.5.11): an Enter that overtakes the text before it sends a message
-        // without that text.
+        // without that text. But not for ever (NR-418): after `KEY_PRESSED_WITHIN` the phone
+        // is told that the key was not pressed, and it is not pressed later either.
         let aim = Aim::take(&fsm_c, TargetIntent::LiveForeground);
         let (allow, br_c) = (allow.clone(), br_c.clone());
-        inject_queue::submit(move || {
-            let run = run_control_key_at(&kind, &allow, &aim);
+        inject_queue::submit_within(inject_queue::KEY_PRESSED_WITHIN, move |turn| {
+            let run = match turn {
+                Turn::Now => run_control_key_at(&kind, &allow, &aim),
+                Turn::TooLate(waited) => control_key_too_late(&kind, waited),
+            };
             if let Some(outcome) = run.row {
                 control_row::mint_control_row(&br_c, my_channel, &kind, outcome, label.as_deref());
             }

@@ -98,6 +98,9 @@ pub struct SidecarState {
     /// health-poll loop that runs AFTER a successful bring-up) and does
     /// nothing to stop this.
     bringing_up: std::sync::atomic::AtomicBool,
+    /// Set once, by quitting. A bring-up that is running ends the service it is
+    /// starting, and no bring-up starts any more.
+    stop: Arc<std::sync::atomic::AtomicBool>,
     /// 2026-09-02 (sidecar supervisor leftovers, item 1): how many consecutive
     /// AUTOMATIC restarts the health supervisor has run without the server
     /// ever staying up long enough to forgive the streak (`note_restart_attempt`
@@ -139,6 +142,7 @@ impl SidecarState {
             phase: Mutex::new(Phase::Resolving),
             supervising: std::sync::atomic::AtomicBool::new(false),
             bringing_up: std::sync::atomic::AtomicBool::new(false),
+            stop: Arc::default(),
             restart_attempts: std::sync::atomic::AtomicU32::new(0),
             last_restart_at: Mutex::new(None),
             child_stderr_tail: Mutex::new(None),
@@ -161,7 +165,46 @@ impl SidecarState {
 
     /// D8 — claim the single bring-up slot. `false` = one is already running.
     fn claim_bring_up(&self) -> bool {
-        !self.bringing_up.swap(true, std::sync::atomic::Ordering::SeqCst)
+        if self.bringing_up.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return false;
+        }
+        // Asked AFTER the claim: quitting sets `stop` and then waits for the claim
+        // to be free, so one of the two always sees the other.
+        if self.stopping() {
+            self.release_bring_up();
+            return false;
+        }
+        true
+    }
+
+    fn stopping(&self) -> bool {
+        self.stop.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// What a start needs to know, `stop` included: without it quitting could not
+    /// reach a start that is running, and that one would even try a second time.
+    fn bring_up_options(&self, candidate_dirs: Vec<std::path::PathBuf>) -> BringUpOptions {
+        BringUpOptions {
+            candidate_dirs,
+            host: self.host.clone(),
+            port: self.port,
+            stop: Arc::clone(&self.stop),
+            ..Default::default()
+        }
+    }
+
+    /// Quitting while the service is being started. Its process is not in `child`
+    /// yet, so only the bring-up itself can end it.
+    fn stop_bring_up(&self, within: Duration) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let deadline = Instant::now() + within;
+        while self.bringing_up.load(std::sync::atomic::Ordering::SeqCst) {
+            if Instant::now() >= deadline {
+                forensic::record("sidecar", "quitting: the start of the service did not stop in time — the kill-on-close backstop ends it");
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// Claim the single bring-up slot first; only when claimed does it reset phase
@@ -244,6 +287,9 @@ impl SidecarState {
     /// which is why an instance that went away could not be attributed from its
     /// own log. See `crate::exit_reason::SidecarKillCause`.
     pub fn kill_child(&self, cause: crate::exit_reason::SidecarKillCause) {
+        if matches!(cause, crate::exit_reason::SidecarKillCause::AppExit(_)) {
+            self.stop_bring_up(Duration::from_secs(3));
+        }
         if let Ok(mut g) = self.child.lock() {
             if let Some(mut c) = g.take() {
                 let _ = c.kill();
@@ -415,7 +461,10 @@ pub fn start(app: &AppHandle) {
 #[path = "sidecar_node_select.rs"]
 mod sidecar_node_select;
 pub use sidecar_node_select::{current_node, current_node_id};
-use sidecar_node_select::{cloud_registration_due, remember_node, select_relay_node};
+use sidecar_node_select::{remember_node, select_relay_node};
+pub(in crate::shell) use sidecar_node_select::cloud_registration_due;
+#[cfg(test)]
+pub(in crate::shell) use sidecar_node_select::registration_due;
 
 static CLOUD_PREPARING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -632,18 +681,15 @@ fn bring_up_and_connect(app: &AppHandle) {
     }
 
     // PRIORITY 2 — the bundled sidecar.
-    let candidates = resolve_candidates(app);
-    let opts = BringUpOptions {
-        candidate_dirs: candidates,
-        host: state.host.clone(),
-        port: state.port,
-        ..Default::default()
-    };
+    let opts = state.bring_up_options(resolve_candidates(app));
     forensic::record("sidecar", "bring-up: starting (resolve → spawn → handshake → health)");
     let mut up = io::bring_up(&opts);
     let phase = up.phase.clone();
 
     state.set_child(up.child.take());
+    if state.stopping() {
+        return; // the app is quitting: `kill_child` is waiting for us to let go
+    }
     // D-B2L item 3: carried alongside the child so a LATER death (during the
     // health supervisor's watch, after this function has already returned)
     // can still be explained — see SidecarState::child_stderr_tail's doc

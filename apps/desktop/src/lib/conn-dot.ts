@@ -73,6 +73,12 @@ export function deriveConnDot(input: ConnDotInput): ConnDotView {
   return { dot: 'o', label: S.conn_offline, detail: null };
 }
 
+/** The local service is on its way: the first try, the automatic second one, or
+ *  after a press on Retry. `null` = the page has not asked yet, which is neither. */
+export function localServiceStarting(phase: string | null): boolean {
+  return phase !== null && !['healthy', 'adopted_external', 'failed', 'suspended'].includes(phase);
+}
+
 /** Active-channel display name (diagnostics card's "current channel" row). */
 export function connChannelLabel(channel: ChannelId): string {
   return CHANNEL_LABEL[channel];
@@ -82,7 +88,8 @@ export function connChannelLabel(channel: ChannelId): string {
  * FOOTER aggregate (owner 2026-08-21 evening): the sidebar's bottom card
  * judges BOTH channels, not only the active one — all healthy → green; one
  * channel loudly faulted while the session leg is fine → yellow, with the
- * fault named; every channel loudly faulted → red.
+ * fault named; every channel loudly faulted → red. While the local service is
+ * still starting it is not「Connected」 either: phones on the LAN cannot connect.
  *
  * A WRAPPER, deliberately: `deriveConnDot` keeps its active-channel semantics
  * for every other surface (capsule, devices card, diagnostics), so the
@@ -98,6 +105,9 @@ export function deriveFooterConnDot(input: ConnDotInput): ConnDotView {
     // "全部不正常" — both channels loudly faulted is red whatever the session
     // state happens to be; both reasons ride the detail line (没有静默失败).
     return { dot: 'r', label: S.conn_fault, detail: `${lanFault} · ${cloudFault}` };
+  }
+  if (base.dot === 'g' && localServiceStarting(input.sidecarPhase)) {
+    return { dot: 'y', label: S.sidecar_starting, detail: cloudFault };
   }
   const standbyFault = input.channel === 'lan' ? cloudFault : lanFault;
   if (base.dot === 'g' && standbyFault !== null) {

@@ -28,6 +28,8 @@
 import type { Socket } from 'socket.io';
 import type { PcAbsenceRecorder } from '../../room/pc-absence';
 import { getAuth, getRoomUuid, setAccount } from '../wire';
+import { log } from '../../log';
+import { errorPlace } from '../../obs/no-text';
 
 export interface AuthExpiryClock {
   /** ms-since-epoch clock; defaults to Date.now. Injectable for tests. */
@@ -102,7 +104,13 @@ export function armAuthExpiry(
     const auth = getAuth(socket);
     const roomUuid = getRoomUuid(socket);
     if (auth?.kind === 'pc' && auth.deviceId !== undefined && roomUuid !== null) {
-      absence?.note(auth.deviceId, 'auth_expired');
+      // NR-477 — this runs in a timer: a throw here would end the process, and would leave
+      // the expired socket connected. The reason may be missing; the disconnect may not.
+      try {
+        absence?.note(auth.deviceId, 'auth_expired');
+      } catch (err) {
+        log.warn('auth:expired: the reason for this absence could not be written down', { error: errorPlace(err) });
+      }
     }
     setAccount(socket, null);
     socket.disconnect(true);

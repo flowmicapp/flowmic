@@ -35,6 +35,21 @@ describe('overlapLen / commonPrefixLen / commonSuffixLen', () => {
     expect(overlapLen('abc', 'xyz')).toBe(0);
     expect(overlapLen('', 'abc')).toBe(0);
   });
+  it('answers what trying every length answers', () => {
+    const every = (l: string, r: string): number => { for (let k = Math.min(l.length, r.length); k > 0; k--) if (l.endsWith(r.slice(0, k))) return k; return 0; };
+    let seed = 7;
+    const rnd = (n: number): number => { seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff; return Math.floor(seed / 65536) % n; };
+    const some = (n: number): string => Array.from({ length: n }, () => 'ab不'[rnd(3)]).join('');
+    let hits = 0;
+    for (let i = 0; i < 3_000; i++) {
+      const l = some(rnd(12)), r = rnd(3) === 0 ? l.slice(rnd(l.length + 1)) + some(rnd(6)) : some(rnd(12));
+      const k = every(l, r);
+      if (k > 2) hits += 1;
+      expect(overlapLen(l, r)).toBe(k);
+    }
+    expect(hits).toBeGreaterThan(200);
+    expect(overlapLen(`${'a'.repeat(99_999)}b`, 'a'.repeat(100_000))).toBe(0); // every length fits but for its last letter
+  });
   it('commonPrefixLen / commonSuffixLen count characters, not words', () => {
     expect(commonPrefixLen('大家好，欢迎', '大家好 欢迎')).toBe(3);
     expect(commonSuffixLen('presented him with', 'handed him with')).toBe(11); // 'ed him with'

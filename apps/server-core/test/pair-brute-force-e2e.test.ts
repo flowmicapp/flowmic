@@ -67,6 +67,12 @@ function ack<T = Record<string, unknown>>(socket: ClientSocket, event: string, p
   });
 }
 
+/** Every code this server has handed out in this file. A code stays known to the
+ *  server after its test is over, and one that is spent answers PAIR_EXPIRED_CODE,
+ *  not PAIR_INVALID_CODE. Codes are random, so the walk of one test could meet the
+ *  code of another. */
+const issuedCodes = new Set<string>();
+
 /** Register a PC and return its live pairing code. */
 async function registerPc(name: string): Promise<{ code: string; socket: ClientSocket }> {
   const socket = await connect();
@@ -82,18 +88,19 @@ async function registerPc(name: string): Promise<{ code: string; socket: ClientS
   const code = reg.short_code;
   if (typeof code !== 'string') throw new Error(`pc:register returned no short_code: ${JSON.stringify(reg)}`);
   expect(code).toMatch(/^\d{4}$/);
+  issuedCodes.add(code);
   return { code, socket };
 }
 
-/** A source of 4-digit strings that are never `avoid` — a real space walk, minus
- *  the hit. A closure rather than a generator so the caller gets a plain
+/** A source of 4-digit strings that are never an issued code — a real space walk,
+ *  minus the hits. A closure rather than a generator so the caller gets a plain
  *  `string` with no cast standing between the walk and the assertions. */
-function wrongCodes(avoid: string): () => string {
+function wrongCodes(): () => string {
   let n = 0;
   return () => {
     for (;;) {
       const s = String(n++ % SHORT_CODE_SPACE).padStart(4, '0');
-      if (s !== avoid) return s;
+      if (!issuedCodes.has(s)) return s;
     }
   };
 }
@@ -154,8 +161,8 @@ describe('IT-39 DIRECTION 1 — the threat is real: per-IP limiting alone does n
   it(
     'a fresh source address buys exactly PAIR_IP_MAX_FAILURES probes, and sources add up linearly',
     async () => {
-      const { code, socket: pcSocket } = await registerPc('direction-1');
-      const guesses = wrongCodes(code);
+      const { socket: pcSocket } = await registerPc('direction-1');
+      const guesses = wrongCodes();
 
       // CONTROL — one address, sprayed past its budget. This is the bound that
       // exists today, measured on the wire rather than read off a constant.
@@ -201,7 +208,7 @@ describe('IT-39 DIRECTION 2 — the fix works: the code burns before the space c
     'after SHORT_CODE_FAILURE_BUDGET misses from many sources, the CORRECT code no longer pairs',
     async () => {
       const { code, socket: pcSocket } = await registerPc('direction-2');
-      const guesses = wrongCodes(code);
+      const guesses = wrongCodes();
 
       // Spread the budget across four addresses, five guesses each: every one is
       // well inside PAIR_IP_MAX_FAILURES and inside the per-socket free budget,

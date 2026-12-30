@@ -299,10 +299,10 @@ describe('F-2 · 🔴 the token a paying customer is handed at the next login', 
     // ...and the exemption is still in force — 'free' in the claim is not 'free'
     // in the enforcement. Without this the assertion above could pass because the
     // exemption had been quietly dropped.
-    // 2026-08-07: was 「not finite」. The exemption is MAX's 3,000 min now (owner's
-    // ruling ①), so the assertion is the NUMBER — and 3,000 is still provably not
-    // what the 'free' claim above would have produced (that is 20).
-    expect(w.boot.billing.effectiveLimits(id).stt_minutes).toBe(3_000);
+    // 2026-08-07: was 「not finite」. The exemption is MAX's minutes now (owner's
+    // ruling ①), so the assertion is the NUMBER (3,600 since 2026-12-28) — provably not
+    // what the 'free' claim above would have produced (that is 120).
+    expect(w.boot.billing.effectiveLimits(id).stt_minutes).toBe(3_600);
     expect(w.boot.billing.getPlan(id).source).toBe('permanent_free');
   });
 });

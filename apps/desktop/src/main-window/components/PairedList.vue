@@ -55,6 +55,9 @@ const props = defineProps<{
    *  EVENT-type: the parent clears it on a timer (use-pairing-success.ts), so
    *  the emphasis ends by itself — the CSS below only paints it. */
   flashKey?: string | null;
+  /** The local service is starting (`localServiceStarting`): nobody can say yet
+   *  which phones it knows, and that is not the same as "cannot be reached". */
+  localStarting?: boolean;
 }>();
 
 const pairedList = computed(() =>
@@ -70,8 +73,9 @@ const onlineGroups = computed(() => groups.value.filter((g) => g.presence === 'o
  *  one quiet line — the old honesty rule ("could not ask" ≠ "no phone") kept,
  *  minus the shouting. It is a state-style notice: it disappears by derivation
  *  the moment the channel answers again. */
+const stillReading = computed(() => props.localStarting === true && (props.view?.unlisted ?? []).includes('lan'));
 const unlistedLine = computed(() => {
-  const chans = props.view?.unlisted ?? [];
+  const chans = (props.view?.unlisted ?? []).filter((c) => c !== 'lan' || !stillReading.value);
   if (chans.length === 0) return null;
   return chans.map((c) => S.dev_paired_unlisted.replace('{ch}', CHANNEL_LABEL[c])).join(' ');
 });
@@ -198,7 +202,7 @@ function lastSeenTitle(stamp: string | null): string {
     </span>
   </div>
   <div class="card pad">
-    <div v-if="pairedList.state === 'loading'" class="muted">{{ S.dev_paired_loading }}</div>
+    <div v-if="pairedList.state === 'loading' || (pairedList.state === 'empty' && stillReading)" class="muted">{{ S.dev_paired_loading }}</div>
 
     <div v-else-if="pairedList.state === 'failed'">
       <div class="chan-loud">{{ S.dev_paired_failed }}</div>
@@ -207,7 +211,8 @@ function lastSeenTitle(stamp: string | null): string {
       </button>
     </div>
 
-    <div v-else-if="pairedList.state === 'empty'" class="muted">{{ S.dev_paired_empty }}</div>
+    <!-- Not while a channel could not be asked: the line below says so instead. -->
+    <div v-else-if="pairedList.state === 'empty' && unlistedLine === null" class="muted">{{ S.dev_paired_empty }}</div>
 
     <ul v-if="pairedList.state === 'rows'" class="paired-list">
       <li v-for="g in groups" :key="g.key" class="paired-group">

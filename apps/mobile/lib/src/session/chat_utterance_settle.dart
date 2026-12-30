@@ -102,6 +102,62 @@ Delivery _deliveryOfThisFinal(ChatController c, SttFinal f) {
   return namesAnotherAttempt ? Delivery.none : c._activeDelivery;
 }
 
+/// NR-362 (doc 15 §2.8) — a row that stays on the phone although nobody chose
+/// that: a recovery's words, or a press's own that came after the wire had
+/// moved on. A press the user made with 「record only」 is not one of them,
+/// whether its words come now or later; nor is a row of a recording whose words
+/// already stand on another row, nor one nobody here can name (the legacy
+/// segment leg, an older relay): unknown is never 「not sent」.
+bool _keptUnsent(
+    ChatController c, SttFinal f, Delivery delivery, _FinalOwner? owner,
+    {required bool foreign}) {
+  if (delivery != Delivery.none || c.destination.isFixed) return false;
+  final RecoveryAttemptLedger attempts = c.session.articles.attempts;
+  final String? attempt = owner?.attemptId;
+  if (attempt != null) return !attempts.isRecordOnly(attempt);
+  if (owner?.live == true) {
+    // Late: a recovery may already offer the same words.
+    final String? own = c.session.audio.retainedAudio?.liveAttempt?.recordingId;
+    return c._activeDelivery != Delivery.none &&
+        !(own != null && attempts.recoveryOffersWordsOf(own));
+  }
+  // The last words of an EARLIER press, after the next one began.
+  final String? earlier = f.coverage?.attemptId;
+  final String? recording = f.coverage?.recordingId;
+  return foreign &&
+      earlier != null &&
+      recording != null &&
+      attempts.liveWasForComputer(earlier) &&
+      !attempts.recoveryOffersWordsOf(recording);
+}
+
+/// NR-362 — [f] became a row: from here on a transcription of the same
+/// recording repeats words that stand on the page and may have been typed
+/// (doc 15 §2.8). Known to this process at once, and to the recording's own
+/// file, so also after a restart. A recovery writes its own file itself
+/// (`recovery_leg_noted_rows.dart`): it holds the handle.
+void _noteRowOfRecording(
+    ChatController c, SttFinal f, _FinalOwner? owner, TimelineEntry row) {
+  if (c.destination.isFixed) return;
+  final RecoveryAttemptLedger attempts = c.session.articles.attempts;
+  final String? attempt = owner?.attemptId;
+  final RetainedAudioSpill? spill = c.session.audio.retainedAudio;
+  final String? recording = attempt != null
+      ? attempts.recordingOf(attempt)
+      : owner?.live == true
+          ? spill?.liveAttempt?.recordingId
+          : f.coverage?.recordingId;
+  if (recording == null ||
+      !attempts.noteWordsOnRows(recording,
+          by: attempt,
+          sendable: row.keptUnsent || row.delivery != Delivery.none)) {
+    return;
+  }
+  if (attempt != null || attempts.recoveryOpenedFor(recording)) return;
+  unawaited(spill?.noteSnapshotEntryOf(
+      recording, kConfigSnapshotWordsOnRows, '1'));
+}
+
 /// Turn the spans `[fromIdx, f.segmentIdx]` into ONE row and start its delivery.
 ///
 /// The single settlement path: a soft-segment final in realtime and the terminal
@@ -208,6 +264,7 @@ String _settleSpan(
     // `stt:refined` can name this row. Null when the relay predates ids, in
     // which case no refine will ever match it, which is the safe direction.
     utteranceId: f.utteranceId,
+    keptUnsent: _keptUnsent(c, f, wireDelivery, owner, foreign: foreign),
     mcpContentReady: _composeTaskFor(c._activeMode) == null,
   );
   // The head is minted LAZILY, on the first segment that settles, and never
@@ -249,6 +306,7 @@ String _settleSpan(
     }
     c._pressRowIds.add(entry.id);
   }
+  _noteRowOfRecording(c, f, owner, entry);
   // 🔴 CARD LS-1b — THE LIVE RECORDING'S AUDIO SETTLES HERE, AND ONLY ON THE
   // TERMINAL FINAL. Placed ABOVE the compose fork on purpose: that fork returns
   // for translate/organize, so a call after it would settle realtime recordings

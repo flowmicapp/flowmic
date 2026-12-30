@@ -17,6 +17,9 @@
 // (`settleOwedVoice` in orchestrator-terminal.ts) — it means exactly 「these words
 // were captured and are not in the transcript you are about to receive」.
 //
+// NR-443 — the caller also passes true for a press whose voice was lost in the MIDDLE: it left the ring before any
+// leg answered it (`heard-audio.ts` `noteEvicted`), and a later leg wrote the rest. `fromMs` is null then.
+//
 // WHY STT_SEGMENT_NOT_TRANSCRIBED. STT_NETWORK_DROP answers 「the connection
 // dropped and the session ended」, which is not the user's question (book 15 §6
 // G-23 forbids the borrow); STT_NO_ENGINE_REACHED says NOTHING was transcribed,
@@ -36,7 +39,8 @@
 //
 // 🔴 THE GATE. Only a client that declared `stt.segment_not_transcribed` at
 // admission gets ANY answer from this verdict (both branches). An undeclared client
-// (every phone up to 0.3.94, the web client) would render the new name raw, so it
+// (every phone up to 0.3.94, the web page before 0.5.17, the widget on other sites)
+// would render the new name raw, so it
 // keeps exactly the behaviour it had before this card: the missing stretch is
 // absent from the row and nothing says so (book 15 §2.0-d, HANGUP-3 block).
 

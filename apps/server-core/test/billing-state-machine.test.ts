@@ -45,18 +45,18 @@ describe('mock billing golden path (unlockAll=false)', () => {
     ({ db, billing } = makeBilling(false));
   });
 
-  it('starts free with the 10-min fair line', () => {
+  it('starts free with the free tier minutes', () => {
     expect(billing.getPlan(USER)).toMatchObject({ plan: 'free', state: 'none' });
-    expect(billing.getQuota(USER).stt.limit_min).toBe(20);
+    expect(billing.getQuota(USER).stt.limit_min).toBe(120);
   });
 
-  it('checkout → pending (still free), confirm → active pro with 1000-min line', () => {
+  it('checkout → pending (still free), confirm → active pro with the 1,200-min line', () => {
     const { sessionId, state } = billing.mockCheckout(USER, 'yearly');
     expect(state).toBe('pending');
     expect(billing.getPlan(USER).plan).toBe('free'); // not active until confirmed
     const view = billing.mockConfirm(USER, sessionId);
     expect(view).toMatchObject({ plan: 'pro', cycle: 'yearly', state: 'active' });
-    expect(billing.getQuota(USER).stt.limit_min).toBe(1000);
+    expect(billing.getQuota(USER).stt.limit_min).toBe(1_200);
     expect(db.users.findById(USER)?.plan).toBe('pro');
   });
 
@@ -67,7 +67,7 @@ describe('mock billing golden path (unlockAll=false)', () => {
     billing.advanceClock(31 * DAY); // monthly = 30d
     const view = billing.getPlan(USER);
     expect(view).toMatchObject({ plan: 'free', state: 'expired' });
-    expect(billing.getQuota(USER).stt.limit_min).toBe(20);
+    expect(billing.getQuota(USER).stt.limit_min).toBe(120);
     expect(db.users.findById(USER)?.plan).toBe('free');
   });
 
@@ -92,7 +92,7 @@ describe('unlockAll=true bypasses at getPlan only', () => {
     // 🔴 D1 §6.1 — and it says WHY it is pro. A console that shows 「you are Pro」 and
     // cannot name the source is this window's headline failure.
     expect(billing.getPlan(USER)).toMatchObject({ plan: 'pro', state: 'active', source: 'mock' });
-    expect(billing.getQuota(USER).stt.limit_min).toBe(1000);
+    expect(billing.getQuota(USER).stt.limit_min).toBe(1_200);
     // Stored subscription untouched (no account.subscription row written).
     expect(db.settings.read(USER, 'account.subscription')).toBeNull();
   });

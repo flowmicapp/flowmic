@@ -188,6 +188,8 @@ export const MODEL_KEYS = [
   // directory. Body copy stays human; nothing is thrown away.
   'model_detail',
   'model_failed_next',
+  // Instead of the line above when the disk is full. `{size}` = free space needed.
+  'model_failed_disk_full',
   // 「model_adv」/「model_adv_body」 (the unattended-machines fold naming the
   // environment variable) were REMOVED here on owner's 2026-08-20 ruling:
   // no env-var names, no parameter-configuration instructions on a user
@@ -252,13 +254,10 @@ export const MODEL_KEYS = [
   'model_lic_osi',
   'model_lic_ccby',
   'model_lic_funasr',
-  // Latency behaviour is its own column (task §3-7) — three separate labels.
+  // Latency behaviour is its own column (task §3-7). A preview pack wears `model_stream_quasi`:
+  // to the reader both mean text while speaking.
   'model_stream_offline',
   'model_stream_quasi',
-  // The streaming row EXISTS and is refused this phase — the label says the
-  // truthful half-sentence ("this version cannot use it yet"), never hides
-  // the row.
-  'model_stream_streaming',
   // Selection: pressing a ready pack's button under a language records it.
   'model_use',
   'model_in_use',
@@ -294,6 +293,8 @@ export const MODEL_KEYS = [
   // only honest next moves are the other engine or the folder, and the copy
   // says both rather than leaving a reader pressing a button that is not there.
   'model_no_packs',
+  // LANG-MATCH: 「no thanks」 to a suggested model. It settles that suggestion.
+  'model_offer_keep',
   // The heading of the collapsed storage section. Separate from
   // `model_root_title` (「Download folder」, the label ON the path row): the
   // fold answers 「where do files live」 and the row inside it answers 「here」.

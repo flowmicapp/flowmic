@@ -176,6 +176,7 @@ function senderLabel(e: TimelineRow): string | null {
  *  (`INJECT_FAIL_REASON_FULL`); the capsule keeps the short one. Same cause,
  *  two lengths (15-UI-STATE-COPY.md §2.5c addendum). */
 function provenanceTip(e: TimelineRow): string | null {
+  if (e.to_other_computer) return e.entry_type === 'image' ? null : S.st_sent_other_tip;
   return injectProvenanceTooltip(e.status, e.target, S.injected_into)
     ?? cachedCauseTooltip(e.status, e.cached_cause, INJECT_FAIL_REASON_FULL);
 }
@@ -267,7 +268,8 @@ function controlFace(e: TimelineRow): string {
 }
 /** The extra sentence a FAILED key press needs, or null. `sent` gets none on
  *  purpose: the status badge already says "input sent", and repeating it would be
- *  one fact said twice in two places that can drift. */
+ *  one fact said twice in two places that can drift. `too_late` (NR-418) has none
+ *  yet: the row says "not injected", and no other sentence here would be true of it. */
 function controlNote(e: TimelineRow): string | null {
   return CONTROL_OUTCOME_NOTE[e.control_outcome ?? '']?.() ?? null;
 }
@@ -630,16 +632,16 @@ const view = ref<'rows' | 'data'>('rows');
         <div class="meta">
           <span>{{ timelineStamp(e.created_at) }}</span>
           <span>·</span>
-          <span class="dot" :class="statusBadge(e.status, e.focus_evidence, e.control_outcome === 'submission_uncertain' ? 'INJECT_SUBMISSION_UNCERTAIN' : e.cached_cause).dot"></span>
+          <span class="dot" :class="statusBadge(e.status, e.focus_evidence, e.control_outcome === 'submission_uncertain' ? 'INJECT_SUBMISSION_UNCERTAIN' : e.cached_cause, e.to_other_computer).dot"></span>
           <!-- owner 2026-07-27: WHICH PHONE sent this. Before the status chip so
                the row reads left-to-right as phone → status → target, i.e. the actual
                path the utterance took. -->
           <span v-if="senderLabel(e)" class="sender-chip" :title="S.tl_sender_tip">{{ senderLabel(e) }} →</span>
           <span
             class="st-tag"
-            :class="statusBadge(e.status, e.focus_evidence, e.control_outcome === 'submission_uncertain' ? 'INJECT_SUBMISSION_UNCERTAIN' : e.cached_cause).cls"
+            :class="statusBadge(e.status, e.focus_evidence, e.control_outcome === 'submission_uncertain' ? 'INJECT_SUBMISSION_UNCERTAIN' : e.cached_cause, e.to_other_computer).cls"
             :title="provenanceTip(e) ?? undefined"
-          >{{ statusLine(e.status, targetLabel(e), e.focus_evidence, failedCauseInline(e.status, e.cached_cause, INJECT_FAIL_REASON_FULL), e.control_outcome === 'submission_uncertain' ? 'INJECT_SUBMISSION_UNCERTAIN' : e.cached_cause) }}</span>
+          >{{ statusLine(e.status, targetLabel(e), e.focus_evidence, failedCauseInline(e.status, e.cached_cause, INJECT_FAIL_REASON_FULL), e.control_outcome === 'submission_uncertain' ? 'INJECT_SUBMISSION_UNCERTAIN' : e.cached_cause, e.to_other_computer) }}</span>
           <!-- owner 2026-07-30 ①: WHICH CHANNEL delivered this row. The page lists
                both servers now, and a row whose channel is invisible cannot be told
                apart from the other server's — the same address every op travels.

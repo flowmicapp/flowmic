@@ -19,7 +19,8 @@ List<({int line, String args})> _calls(String source) {
   final String code = _codeOnly(source);
   final List<({int line, String args})> out = <({int line, String args})>[];
   for (final Match m
-      in RegExp(r'(?<![\w.])(?:diag|DiagLog\.instance\.note)\(').allMatches(code)) {
+      in RegExp(r'(?<![\w.])(?:\w+\.)?(?:diag|DiagLog\.instance\.note)\(')
+          .allMatches(code)) {
     int depth = 1;
     int i = m.end;
     for (; i < code.length && depth > 0; i++) {
@@ -108,12 +109,29 @@ String _codeOnly(String s) {
 /// The names a `catch` or an `onError` in [source] gives to what was thrown.
 Set<String> _thrownNames(String source) => _namesIn(_codeOnly(source));
 
-Set<String> _namesIn(String source) => <String>{
-  for (final Match m in RegExp(r'\bcatch\s*\(\s*(\w+)').allMatches(source)) m[1]!,
-  for (final Match m in RegExp(r'\((?:Object|Exception|Error) (\w+)[,)]')
-      .allMatches(source))
-    m[1]!,
-}..remove('_');
+Set<String> _namesIn(String source) {
+  final Set<String> names = <String>{
+    for (final Match m in RegExp(r'\bcatch\s*\(\s*(\w+)').allMatches(source)) m[1]!,
+    for (final Match m in RegExp(r'\((?:Object|Exception|Error) (\w+)[,)]')
+        .allMatches(source))
+      m[1]!,
+    // `catchError((e) …)` and `onError: (e, st) …`, with no type written.
+    for (final Match m
+        in RegExp(r'\b(?:catchError\(|onError:)\s*\((?:\w+\s+)?(\w+)[,)]')
+            .allMatches(source))
+      m[1]!,
+  }..remove('_');
+  // The thing put into a variable first: `final Object? seen = e;`, or its text.
+  for (final String name in names.toList()) {
+    for (final Match m in RegExp(
+      '(?:final|var|Object\\??|String\\??)\\s+(\\w+)\\s*=\\s*'
+      '(?:$name\\s*;|$name\\.toString\\()',
+    ).allMatches(source)) {
+      names.add(m[1]!);
+    }
+  }
+  return names;
+}
 
 /// Why [args] may not go to the diagnostics, or null.
 String? _objection(String args, Set<String> thrown) {
@@ -125,12 +143,27 @@ String? _objection(String args, Set<String> thrown) {
         RegExp('(?<![\\w.])$name\\.toString\\(').hasMatch(rest)) {
       return 'the whole of `$name`; write diagFault($name)';
     }
+    // A format error keeps the text it was given in `.source`. Our own rows
+    // have a `.source` too, a fixed word, so only the thrown thing is meant.
+    if (RegExp('(?<![\\w.])$name\\.source\\b').hasMatch(rest)) {
+      return '`$name.source` is the text itself';
+    }
   }
-  final Match? words = RegExp(
-    r'\.(message|detail|details|body|text|sourceText|transcript|pcName|'
-    r'deviceName|deviceLabel|imagePath|thumbB64|token|password)\b'
-    r'(?!\s*(?:\?\.|\.)length\b)(?!\s*[!=]= null)',
-  ).firstMatch(rest);
+  const String notLeaking =
+      r'(?!\s*(?:\?\.|\.)(?:length|isEmpty|isNotEmpty)\b)(?!\s*[!=]= null)';
+  final Match? words =
+      RegExp(
+        r'\.(message|detail|details|body|text|sourceText|transcript|pcName|'
+        r'deviceName|deviceLabel|imagePath|thumbB64|token|password|path|'
+        r'word|alias|fileName)\b'
+        '$notLeaking',
+      ).firstMatch(rest) ??
+      // The same words as a variable of its own. `text:` and `text(` are not one.
+      RegExp(
+        r'(?<![\w.])(text|sourceText|transcript|pcName|deviceName|deviceLabel|'
+        r'fileName|imagePath|alias|password)\b(?!\s*[:(])'
+        '$notLeaking',
+      ).firstMatch(rest);
   return words == null ? null : '`${words[0]}` can quote the user';
 }
 
@@ -154,6 +187,19 @@ void f() {
     diag('ok4', <String, Object?>{'k': e is A ? e.cause.runtimeType : e.runtimeType});
   }
   h((Object err) => DiagLog.instance.note('h', <String, Object?>{'err': '$err'}));
+  p.catchError((er) => diag('i', <String, Object?>{'error': er}));
+  try { g(); } on Object catch (ex) {
+    final Object seen = ex;
+    diag('j', <String, Object?>{'error': seen});
+    diag('k', <String, Object?>{'at': ex.source});
+    diag('l', <String, Object?>{'at': ex.path});
+  }
+  final String text = said;
+  diag('m', <String, Object?>{'said': text});
+  diag('n', <String, Object?>{'said': deviceLabel});
+  diag('o', <String, Object?>{'said': row.word});
+  d.diag('p', <String, Object?>{'said': row.text});
+  diag('ok5', <String, Object?>{'n': text.length, 'has': deviceLabel != null});
 }
 ''';
     final Set<String> thrown = _thrownNames(planted);
@@ -166,6 +212,8 @@ void f() {
       true, true, true, true, false, true, true, // a b c d e f g
       false, false, false, false, // ok1 to ok4
       true, // h
+      true, true, true, true, true, true, true, true, // i to p
+      false, // ok5
     ]);
   });
 

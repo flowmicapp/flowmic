@@ -187,7 +187,11 @@ class UtteranceComposeController {
           return;
         }
         _host.ucDone(entryId, outputText);
-      case AiComposeError(:final String code, :final String message):
+      case AiComposeError(
+        :final String code,
+        :final String message,
+        :final TrialLimit? trialLimit,
+      ):
         // Red line: the LLM failed, so the row fails. It does NOT quietly become a
         // realtime injection of the original words — the user asked for a
         // translation and would have no way to know they sent the source text.
@@ -198,6 +202,7 @@ class UtteranceComposeController {
             reason: AiComposeFailure.serverError,
             code: code,
             message: message,
+            trialLimit: trialLimit,
           ),
         );
     }

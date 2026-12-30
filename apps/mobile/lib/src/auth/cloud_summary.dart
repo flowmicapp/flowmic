@@ -1,7 +1,8 @@
 // SPEC-REF:
 //   docs/decisions/2026-08-27-owner-quota-gauge-and-token-caps.md (owner: the
-//     phone's settings cloud card shows the plan tier AND a two-way quota
-//     gauge — minutes from the left, context tokens from the right)
+//     phone's settings cloud card shows the plan tier AND a quota gauge)
+//   docs/decisions/2026-12-28-owner-price-minutes-and-local-recognition-order.md
+//     (owner: the gauge shows minutes only)
 //   apps/server-core/src/http/console-routes.ts ③ (GET /api/cloud/summary —
 //     Bearer auth, `{plan, quota:{stt,llm,month}, devices}`)
 //   CLAUDE.md red line: one value answers one question / a parsed field with no
@@ -34,10 +35,11 @@
 // is deliberately NOT read — nothing draws it, and a field parsed 「because it
 // was in the response」 is the façade this header exists to refuse.
 //
-// ⚠️ `used_in` (input tokens) is deliberately NOT read either. The server's own
-// QuotaView header records why the two exist: `used` is the ENFORCED number and
-// `used_in` is a reference meter that is never charged against `limit`. A gauge
-// that filled from `used_in` would be measuring something nobody is enforcing.
+// ⚠️ 2026-12-28 — AND NARROWER BY ONE: `quota.llm` is on the wire and is NOT
+// read. Owner promises minutes only; the limit on AI processing is a silent
+// safety limit, no screen of this app shows it, and a parsed field with no
+// consumer is what this header refuses. The relay keeps sending it because
+// published phones (0.5.13 and older) still draw it.
 
 import 'dart:async';
 import 'dart:convert';
@@ -60,8 +62,8 @@ import '../signaling/http_endpoint.dart' show httpEndpointUri;
 /// gets the MAX tier's finite ceiling like everybody else.
 /// ⇒ A `null` limit can now only mean 「we failed to read it」, so printing
 /// 「unlimited」 for one would put a boundless claim under a live gate — the
-/// exact R11 defect the 2026-08-07 ruling was issued to remove. That side of
-/// the gauge is ABSENT instead. The desktop card decided this the same way and
+/// exact R11 defect the 2026-08-07 ruling was issued to remove. The gauge
+/// is ABSENT instead. The desktop card decided this the same way and
 /// for the same reason (`apps/desktop/src/lib/cloud-account.ts`, `quotaGauge`).
 ///
 /// ⚠️ If a meter is ever genuinely unbounded again, it needs a POSITIVE signal
@@ -82,24 +84,18 @@ class CloudMeter {
 
 /// The one thing this card reads out of `/api/cloud/summary`.
 ///
-/// 🔴 EACH SIDE IS INDEPENDENTLY NULLABLE. A side that could not be read is a
-/// MISSING END OF THE GAUGE — never a zero-length bar, which would read as
-/// 「you have used none of it」, an answer we do not have.
+/// 🔴 EACH NUMBER IS INDEPENDENTLY NULLABLE. Minutes that could not be read are
+/// an ABSENT GAUGE — never a zero-length bar, which would read as 「you have
+/// used none of it」, an answer we do not have.
 class CloudSummary {
   const CloudSummary({
     required this.minutes,
-    required this.tokens,
     this.continuousMinutes,
     this.resetsAt,
   });
 
-  /// `quota.stt` — speech minutes. The LEFT half of the gauge, or null when it
-  /// could not be read.
+  /// `quota.stt` — speech minutes, or null when they could not be read.
   final CloudMeter? minutes;
-
-  /// `quota.llm` — context tokens, the ENFORCED (output) meter. The RIGHT half,
-  /// or null when it could not be read.
-  final CloudMeter? tokens;
 
   /// Card CR-6 — the longest SINGLE continuous recording this account may run,
   /// in minutes (`PLAN_LIMITS.continuous_minutes`; free 10, pro/max 30, owner
@@ -156,10 +152,10 @@ Uri cloudSummaryUri(String endpoint) =>
 /// measured one once it is on screen, which is the shape this repo keeps
 /// paying for.
 ///
-/// ⚠️ ONE UNREADABLE SIDE IS NOT A DEAD SUMMARY — it is a one-ended gauge. Only
-/// 「neither end could be read」 produces `null` here, because an empty track
-/// under two empty labels is a control that answers nothing. Mirrors the
-/// desktop's `quotaGauge` decision for decision.
+/// ⚠️ UNREADABLE MINUTES ARE NOT A DEAD SUMMARY while the per-sitting ceiling is
+/// readable: they are two numbers with two consumers, and a long recording is
+/// still offered with 「at most N min」 and no balance (`continuous_offer.dart`).
+/// The gauge is then not drawn. Only 「neither could be read」 produces `null`.
 ///
 /// **Pure** — no I/O, no logging, no clock. Every branch is unit-testable
 /// without a socket.
@@ -168,12 +164,11 @@ CloudSummary? parseCloudSummary(Object? decoded) {
   final Object? quota = decoded['quota'];
   if (quota is! Map) return null;
   final CloudMeter? minutes = _meter(quota['stt'], used: 'used_min', limit: 'limit_min');
-  final CloudMeter? tokens = _meter(quota['llm'], used: 'used', limit: 'limit');
-  if (minutes == null && tokens == null) return null;
+  final int? continuousMinutes = _positiveInt(decoded['continuous_minutes']);
+  if (minutes == null && continuousMinutes == null) return null;
   return CloudSummary(
     minutes: minutes,
-    tokens: tokens,
-    // 🔴 Read INDEPENDENTLY of the two meters and allowed to be absent on its
+    // 🔴 Read INDEPENDENTLY of the minutes and allowed to be absent on its
     // own. It is a different question with a different consumer, so an old
     // server that answers the gauge but not this field must still produce a
     // gauge — and a phone that can draw a gauge must not conclude it may start
@@ -183,8 +178,8 @@ CloudSummary? parseCloudSummary(Object? decoded) {
     // cannot be used, which is not a thing this field is allowed to say by
     // accident; if a ceiling of zero is ever a real product state it needs to
     // arrive as its own signal rather than as arithmetic nobody chose.
-    continuousMinutes: _positiveInt(decoded['continuous_minutes']),
-    // 🔴 Read from `quota.period`, INDEPENDENTLY of the two meters, for the same
+    continuousMinutes: continuousMinutes,
+    // 🔴 Read from `quota.period`, INDEPENDENTLY of the minutes, for the same
     // reason `continuous_minutes` is: an older relay that answers the gauge but
     // not the cycle must still produce a gauge. Additive on the wire exactly the
     // way `used_in` was.
@@ -192,8 +187,7 @@ CloudSummary? parseCloudSummary(Object? decoded) {
   );
 }
 
-/// One `{used…, limit…}` object. `null` — i.e. 「this end of the gauge is not
-/// drawn」 — when the object is absent, is not an object, or **either** number
+/// One `{used…, limit…}` object. `null` — i.e. 「the gauge is not drawn」 — when the object is absent, is not an object, or **either** number
 /// is not a number.
 ///
 /// 🔴 THE TWO FIELDS ARE TREATED ALIKE, and that is the 2026-08-07 correction.

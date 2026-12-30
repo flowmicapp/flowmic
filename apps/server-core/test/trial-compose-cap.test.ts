@@ -13,12 +13,12 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { DICTIONARY_PACKS } from '@flowmic/protocol';
+import { DICTIONARY_PACKS, safeParseEvent, type TrialLimit } from '@flowmic/protocol';
 import type { Socket as ClientSocket } from 'socket.io-client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { makeTrialComposeGate, type TrialComposeGate, type TrialComposeRequest } from '../src/billing/trial-compose-gate';
+import { makeTrialComposeGate, TRIAL_LIMIT_OF, type TrialComposeGate, type TrialComposeRequest } from '../src/billing/trial-compose-gate';
 import type { TrialComposeCallsRepo } from '../src/db/repos/trial-compose-calls.repo';
-import { compose, logged, rpc, startTrialRig, type DemoRoom, type TrialRig } from './helpers/trial-room-rig';
+import { DEMO_PAYER, compose, logged, rpc, startTrialRig, type DemoRoom, type TrialRig } from './helpers/trial-room-rig';
 
 const PHONE = 'wb-00000000000000a1';
 const PHONE_2 = 'wb-00000000000000a2';
@@ -37,9 +37,11 @@ afterEach(async () => {
   for (const fn of cleanup.splice(0)) fn();
 });
 
-async function refused(call: ReturnType<typeof compose>): Promise<void> {
+/** [limit]: what the visitor is told it was (docs/rebuild/04 §3.4-b); null = the frame has no such key. */
+async function refused(call: ReturnType<typeof compose>, limit: TrialLimit | null): Promise<void> {
   const r = await call;
   expect({ kind: r.kind, code: r.frame.code }).toEqual({ kind: 'error', code: 'QUOTA_EXCEEDED' });
+  expect('trial_limit' in r.frame ? r.frame.trial_limit : null).toBe(limit);
   expect(r.frame.message.length).toBeGreaterThan(0);
 }
 
@@ -60,8 +62,8 @@ describe('translate and organize for a visitor without an account', () => {
     // U+20BB7 is two UTF-16 units; the limit is about characters.
     expect((await compose(socket, { source_text: '𠮷'.repeat(3_000) })).kind).toBe('done');
     expect(rig.modelCalls).toHaveLength(1);
-    await refused(compose(socket, { source_text: '字'.repeat(3_001) }));
-    await refused(compose(socket, { source_text: '字'.repeat(1_200_000) }));
+    await refused(compose(socket, { source_text: '字'.repeat(3_001) }), 'text_too_long');
+    await refused(compose(socket, { source_text: '字'.repeat(1_200_000) }), 'text_too_long');
     expect(rig.modelCalls).toHaveLength(1);
   });
 
@@ -71,8 +73,8 @@ describe('translate and organize for a visitor without an account', () => {
     const list = (terms: unknown[]): Record<string, unknown> =>
       ({ prefs: { 'scenario.card': { professions: [], domains: [], packs: [], terms } } });
     const long = list([{ term: '字'.repeat(40), aliases: ['吧'] }]);
-    await refused(compose(socket, { source_text: '吧'.repeat(3_000), ...long }));
-    await refused(compose(socket, { task: 'organize', source_text: LINE, request: '吧'.repeat(500), ...long }));
+    await refused(compose(socket, { source_text: '吧'.repeat(3_000), ...long }), 'text_too_long');
+    await refused(compose(socket, { task: 'organize', source_text: LINE, request: '吧'.repeat(500), ...long }), null);
     expect(rig.modelCalls).toHaveLength(0);
     // The words themselves still replace.
     expect((await compose(socket, { source_text: '飞麦克', ...list([{ term: 'FlowMic', aliases: ['飞麦克'] }]) })).kind).toBe('done');
@@ -97,7 +99,7 @@ describe('translate and organize for a visitor without an account', () => {
     // refuse it; that is after the model was asked, which is what counts here.
     expect((await compose(socket, { ...request, ...card(12, 2) })).frame.code).not.toBe('QUOTA_EXCEEDED');
     expect((await compose(socket, { ...request, ...card(40, 0) })).frame.code).not.toBe('QUOTA_EXCEEDED');
-    await refused(compose(socket, { ...request, ...card(40, 8) }));
+    await refused(compose(socket, { ...request, ...card(40, 8) }), null);
     expect(rig.modelCalls).toHaveLength(2);
   });
 
@@ -122,8 +124,8 @@ describe('translate and organize for a visitor without an account', () => {
   it('refuses a language name that is not a name, since it goes into the prompt', async () => {
     rig = await startTrialRig();
     const { socket } = await rig.pairPhone(await rig.openRoom(), PHONE);
-    await refused(compose(socket, { source_text: LINE, target_lang: 'x'.repeat(65) }));
-    await refused(compose(socket, { source_text: LINE, source_lang: 'x'.repeat(65) }));
+    await refused(compose(socket, { source_text: LINE, target_lang: 'x'.repeat(65) }), null);
+    await refused(compose(socket, { source_text: LINE, source_lang: 'x'.repeat(65) }), null);
     expect(rig.modelCalls).toHaveLength(0);
   });
 
@@ -141,7 +143,7 @@ describe('translate and organize for a visitor without an account', () => {
     rig = await startTrialRig({ dbPath });
     const again = await rig.pairPhone(await rig.openRoom(), PHONE);
     expect((await compose(again.socket, { source_text: LINE })).kind).toBe('done');
-    await refused(compose(again.socket, { source_text: LINE }));
+    await refused(compose(again.socket, { source_text: LINE }), 'visitor_spent');
     expect(rig.modelCalls).toHaveLength(1);
     // Another visitor, on another page, has his own thirty.
     const other = await rig.pairPhone(await rig.openRoom(PAGE_2), PHONE_2);
@@ -167,7 +169,7 @@ describe('translate and organize for a visitor without an account', () => {
     rig = await startTrialRig({ env: { FLOWMIC_WEB_ANON_COMPOSE_PER_IDENTITY: '1', FLOWMIC_MANAGED_LLM_ENDPOINT: 'http://127.0.0.1:9/v1' } });
     const { socket } = await rig.pairPhone(await rig.openRoom(), PHONE);
     expect((await compose(socket, { source_text: LINE })).frame.code).not.toBe('QUOTA_EXCEEDED');
-    await refused(compose(socket, { source_text: LINE }));
+    await refused(compose(socket, { source_text: LINE }), 'visitor_spent');
   });
 
   it('stops the whole site at its daily number, and starts again the next UTC day', async () => {
@@ -180,7 +182,7 @@ describe('translate and organize for a visitor without an account', () => {
     // The identity is swept after 48 hours; what it cost today must stay counted.
     const sweep = rig.handle.db.raw.prepare('DELETE FROM users WHERE id=?');
     for (const uid of [PHONE, 'wb-00000000000000f0']) sweep.run(rig.anonIdOf(uid));
-    await refused(compose(b.socket, { source_text: LINE }));
+    await refused(compose(b.socket, { source_text: LINE }), 'day_spent');
     now = Date.UTC(2026, 11, 25, 0, 1);
     expect((await compose(b.socket, { source_text: LINE })).kind).toBe('done');
     expect(rig.modelCalls).toHaveLength(3);
@@ -195,7 +197,7 @@ describe('translate and organize for a visitor without an account', () => {
     rig.seedUsed(id, 120_000, Date.now() - 5_000);
     expect((await compose(socket, { source_text: LINE })).kind).toBe('done');
     rig.setLastUsed(id, Date.now() - HOUR);
-    await refused(compose(socket, { source_text: LINE }));
+    await refused(compose(socket, { source_text: LINE }), 'visitor_spent');
     expect(rig.modelCalls).toHaveLength(1);
   });
 
@@ -205,13 +207,13 @@ describe('translate and organize for a visitor without an account', () => {
     const { ack } = await rig.pairPhone(room, PHONE);
     for (const token of [room.room_token, ack.mobile_token]) {
       const s = await rig.connect({ token });
-      await refused(compose(s, { source_text: '字'.repeat(3_001) }));
+      await refused(compose(s, { source_text: '字'.repeat(3_001) }), 'text_too_long');
     }
     // Both sockets are the page's identity: one call between them.
     const page = await rig.connect({ token: room.room_token });
     expect((await compose(page, { source_text: LINE })).kind).toBe('done');
     const bare = await rig.connect({ token: ack.mobile_token });
-    await refused(compose(bare, { source_text: LINE }));
+    await refused(compose(bare, { source_text: LINE }), 'visitor_spent');
     expect(rig.modelCalls).toHaveLength(1);
   });
 
@@ -219,14 +221,14 @@ describe('translate and organize for a visitor without an account', () => {
     rig = await startTrialRig();
     const { socket } = await rig.pairPhone(await rig.openRoom(), PHONE);
     rig.handle.db.raw.prepare('DELETE FROM users WHERE id=?').run(rig.anonIdOf(PHONE));
-    await refused(compose(socket, { source_text: LINE }));
+    await refused(compose(socket, { source_text: LINE }), null);
   });
 
   it('writes one line with the rule and the numbers, and no text', async () => {
     rig = await startTrialRig();
     const { socket } = await rig.pairPhone(await rig.openRoom(), PHONE);
     const lines = logged();
-    await refused(compose(socket, { source_text: 'SECRETWORD '.repeat(400) }));
+    await refused(compose(socket, { source_text: 'SECRETWORD '.repeat(400) }), 'text_too_long');
     const own = lines.filter((l) => l.includes('trial compose refused'));
     expect(own).toHaveLength(1);
     expect(own[0]).toContain('length');
@@ -234,6 +236,68 @@ describe('translate and organize for a visitor without an account', () => {
     expect(own[0]).toContain('3000');
     expect(lines.join('\n')).not.toContain('SECRETWORD');
     expect(own[0]).not.toContain('127.0.0.1');
+  });
+});
+
+// REVERSE CONTROL (2026-12-29): no field sent from compose.handler.ts, 11 red in this
+// file; the field put on an account's own refusal as well, the last case here red.
+describe('which limit it was', () => {
+  it('the page used up by other phones is this trial\'s own, and an unchecked visitor\'s daily number is the day\'s', async () => {
+    rig = await startTrialRig({ env: { FLOWMIC_WEB_ANON_COMPOSE_PER_PAGE: '1', FLOWMIC_WEB_ANON_UNCHECKED_ENABLED: '1', FLOWMIC_WEB_ANON_UNCHECKED_COMPOSE_PER_DAY: '0' } });
+    const { socket } = await rig.pairPhone(await rig.openRoom(), PHONE);
+    rig.handle.db.trials.markUnchecked(rig.anonIdOf(PHONE), 2);
+    await refused(compose(socket, { source_text: LINE }), 'day_spent');
+    rig.handle.db.raw.exec('DELETE FROM trial_unchecked');
+    expect((await compose(socket, { source_text: LINE })).kind).toBe('done');
+    await refused(compose(socket, { source_text: LINE }), 'visitor_spent');
+  });
+
+  it('the answer to the call itself says the same as the event', async () => {
+    rig = await startTrialRig();
+    const { socket } = await rig.pairPhone(await rig.openRoom(), PHONE);
+    const ask = (more: Record<string, unknown>): Promise<Record<string, unknown>> =>
+      rpc(socket, 'compose:start', { task: 'translate', target_lang: 'en', request_id: 'k', ...more });
+    expect(await ask({ source_text: '字'.repeat(3_001) })).toEqual({ error: 'QUOTA_EXCEEDED', message: 'trial limit: length', trial_limit: 'text_too_long' });
+    expect(await ask({ source_text: LINE, source_lang: 'x'.repeat(65) })).toEqual({ error: 'QUOTA_EXCEEDED', message: 'trial limit: language' });
+  });
+
+  it('nothing else in the frame changed, and the client\'s own reading of it keeps the value', async () => {
+    rig = await startTrialRig();
+    const { socket } = await rig.pairPhone(await rig.openRoom(), PHONE);
+    const { frame } = await compose(socket, { source_text: '字'.repeat(3_001) });
+    const { trial_limit, ...rest } = frame;
+    expect(rest).toEqual({ code: 'QUOTA_EXCEEDED', message: 'trial limit: length', request_id: frame.request_id });
+    const read = safeParseEvent('compose:error', frame);
+    expect(read.success && read.data).toMatchObject({ trial_limit });
+  });
+
+  it('has an answer for each rule, and none for the four that no sentence fits', () => {
+    expect(TRIAL_LIMIT_OF).toEqual({
+      length: 'text_too_long', replaced_length: 'text_too_long',
+      per_identity: 'visitor_spent', per_page: 'visitor_spent', time_used: 'visitor_spent',
+      per_day: 'day_spent', unchecked_per_day: 'day_spent',
+      around: null, language: null, replica: null, identity: null,
+    });
+  });
+
+  /** Everything the model wrote for [account] this cycle, at its limit. */
+  function spend(account: string): void {
+    const { db, billing } = rig!.handle;
+    db.usage.increment(account, billing.usagePeriodKey(account), { llm_tokens_out: billing.effectiveLimits(account).llm_tokens });
+  }
+
+  it('an account\'s own limit never says so: signed in in the trial room, and the paying account behind a visitor', async () => {
+    rig = await startTrialRig();
+    rig.handle.db.users.insert({ id: 'u-own', plan: 'free' });
+    const own = await rig.pairPhone(await rig.openRoom(), PHONE, { jwt: rig.jwtFor('u-own') });
+    const visitor = await rig.pairPhone(await rig.openRoom(PAGE_2), PHONE_2);
+    for (const s of [own.socket, visitor.socket]) expect((await compose(s, { source_text: LINE })).kind).toBe('done');
+    spend('u-own');
+    await refused(compose(own.socket, { source_text: LINE }), null);
+    expect((await compose(visitor.socket, { source_text: LINE })).kind).toBe('done');
+    spend(DEMO_PAYER);
+    await refused(compose(visitor.socket, { source_text: LINE }), null);
+    expect(rig.modelCalls).toHaveLength(3);
   });
 });
 

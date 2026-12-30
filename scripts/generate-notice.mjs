@@ -55,6 +55,7 @@
 //      duty and a denigration-forfeiture clause. Flagged for owner sign-off.
 //      Do not "fix" this by relabeling it Apache-2.0 — that would be the
 //      exact false statement this file exists to prevent.
+//   4a. Every other speech model a user can download, read from the catalogue.
 //   6. Desktop Rust release crates: union of x86_64-pc-windows-msvc,
 //      aarch64-apple-darwin and x86_64-unknown-linux-gnu, with app and
 //      tauri/custom-protocol enabled. cargo metadata --format-version 1
@@ -105,6 +106,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BUNDLED_NODE } from './vendor/bundled-node.mjs';
+import { LIBOPUS_WASM } from '../apps/server-core/src/stt/audio/vendor/libopus-wasm.mjs';
 import { collectRustNotice } from './notice-rust.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -126,9 +128,12 @@ const VENDOR = join(ROOT, 'scripts', 'vendor');
 // build when the staged binary is not the declared one.
 const SHERPA_LICENSE_FILE = join(VENDOR, 'sherpa-onnx-LICENSE-apache-2.0.txt');
 const FUNASR_LICENSE_FILE = join(VENDOR, 'funasr-MODEL_LICENSE.txt');
+const MODEL_CATALOG_FILE = join(ROOT, 'apps/server-core/src/stt/sherpa/model-catalog.ts');
 const UNICODE_LICENSE_FILE = join(VENDOR, 'unicode-LICENSE-v3.txt');
 const JIEBA_LICENSE_FILE = join(VENDOR, 'jieba-LICENSE-mit.txt');
 const SCOWL_COPYRIGHT_FILE = join(VENDOR, 'scowl-Copyright.txt');
+// These two lie beside the bytes they are about, not in scripts/vendor.
+const OPUS_VENDOR = join(ROOT, 'apps', 'server-core', 'src', 'stt', 'audio', 'vendor');
 
 const argv = process.argv.slice(2);
 const CHECK = argv.includes('--check');
@@ -302,7 +307,7 @@ FlowMic itself is licensed AGPL-3.0-only (see ./LICENSE), except for
 packages/protocol, which the owner carved out as Apache-2.0 (see
 packages/protocol/LICENSE). Everything below is attribution for OTHER
 projects' code/binaries that FlowMic bundles, links against, or — for the
-SenseVoice model — points a downloader at.
+speech models — points a downloader at.
 `;
 
   const sidecarDepsBody = deps
@@ -425,6 +430,22 @@ SenseVoice model — points a downloader at.
       readFileSync(FUNASR_LICENSE_FILE, 'utf8').trim(),
   );
 
+  const models = readCatalogueModels(MODEL_CATALOG_FILE);
+  const otherModelsSection = section(
+    `4a. The other speech models of the built-in engine (${models.length} packs)`,
+    `STATUS: NOT bundled or redistributed by FlowMic. Each one is downloaded by\n` +
+      `the end user's own client, only after the user presses the button for it,\n` +
+      `from the sherpa-onnx release page named below or from the same authors'\n` +
+      `Hugging Face repository. The packs are those projects' models converted for\n` +
+      `sherpa-onnx by its authors; FlowMic changes nothing in them. This list is\n` +
+      `read from apps/server-core/src/stt/sherpa/model-catalog.ts.\n\n` +
+      `License texts:\n` +
+      `  Apache-2.0  https://www.apache.org/licenses/LICENSE-2.0 (reproduced in §3)\n` +
+      `  CC-BY-4.0   https://creativecommons.org/licenses/by/4.0/legalcode\n` +
+      `  MIT         https://opensource.org/license/mit\n\n` +
+      models.map((m) => `--- ${m.attribution} ---\n${m.id}\n${m.url}${m.page ? `\nmodel page with its licence: ${m.page}` : ''}`).join('\n\n'),
+  );
+
   const webview2Section = section(
     '5. Microsoft Edge WebView2 Runtime and SDK loader',
     `The regular Windows MSI installers (FlowMic_<version>_x64_<lang>.msi) and\n` +
@@ -496,7 +517,61 @@ SenseVoice model — points a downloader at.
       `(scripts/vendor/scowl-Copyright.txt):\n\n` +
       readFileSync(SCOWL_COPYRIGHT_FILE, 'utf8').trim(),
   );
-  return [header, sidecarSection, nodeSection, sherpaSection, senseVoiceSection, webview2Section, rustSection, unihanSection, jiebaSection, scowlSection].join('\n');
+  const libopusSection = section(
+    '10. libopus, compiled to WebAssembly (BSD 3-clause and MIT licences)',
+    `The Opus audio codec, part of the bundled server.js.\n` +
+      `Source: libopus ${LIBOPUS_WASM.libopus}, https://github.com/xiph/opus, as compiled for\n` +
+      `${LIBOPUS_WASM.package} (${LIBOPUS_WASM.repository}).\n` +
+      `Its compiler, ${LIBOPUS_WASM.compiler}, linked in its C library (${LIBOPUS_WASM.cLibrary}, MIT), its memory\n` +
+      `allocator (dlmalloc by Doug Lea, released to the public domain) and runtime code of its\n` +
+      `own (MIT or NCSA). Parts of LLVM's compiler-rt may be in it too (Apache 2.0 with the LLVM\n` +
+      `exception, which asks for no notice where they are embedded in compiled code).\n` +
+      `The bytes and the licence texts are kept in apps/server-core/src/stt/audio/vendor/.\n\n` +
+      `--- libopus (BSD 3-clause), the COPYING file of that release ---\n\n` +
+      readFileSync(join(OPUS_VENDOR, 'libopus-COPYING.txt'), 'utf8').trim() +
+      `\n\n--- the C glue compiled in with it (MIT) ---\n\n` +
+      readFileSync(join(OPUS_VENDOR, 'libopus-wasm-LICENSE.txt'), 'utf8').trim() +
+      `\n\n--- musl, the C library (MIT) ---\n\n` +
+      readFileSync(join(OPUS_VENDOR, 'musl-COPYRIGHT.txt'), 'utf8').trim() +
+      `\n\n--- Emscripten (MIT or University of Illinois/NCSA) ---\n\n` +
+      readFileSync(join(OPUS_VENDOR, 'emscripten-LICENSE.txt'), 'utf8').trim(),
+  );
+  return [header, sidecarSection, nodeSection, sherpaSection, senseVoiceSection, otherModelsSection, webview2Section, rustSection, unihanSection, jiebaSection, scowlSection, libopusSection].join('\n');
+}
+
+/** The model pages of the packs whose archive carries no licence file: without
+ *  the page, the licence named beside them could not be looked up anywhere.
+ *  ⚠️ The Spanish one has a look-alike, `…_large_pc_nc`, which is another model
+ *  under a non-commercial licence. */
+const MODEL_PAGES = {
+  'sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03': 'https://huggingface.co/GilgameshWind/X-ASR-zh-en',
+  'sherpa-onnx-x-asr-480ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05': 'https://huggingface.co/GilgameshWind/X-ASR-zh-en',
+  'sherpa-onnx-nemo-transducer-stt_de_fastconformer_hybrid_large_pc-int8': 'https://huggingface.co/nvidia/stt_de_fastconformer_hybrid_large_pc',
+  'sherpa-onnx-nemo-fast-conformer-transducer-es-1424-int8': 'https://huggingface.co/nvidia/stt_es_fastconformer_hybrid_large_pc',
+};
+
+/** Every pack but SenseVoice (which has §4 to itself), read as text: this script
+ *  runs without a TypeScript loader. A row it cannot read stops it, because a
+ *  model missing from the list is a licence we do not name. */
+function readCatalogueModels(file) {
+  const src = readFileSync(file, 'utf8');
+  const rows = src.split(/^ {4}model_id: /m).slice(1);
+  const out = [];
+  for (const row of rows) {
+    if (row.startsWith('SENSE_VOICE_MODEL_ID')) continue;
+    const id = /^'([^']+)'/.exec(row)?.[1];
+    const attribution = /^ {4}attribution: '([^']+)',$/m.exec(row)?.[1];
+    const license = /^ {4}license_spdx_or_name: '([^']+)',$/m.exec(row)?.[1];
+    const archive = /^ {4}tarball: \{\s*url: `\$\{GH\}\/([^`]+)`,/m.exec(row)?.[1];
+    if (!id || !attribution || !archive || !['Apache-2.0', 'CC-BY-4.0', 'MIT'].includes(license) || !attribution.endsWith(license)) {
+      throw new Error(`generate-notice: cannot read the model row ${id ?? row.slice(0, 60)}`);
+    }
+    out.push({ id, attribution, url: `https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/${archive}`, page: MODEL_PAGES[id] });
+  }
+  const lost = Object.keys(MODEL_PAGES).filter((id) => !out.some((m) => m.id === id));
+  if (lost.length > 0) throw new Error(`generate-notice: a model page for no model row: ${lost.join(', ')}`);
+  if (out.length === 0 || out.length !== rows.length - 1) throw new Error('generate-notice: no model rows found');
+  return out;
 }
 
 // ── ③ write or check ────────────────────────────────────────────────────────

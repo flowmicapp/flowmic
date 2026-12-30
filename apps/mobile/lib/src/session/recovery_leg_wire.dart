@@ -52,8 +52,9 @@ extension RecoveryJournalLegWire on RecoveryJournalLeg {
     _Candidate c,
     RecoveryIdentity identity,
     String sourceLang,
-    int accountChanges,
-  ) async {
+    int accountChanges, {
+    required void Function() onWords,
+  }) async {
     // 🔴 CARD RC-P — NOT BEFORE THE LIVE TERMINAL FINAL. A recording stopped
     // with its engine down owes its tail from where the relay answered, and
     // the dead leg's draft — the live final — must be placed first: a recovery
@@ -156,6 +157,8 @@ extension RecoveryJournalLegWire on RecoveryJournalLeg {
       rangeEndSample: identity.range.endSample,
       rangeMs: pcmBytesToMs(c.range.length),
       cursor: _session.articles.openReplay,
+      recordOnly: recordedAsRecordOnly(c.manifest.configSnapshot) ||
+          recordedWithWordsOnRows(c.manifest.configSnapshot),
     );
     final _ProgressClocks clocks = _ProgressClocks(_clock);
     final StreamSubscription<SttInterim> interims =
@@ -175,6 +178,7 @@ extension RecoveryJournalLegWire on RecoveryJournalLeg {
       final String? echo = f.coverage?.attemptId;
       if (echo != null && echo != identity.attemptId) return;
       clocks.noteEngine();
+      if (f.isSegment && f.text.trim().isNotEmpty) onWords();
       finals.add(f);
     });
     // 🔴 SUBSCRIBED FOR THE WHOLE ATTEMPT, NOT ONLY WHILE WAITING FOR THE FINAL.

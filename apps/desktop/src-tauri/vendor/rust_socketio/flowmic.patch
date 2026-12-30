@@ -1,0 +1,62 @@
+--- a/src/client/client.rs
++++ b/src/client/client.rs
+@@ -209,6 +209,15 @@
+         }
+     }
+ 
++    /// FLOWMIC PATCH: the one end of a connection upstream tells nobody about.
++    fn report_stopped(&self, err: &Error) {
++        let client = match self.client.read() {
++            Ok(client) => client.clone(),
++            Err(_) => return,
++        };
++        let _ = client.callback(&Event::Error, err.to_string());
++    }
++
+     fn poll_callback(&self) {
+         let mut self_clone = self.clone();
+         // Use thread to consume items in iterator in order to call callbacks
+@@ -218,6 +227,16 @@
+             // `Result::Ok`, the server receives a close frame so it's safe to
+             // terminate
+             for packet in self_clone.iter() {
++                // FLOWMIC PATCH: neither of these can be followed by a packet. Upstream asks
++                // again at once and spins a core for as long as the process lives.
++                match &packet {
++                    Err(err @ Error::StoppedEngineIoSocket) => {
++                        self_clone.report_stopped(err);
++                        break;
++                    }
++                    Err(Error::InvalidPoisonedLock()) => break,
++                    _ => {}
++                }
+                 let should_reconnect = match packet {
+                     Err(Error::IncompleteResponseFromEngineIo(_)) => {
+                         //TODO: 0.3.X handle errors
+--- a/src/client/raw_client.rs
++++ b/src/client/raw_client.rs
+@@ -246,7 +246,7 @@
+         Iter { socket: self }
+     }
+ 
+-    fn callback<P: Into<Payload>>(&self, event: &Event, payload: P) -> Result<()> {
++    pub(super) fn callback<P: Into<Payload>>(&self, event: &Event, payload: P) -> Result<()> {
+         let mut on = self.on.lock()?;
+         let mut on_any = self.on_any.lock()?;
+         let lock = on.deref_mut();
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -160,11 +160,8 @@
+ }
+ ```"#
+ )]
+-#![allow(clippy::rc_buffer)]
+-#![warn(clippy::complexity)]
+-#![warn(clippy::style)]
+-#![warn(clippy::perf)]
+-#![warn(clippy::correctness)]
++// FLOWMIC PATCH: a registry crate is compiled without its own warnings, a local copy is not.
++#![allow(warnings, clippy::all)]
+ 
+ /// Defines client only structs
+ pub mod client;

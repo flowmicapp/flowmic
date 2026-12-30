@@ -218,13 +218,7 @@ void main() {
       await openSheet(tester);
       await tester.tap(find.text(s.pairTabManual));
       await tester.pumpAndSettle();
-      // NOT THIS CARD: at this width and text size the two channel buttons
-      // (`_channelSegment`) are a few px too narrow for their label in some
-      // languages. Taken here, so everything after this line stays strict.
-      final Object? neighbour = tester.takeException();
-      if (neighbour != null) {
-        expect('$neighbour', anyOf(contains('overflowed'), contains('Multiple')));
-      }
+      expect(tester.takeException(), isNull, reason: 'the buttons fit');
       final Finder fields = find.byType(TextField);
       await tester.enterText(fields.at(0), '192.168.1.50:41999');
       await tester.enterText(fields.at(1), '1234');

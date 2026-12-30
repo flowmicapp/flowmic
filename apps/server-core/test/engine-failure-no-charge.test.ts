@@ -291,6 +291,13 @@ describe('NR-138 item 5 — engine failures with no usable transcript are not ch
     expect(minutes()).toBeCloseTo(SIX_SECONDS_IN_MIN, 6);
   });
 
+  // decode-beat.ts: the relay repeats `ready` while the built-in engine works, and that is no recovery.
+  it('a "still at it" from the engine does not take the failure back', async () => {
+    const r = relay();
+    await r.record(scripted(async (o) => { o.error('STT_ENGINE_TIMEOUT'); o.emit('engine-status', { provider: 'sherpa-local', status: 'ready', still: true }); o.final(''); }));
+    expect(minutes()).toBe(0);
+  });
+
   it('control — the user\'s swipe-up cancel is not an engine failure, billed as today', async () => {
     const r = relay();
     await r.record(scripted(async (o) => o.final('never asked for')), { discard: true });

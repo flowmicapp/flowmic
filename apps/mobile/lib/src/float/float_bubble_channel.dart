@@ -8,6 +8,14 @@ import 'package:flutter/services.dart';
 /// Contract: `docs/strategy/2026-12-19-phone-floating-button-design.md` §3.3.
 const String kFloatBubbleChannel = 'app.flowmic/float_bubble';
 
+/// `PackageInstaller.PACKAGE_SOURCE_LOCAL_FILE` / `_DOWNLOADED_FILE`: the two
+/// install sources whose special permissions Android holds back until the user
+/// allows restricted settings. A store install is neither.
+const Set<int> _kFileInstallSources = <int>{3, 4};
+
+/// Android 15: the first version where that covers display over other apps.
+const int _kOverlayRestrictedFromSdk = 35;
+
 /// Snapshot returned by native `capabilities`.
 @immutable
 class FloatCapabilities {
@@ -17,12 +25,24 @@ class FloatCapabilities {
   final bool notificationsGranted;
   final bool running;
 
+  /// Android's `InstallSourceInfo.getPackageSource()`; 0 when unknown.
+  final int packageSource;
+
+  /// NR-367 — the overlay permission is off on an install where Android may be
+  /// holding the switch back. "May": whether the user already allowed
+  /// restricted settings cannot be read by the app.
+  bool get overlayMayBeRestricted =>
+      !overlayGranted &&
+      sdkInt >= _kOverlayRestrictedFromSdk &&
+      _kFileInstallSources.contains(packageSource);
+
   const FloatCapabilities({
     required this.sdkInt,
     required this.overlaySupported,
     required this.overlayGranted,
     required this.notificationsGranted,
     required this.running,
+    this.packageSource = 0,
   });
 
   const FloatCapabilities.unsupported()
@@ -30,7 +50,8 @@ class FloatCapabilities {
       overlaySupported = false,
       overlayGranted = false,
       notificationsGranted = false,
-      running = false;
+      running = false,
+      packageSource = 0;
 
   @override
   bool operator ==(Object other) =>
@@ -39,7 +60,8 @@ class FloatCapabilities {
       other.overlaySupported == overlaySupported &&
       other.overlayGranted == overlayGranted &&
       other.notificationsGranted == notificationsGranted &&
-      other.running == running;
+      other.running == running &&
+      other.packageSource == packageSource;
 
   @override
   int get hashCode => Object.hash(
@@ -48,13 +70,15 @@ class FloatCapabilities {
     overlayGranted,
     notificationsGranted,
     running,
+    packageSource,
   );
 
   @override
   String toString() =>
       'FloatCapabilities(sdkInt: $sdkInt, overlaySupported: $overlaySupported, '
       'overlayGranted: $overlayGranted, notificationsGranted: '
-      '$notificationsGranted, running: $running)';
+      '$notificationsGranted, running: $running, '
+      'packageSource: $packageSource)';
 }
 
 /// Parameters passed to native `start`. Native holds zero copy of its own;
@@ -333,6 +357,7 @@ FloatCapabilities _capabilitiesFromMap(Map<String, dynamic> raw) =>
       overlayGranted: raw['overlayGranted'] == true,
       notificationsGranted: raw['notificationsGranted'] == true,
       running: raw['running'] == true,
+      packageSource: (raw['packageSource'] as num?)?.toInt() ?? 0,
     );
 
 Map<String, dynamic> _configToMap(FloatStartConfig config) => <String, dynamic>{

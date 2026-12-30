@@ -313,3 +313,39 @@ mod lan_tls_fingerprint {
         assert!(is_carryable_fingerprint(&"a".repeat(43)));
     }
 }
+
+/// The service and its preview process load the same kind of model, so both get
+/// the same three values; the TypeScript half is read, not repeated.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_service_gets_the_memory_settings_and_a_value_set_by_hand_stays() {
+    let ts = include_str!("../../../../server-core/src/stt/sherpa/model-process-env.ts");
+    for (name, value) in MODEL_MEMORY_ENV {
+        assert!(ts.contains(&format!("{name}: '{value}'")), "{name} differs from model-process-env.ts");
+    }
+    let mut cmd = std::process::Command::new("node");
+    add_model_memory_env(&mut cmd, |name| name == "MALLOC_ARENA_MAX");
+    let given: Vec<_> = cmd.get_envs().map(|(k, _)| k.to_string_lossy().into_owned()).collect();
+    assert_eq!(given, ["MALLOC_MMAP_THRESHOLD_", "MALLOC_TRIM_THRESHOLD_"]);
+}
+
+/// The same three, seen from inside a service that was really started.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_started_service_has_the_memory_settings_in_its_environment() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = std::env::temp_dir().join(format!("flowmic-memory-env-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    let node = home.join("node");
+    std::fs::write(&node, "#!/bin/sh\nenv > \"$FLOWMIC_HOME/seen\"\nexit 3\n").unwrap();
+    std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let _ = spawn_and_await_handshake(
+        &node.to_string_lossy(), &home.join("server.js"), 1, &home.join("db"), &home, Duration::from_secs(20),
+        &AtomicBool::new(false),
+    );
+    let seen = std::fs::read_to_string(home.join("seen")).unwrap();
+    for (name, _) in MODEL_MEMORY_ENV {
+        assert!(seen.lines().any(|l| l.starts_with(&format!("{name}="))), "{name} is missing");
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}

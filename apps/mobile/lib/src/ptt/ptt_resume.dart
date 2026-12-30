@@ -235,7 +235,10 @@ extension PttSessionResume on PttSession {
       replacePin: true,
     );
     reconnect.start();
-    return _emitMobileReconnect(live.token);
+    final bool ok = await _emitMobileReconnect(live.token);
+    // The app was closed in mid-press and opened again within the relay's 30 s.
+    if (ok) _closeForgottenAfterDrop();
+    return ok;
   }
 
   Future<String?> _resolveReconnectUrl(String current) => resolveLadderUrl(
@@ -252,6 +255,8 @@ extension PttSessionResume on PttSession {
     // timed-out attempt, and staleness across recordings, in the safe
     // direction (null = full replay).
     _reconnectAckAudioSeq = null;
+    _rejoinAccepted = false;
+    _askedMidPress = fsm.session == SessionState.recording;
     final String? token = reconnect.token;
     if (token == null || token.isEmpty) return;
     // RV-89 ①: re-ask on every reconnect, so a probe that failed once (a dead
@@ -261,6 +266,8 @@ extension PttSessionResume on PttSession {
     final String? url = reconnect.url;
     if (url != null && url.isNotEmpty) unawaited(_refreshServerChannel(url));
     final bool ok = await _emitMobileReconnect(token);
+    _rejoinAccepted = ok;
+    if (ok) _closeForgottenAfterDrop();
     // B4-15 — the ladder may have healed onto a different NIC of the same PC.
     // Persisted only after the token was ACCEPTED there: a dial that connects
     // proves nothing about admission, and writing the address down earlier is

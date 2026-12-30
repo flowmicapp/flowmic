@@ -71,7 +71,7 @@ void main() {
   }) {
     final rig = _rig();
     rig.transport.pushStatus(SocketStatus.connected);
-    unawaited(rig.capture.start());
+    unawaited(rig.session.pttDown()); // held: an idle phone gives the recording up
     async.flushMicrotasks();
     rig.recorder.feed(makePcm(kChunkBytes)); // seq 0
     rig.recorder.feed(makePcm(kChunkBytes)); // seq 1
@@ -79,6 +79,7 @@ void main() {
     async.flushMicrotasks();
     expect(rig.capture.currentSeq, 3,
         reason: 'positive control: the ring really holds three chunks');
+    rig.transport.emitted.clear(); // sent live; the replay is asked about
 
     rig.session.reconnect
         .configure(url: 'ws://x', token: _token, replaceToken: true);
@@ -170,12 +171,13 @@ void main() {
     fakeAsync((FakeAsync async) {
       final rig = _rig();
       rig.transport.pushStatus(SocketStatus.connected);
-      unawaited(rig.capture.start());
+      unawaited(rig.session.pttDown()); // held: an idle phone gives the recording up
       async.flushMicrotasks();
       rig.recorder.feed(makePcm(kChunkBytes)); // seq 0
       rig.recorder.feed(makePcm(kChunkBytes)); // seq 1
       rig.recorder.feed(makePcm(kChunkBytes)); // seq 2
       async.flushMicrotasks();
+      rig.transport.emitted.clear(); // sent live
       rig.session.reconnect
           .configure(url: 'ws://x', token: _token, replaceToken: true);
       rig.session.reconnect.start();
@@ -220,10 +222,11 @@ void main() {
     fakeAsync((FakeAsync async) {
       final rig = _rig();
       rig.transport.pushStatus(SocketStatus.connected);
-      unawaited(rig.capture.start());
+      unawaited(rig.session.pttDown()); // held: an idle phone gives the recording up
       async.flushMicrotasks();
       rig.recorder.feed(makePcm(kChunkBytes));
       async.flushMicrotasks();
+      rig.transport.emitted.clear(); // sent live
       rig.session.reconnect
           .configure(url: 'ws://x', token: _token, replaceToken: true);
       rig.session.reconnect.start();

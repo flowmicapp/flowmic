@@ -114,7 +114,7 @@ const CAP_REMAINING_MS = 4_000;
  * four seconds. Were this number small, 「refused」 would have two possible
  * authors and the file would prove neither.
  *
- * 🔴 AND NOT 20 (the compiled-in default) OR 43 (G26's): a fixture using a
+ * 🔴 AND NOT 120 (the compiled-in default; 20 until 2026-12-28) OR 43 (G26's): a fixture using a
  * number some source file already contains passes just as happily against a
  * relay answering from a literal.
  */
@@ -346,7 +346,7 @@ export const G34 = {
       // ── 4 · the recording ends on the BROWSER's grant ─────────────────────
       const autoStop = visitor.phoneRec.frames.find((f) => f.event === 'audio:auto-stopped');
       if (!autoStop) {
-        return FAIL(`the relay never ended a recording whose cap was ${CAP_REMAINING_MS} ms (the payer held ${DEMO_PLAN_MINUTES} minutes, so the deadline can only have come from the visitor's grant); frames were ${visitor.phoneRec.frames.map((f) => f.event).join(' ') || '(none)'}`);
+        return FAIL(`the relay never ended a recording whose cap was ${CAP_REMAINING_MS} ms (the payer held at least ${DEMO_PLAN_MINUTES} minutes, so the deadline can only have come from the visitor's grant); frames were ${visitor.phoneRec.frames.map((f) => f.event).join(' ') || '(none)'}`);
       }
       if (autoStop.args[0].reason !== 'quota_exhausted') {
         return FAIL(`the relay ended the demo for '${autoStop.args[0].reason}', want 'quota_exhausted'`);
@@ -476,7 +476,7 @@ export const G34 = {
       }
 
       return PASS(
-        `demo account ${demoPayerId} held ${DEMO_PLAN_MINUTES} minutes throughout, so the ONLY ceiling in the room was browser ${BROWSER_UID}'s own grant; `
+        `demo account ${demoPayerId} held at least ${DEMO_PLAN_MINUTES} minutes throughout, so the ONLY ceiling in the room was browser ${BROWSER_UID}'s own grant; `
         + `with ${CAP_REMAINING_MS} ms seeded left the press RAN (one started frame, mode:'trial', ${parsedStart.data.remaining_ms} ms — the cap, not the payer's month) and the relay ended it with audio:auto-stopped{quota_exhausted}, debiting the visitor's usage_records to ${spentMs(anonId)} ms of ${GRANT_MS}; `
         + "GROUP A — both ends got exactly one exhaustion frame at remaining_ms:0 mode:'trial', and a reload of POST /api/web/anon answered remaining_ms:0 on an unchanged granted_ms:120000; "
         + `GROUP B — the next audio:start was refused QUOTA_EXCEEDED with no session started, and the single quota_refused row names the BROWSER (${anonId}) in refused_user_id beside the acting demo account, which had spent only ${spentMinutes(demoPayerId)} of ${DEMO_PLAN_MINUTES} minutes; `

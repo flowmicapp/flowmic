@@ -141,8 +141,10 @@ fn into_a_late_one(text: &str, element: i32, follow: bool) -> (String, InjectOut
         Some(FocusReading { element: vec![396, element], value: b.value.clone(), kind: None })
     };
     let out = if follow {
-        // A key takes seven looks, 5 ms of real time each: far less than any of these.
-        let long = Duration::from_millis(400);
+        // A key takes seven looks, 5 ms of real time each: far less than any of these. They are
+        // real time too, and only a letter that never comes waits them out: 400 ms was once less
+        // than this thread stood still beside a full check (2026-12-28).
+        let long = Duration::from_secs(5);
         let waits = Waits { settled: long, longest: long * 8, first: long, next: long, space: long, ..QUICK };
         type_and_look(&client, text, None, (0, Kind::Other), &mut read, waits, soon())
     } else {

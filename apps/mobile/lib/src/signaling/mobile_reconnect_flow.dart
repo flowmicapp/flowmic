@@ -205,8 +205,12 @@ String? restrictionReasonOfAck(Object? ack) {
 /// ("we didn't get an answer") and 「服务器说了 X」("the server said X") must
 /// not read alike**
 /// — this is the entire reason [ReconnectRefusal.code] exists.
-ReconnectRefusal? handshakeRefusal(SocketTransport transport) {
-  final String? raw = transport.lastConnectError;
+ReconnectRefusal? handshakeRefusal(SocketTransport transport) =>
+    refusalNamedIn(transport.lastConnectError);
+
+/// The reading itself, for a caller that holds ONE dial's own error instead of
+/// the transport's last one (`ReconnectCoordinator`, NR-354).
+ReconnectRefusal? refusalNamedIn(String? raw) {
   if (raw == null) return null;
   // 🔴 A11/F2-a (WP-8, 2026-09-02) — checked FIRST and returned as its OWN
   // code, never folded into the AUTH_TOKEN_INVALID branch below. A

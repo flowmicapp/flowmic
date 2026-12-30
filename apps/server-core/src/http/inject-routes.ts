@@ -93,7 +93,7 @@ import type { InjectPendingRegistry } from '../socket/inject-pending';
 import { markInjectRequest } from '../obs/latency';
 import { log } from '../log';
 import { errorPlace } from '../obs/no-text';
-import { readBounded, sendJson } from './body';
+import { discardBody, readBounded, sendJson } from './body';
 import { verifyPairedMobile } from './pairing-auth';
 import { answering } from './answer';
 
@@ -111,6 +111,11 @@ export const INJECT_RESULT_WAIT_MS = 15_000;
  *  bounded without a sweeper. */
 export const IMAGE_INBOX_KEEP = 100;
 
+/** How long a picture that is going to be refused may take to arrive. Longer than
+ *  a phone spends sending one before it gives up by itself (10 s,
+ *  `kImageUploadWriteTimeout` in apps/mobile/lib/src/session/image_upload.dart). */
+export const REFUSED_BODY_LIMIT_MS = 15_000;
+
 export interface InjectRoutesDeps {
   registry: Registry;
   store: RoomStore<Socket>;
@@ -125,6 +130,8 @@ export interface InjectRoutesDeps {
    *  written (said in the response, logged, never fatal to the delivery). */
   persist?: (name: string, bytes: Buffer) => string | null;
   resultWaitMs?: number;
+  /** Test seam for REFUSED_BODY_LIMIT_MS. */
+  refusedBodyLimitMs?: number;
   now?: () => string;
 }
 
@@ -172,15 +179,22 @@ export function tryHandleInjectRoutes(
   const now = deps.now ?? ((): string => new Date().toISOString());
 
   answering(res, () => (async () => {
-    // ── auth BEFORE body: an invalid token must not cost an 8 MB read ──────
+    // ── auth BEFORE body: nothing a stranger sends is kept, parsed or stored ─
     // The Bearer→pairing lookup itself lives in http/pairing-auth.ts (ONE
     // definition, shared with the diag ingress); the refusal shape stays here
     // because it is this route's protocol.
-    // Refused before the body is read (an invalid token must not cost an 8 MB
-    // read); the socket is torn down only after the 401 has flushed.
+    //
+    // 🔴 NR-429 — the refusal is DECIDED here and SAID only once the picture has
+    // finished arriving. The phone writes the whole picture before it reads an
+    // answer; answering at once and cutting left bytes unread, the connection was
+    // reset, and the answer was lost with it: the row then read as a network
+    // fault. So what still comes is counted and dropped, at most
+    // MAX_INJECT_UPLOAD_BYTES and REFUSED_BODY_LIMIT_MS of it, then the answer
+    // goes out. Whoever has not finished by then is cut off after it.
     const identity = verifyPairedMobile(req, deps.registry);
     if (!identity) {
-      res.once('finish', () => req.destroy());
+      await discardBody(req, MAX_INJECT_UPLOAD_BYTES, deps.refusedBodyLimitMs ?? REFUSED_BODY_LIMIT_MS);
+      if (!req.complete) res.once('finish', () => req.destroy());
       sendJson(res, 401, { ok: false, error: 'AUTH_TOKEN_INVALID' });
       return;
     }

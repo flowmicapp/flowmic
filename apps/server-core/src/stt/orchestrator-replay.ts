@@ -20,7 +20,8 @@
 // already names its inner bag `host`). The orchestrator keeps a same-named
 // wrapper, because `RolloverHost` / `TerminalHost` call it by that name.
 
-import type { LegFacts } from './leg-facts';
+import { SEAM_LEAD_MS, type LegFacts } from './leg-facts';
+import type { SttEngine } from './engines/base';
 import type { SegmentPauseAccount } from './segment-pause';
 import { PCM_BYTES_PER_MS } from './tuning-env';
 import { log } from '../log';
@@ -37,6 +38,7 @@ export interface ReplayChunk {
 }
 
 export interface ReplayFeedEngine {
+  startStream?(): void;
   push(chunk: Buffer, ts_ms: number): void;
 }
 
@@ -59,6 +61,9 @@ export interface ReplayTailHost {
   heardUpToSeq: number;
   /** card CR-12-D — OUT: bytes of the replay that were such duplicates. */
   overlapBytes: number;
+  /** card SONIOX-VOCAB — is [seq] voice, i.e. must the leg's session have started before it is handed over?
+   *  A ladder's 5 s window also carries silence the gate refused, and silence alone does not start a session. Absent (harnesses) ⇒ every chunk counts as voice. */
+  isVoice?(seq: number): boolean;
   takeTail(): ReplayChunk[];
   armIdle(): void;
   /** card RC-4 overdue — called after each chunk is handed over (counters updated). Codex item 5: with its bytes. */
@@ -84,7 +89,7 @@ export function feedReplayBufferTail(host: ReplayTailHost, gateUnfed = false): v
   let fed = 0;
   for (const chunk of tail) {
     if (gateUnfed && chunk.seq <= host.lastEngineFedSeq) continue;
-    try { host.engine.push(chunk.payload, chunk.ts_ms); host.engineFedBytes += chunk.payload.length; host.sessionFedBytes += chunk.payload.length; if (chunk.seq <= host.heardUpToSeq) host.overlapBytes += chunk.payload.length; host.lastEngineFedSeq = Math.max(host.lastEngineFedSeq, chunk.seq); fed += 1; host.onFed?.(chunk.seq, chunk.payload.length); } catch (err) { console.error('[SttEngineOrchestrator] replayBufferTail engine.push error (will surface via reconnect):', errorPlace(err)); }
+    try { if (host.isVoice?.(chunk.seq) ?? true) host.engine.startStream?.(); host.engine.push(chunk.payload, chunk.ts_ms); host.engineFedBytes += chunk.payload.length; host.sessionFedBytes += chunk.payload.length; if (chunk.seq <= host.heardUpToSeq) host.overlapBytes += chunk.payload.length; host.lastEngineFedSeq = Math.max(host.lastEngineFedSeq, chunk.seq); fed += 1; host.onFed?.(chunk.seq, chunk.payload.length); } catch (err) { console.error('[SttEngineOrchestrator] replayBufferTail engine.push error (will surface via reconnect):', errorPlace(err)); }
   }
   // card RT-2: replayed bytes are bytes the vendor received, so they restart the
   // silence countdown for the same reason a live push does.
@@ -94,7 +99,10 @@ export function feedReplayBufferTail(host: ReplayTailHost, gateUnfed = false): v
 /** Everything {@link replayIntoLeg} needs off the orchestrator — the structural
  *  host pattern of `RolloverHost` / `TerminalHost`. */
 export interface ReplayIntoLegHost {
-  engine: ReplayFeedEngine | null;
+  engine: (ReplayFeedEngine & Pick<SttEngine, 'skipTextBefore'>) | null;
+  /** card STT-FAILOVER — `switched`: the seam of this replay is cut by time (`leg-facts.ts` `beginReplay`). */
+  readonly failover?: { readonly switched: boolean } | undefined;
+  readonly stallWatch?: { noteDropped(): void } | undefined; // card NR-448
   terminated: boolean;
   terminalizing: boolean;
   lastEngineFedSeq: number;
@@ -105,9 +113,11 @@ export interface ReplayIntoLegHost {
   unheardVoice: boolean;
   pendingOverdueFloor: number | null;
   /** Codex item 5 → card RC-Q — the billing ledger (`heard-audio.ts`; `orchestrator-core.ts` `uniqueFedAudioMs`). */
-  readonly heard: { noteFed(seq: number, bytes: number, legEndMs: number): void };
+  readonly heard: { noteFed(seq: number, bytes: number, legEndMs: number): void; wasAccepted(seq: number): boolean; noteEvicted(from: number, to: number, cutOff: boolean): void; readonly voiceLost: boolean };
   /** card RC-L — the floor a dead leg left (`replay-debt.ts` `answeredFloorSeq`); spent here. */
   unansweredFloorSeq: number | null;
+  /** The text banked from earlier legs (the dead leg's draft included: `spawnEngine` banks it first). Absent in harnesses. */
+  readonly offlineAccum?: string;
   /** card RC-A — see `replay-debt.ts` `retentionFloorSeq`; released here, by the replay that pays it. */
   retiringFloorSeq: number | null;
   readonly replayWindowMs: number;
@@ -123,6 +133,12 @@ export function replayIntoLeg(orch: ReplayIntoLegHost, gateUnfed = false, whileC
     engine: orch.engine, terminated: orch.terminated, terminalizing: orch.terminalizing && !whileClosing, // card HANGUP-1: see `dialLeg`
     lastEngineFedSeq: orch.lastEngineFedSeq, engineFedBytes: orch.engineFedBytes, sessionFedBytes: orch.sessionFedBytes,
     heardUpToSeq: gateUnfed ? orch.legHeardUpToSeq : -1, overlapBytes: 0,
+    // card SONIOX-VOCAB — the gate's own reading of each chunk; and a replay that OWES voice starts the leg whatever the
+    // gate said of its chunks (words an earlier leg heard in audio the gate had refused), as `voicedBytes` counts it.
+    // A GATED replay always starts it: silence never reaches one (RT-2), so without owed voice all it can hold is the ≤1 s
+    // tail a row cut hands over (RC-5a), and a word too quiet for the gate can be in there. Held, it was lost when nobody
+    // spoke again. A silent press has no row cut, so nothing is replayed and nothing is started.
+    isVoice: (seq: number) => gateUnfed || orch.unheardVoice || orch.heard.wasAccepted(seq),
     takeTail: () => orch.session.replayTail(orch.replayWindowMs, orch.lastEngineFedSeq),
     armIdle: () => { orch.idle.arm(); },
     onFed: (seq: number, bytes: number) => { const endMs = (orch.legFedBytes + host.engineFedBytes - fedBefore) / PCM_BYTES_PER_MS; orch.legFacts.noteLegChunk(seq, endMs); orch.heard.noteFed(seq, bytes, endMs); }, // RC-4 overdue; Codex item 5 → RC-Q
@@ -131,10 +147,11 @@ export function replayIntoLeg(orch: ReplayIntoLegHost, gateUnfed = false, whileC
   if (handsOver) spendUnansweredFloor(orch, host, gateUnfed); // card RC-L — BEFORE anything reads the mark
   const fedBefore = host.engineFedBytes;
   if (handsOver && (!gateUnfed || orch.legHeardUpToSeq > orch.lastEngineFedSeq)) orch.legFacts.noteHeardReplay(); // RC-5b: BEFORE the feed — a final can land mid-replay
-  if (handsOver) orch.legFacts.beginReplay(gateUnfed); // RC-5c: measure what of the closed leg's covered audio this leg re-hears
+  if (handsOver) orch.legFacts.beginReplay(gateUnfed, orch.failover?.switched === true); // RC-5c: measure what of the closed leg's covered audio this leg re-hears
   if (handsOver) warnIfReplayShort(orch); // card RC-A — BEFORE the feed moves the mark
   feedReplayBufferTail(host, gateUnfed);
-  orch.legFacts.endReplay(); // RC-5c
+  const skipMs = orch.legFacts.endReplay(); // RC-5c
+  if (skipMs !== null) orch.engine?.skipTextBefore?.(skipMs, orch.offlineAccum?.slice(-40) ?? ''); // card STT-FAILOVER — in the same turn as the feed, before any answer to it
   if (handsOver) orch.legFacts.noteSeam((gateUnfed ? host.overlapBytes : host.engineFedBytes - fedBefore) / PCM_BYTES_PER_MS); // card RC-J
   orch.legFedBytes += host.engineFedBytes - fedBefore; // card HANGUP-2
   orch.legFacts.noteReplay({ gated: gateUnfed, voiceOwed: orch.unheardVoice, fedBytes: host.engineFedBytes - fedBefore }); // card RC-5a
@@ -168,11 +185,22 @@ export function replayIntoLeg(orch: ReplayIntoLegHost, gateUnfed = false, whileC
  * chunks cannot advance the mark past it before it is handed over.
  */
 function spendUnansweredFloor(orch: ReplayIntoLegHost, host: { lastEngineFedSeq: number; heardUpToSeq: number }, gateUnfed: boolean): void {
-  const floor = orch.unansweredFloorSeq;
+  let floor = orch.unansweredFloorSeq;
   orch.unansweredFloorSeq = null;
+  if (gateUnfed && orch.failover?.switched === true && orch.legFacts.seamCutByTime && orch.engine?.skipTextBefore) floor = leadBefore(orch, Math.min(floor ?? orch.lastEngineFedSeq, orch.lastEngineFedSeq));
   if (floor === null || floor >= orch.lastEngineFedSeq) return;
   if (gateUnfed) { orch.legHeardUpToSeq = Math.max(orch.legHeardUpToSeq, orch.lastEngineFedSeq); host.heardUpToSeq = orch.legHeardUpToSeq; }
   orch.lastEngineFedSeq = floor; host.lastEngineFedSeq = floor; orch.unheardVoice = true;
+}
+
+/** card STT-FAILOVER — the seq {@link SEAM_LEAD_MS} before [floor], as far as the ring still goes. */
+function leadBefore(orch: ReplayIntoLegHost, floor: number): number {
+  let ms = 0; let at = floor;
+  for (const c of orch.session.replayTail(Number.POSITIVE_INFINITY).filter((x) => x.seq <= floor).reverse()) {
+    if (ms >= SEAM_LEAD_MS) break;
+    ms += c.payload.length / PCM_BYTES_PER_MS; at = c.seq - 1;
+  }
+  return at;
 }
 
 /**
@@ -187,5 +215,7 @@ function warnIfReplayShort(orch: ReplayIntoLegHost): void {
   const oldest = orch.session.replayTail(Number.POSITIVE_INFINITY)[0];
   const neededFrom = orch.lastEngineFedSeq + 1;
   if (oldest === undefined || oldest.seq <= neededFrom) return;
+  orch.heard.noteEvicted(neededFrom, oldest.seq - 1, orch.pendingOverdueFloor !== null); // card NR-443 — said at the terminal final (owed-voice-verdict.ts)
+  if (orch.heard.voiceLost) orch.stallWatch?.noteDropped(); // card NR-448 — the same for a client that is not told, after we ended the connection
   log.warn(STT_REPLAY_SHORT_EVENT, { needed_from_seq: neededFrom, ring_oldest_seq: oldest.seq, short_ms: Math.round((oldest.seq - neededFrom) * oldest.payload.length / PCM_BYTES_PER_MS) });
 }

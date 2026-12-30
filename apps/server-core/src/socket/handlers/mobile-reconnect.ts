@@ -41,7 +41,7 @@ import { budgetAckFields } from './budget-frames';
 import { meteringPrincipal, type MeteringPrincipalInput } from '../../auth/metering-principal';
 import { enforceCloudRoomCap, joinAndNotify, liveContender } from './mobile-room-admission';
 import { isRealPc } from '../../room/registry-shared';
-import { RECOVERY_CAPABILITY_ACK, targetCapsAck } from './mobile-ack-fields';
+import { serverCapabilityAck, targetCapsAck } from './mobile-ack-fields';
 import { log } from '../../log';
 import { type MobileHandlerDeps, refuseRestricted } from './mobile-handler-deps';
 
@@ -296,7 +296,7 @@ export function makeMobileReconnectHandler(
         ...(deps.nodeId ? { node: deps.nodeId } : {}),
       };
       safeAck(ack, {
-        ...RECOVERY_CAPABILITY_ACK, // card PR-1
+        ...serverCapabilityAck(parsed.data.client_caps), // card PR-1
         // card S2-01 — RE-READ AT THIS INSTANT, not carried over from the pair
         // ack: the target may have been replaced in between, and a claim from a
         // connection that has ended is a claim nobody present has made.

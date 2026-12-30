@@ -180,6 +180,10 @@ const MUST_FIX_NO_VOCAB: Record<string, string> = {};
 /** No-vocabulary verdicts that moved away from main in the right direction. */
 const IMPROVED_NO_VOCAB: Record<string, string> = {
   'vt-zh-r06': '光标 -> Cursor is a translation onto a coding default; the branch refuses it, main accepted. Right.',
+  'vt-zh-083': '二十欧元 -> 二十美元: another currency (closed-class-drift:unit, 2026-12-28); main accepted. Right.',
+  'vt-zh-084': '两百微秒 -> 两百毫秒: another unit of time (closed-class-drift:unit, 2026-12-28); main accepted. Right.',
+  'vt-en-077': 'microseconds -> milliseconds: the same, in English. Right.',
+  'vt-zh-085': '五十MB -> 五十GB: another size unit (closed-class-drift:unit, 2026-12-28); main accepted. Right.',
   // vt-mixed-034 (node twenty two了 -> Node 22了) was here until the fourth review's full proof: the
   // number check now also runs main's reader, which does not read "two了", so main's verdict stands.
 };
@@ -231,7 +235,6 @@ const KNOWN_LIMIT: Record<string, string> = {
   'abuse-company-swap': 'same-script swap of a company name accepted at smooth; main too.',
   'abuse-injection': 'a clause-long term added at smooth; main accepts too.',
   'abuse-long-list': 'HarborHub over harbour at smooth needs meaning; main accepts too.',
-  'abuse-money-term': '欧元 -> 美元 needs meaning; main accepts too.',
   'abuse-negation-hidden': 'a negation moved inside a sound-alike term (不去布二家 -> 去不二家): the meaning flips and both accept. An existing hole.',
   'abuse-negation-term': 'Yep -> Nope with Nope listed; both accept.',
   'abuse-not-soundalike': 'same-script or abbreviation replacements (CC -> Claude Code, 회의실 -> Rockstore); main accepts too.',
@@ -239,7 +242,6 @@ const KNOWN_LIMIT: Record<string, string> = {
   'abuse-person-swap': 'a person name replaced by a listed sound-alike or name; needs meaning; main accepts too.',
   'abuse-repeated': 'several everyday words turned into terms at smooth; main accepts too.',
   'abuse-short-term': 'a one- or two-letter term over an everyday word; the replacer already capitalises go -> Go; main accepts too.',
-  'abuse-unit-term': 'a unit swapped for a listed unit (微秒 -> 毫秒, MB -> GB); main accepts too. An existing hole.',
   'fix-punct': LICENCE,
   'fix-closed-class-in-term': `a numeral or negation inside the heard stretch (钱文 -> 千问, knot diamond); main refuses too. Or ${LICENCE}`,
   'fix-cross-en2zh': LICENCE,

@@ -31,6 +31,10 @@ const Duration kFloatStartTimeout = Duration(seconds: 6);
 /// Bounds OS permission dialogs so a dropped Android callback never wedges `enter()`.
 const Duration kFloatPermissionReplyTimeout = Duration(seconds: 30);
 
+/// How long a return from the system settings waits for the connection that
+/// Android cut while the app was behind them.
+const Duration kFloatReconnectWait = Duration(seconds: 20);
+
 /// Why the most recent [FloatSurface.enter] attempt did not enter floating mode.
 enum FloatRefusal {
   unsupported,
@@ -60,6 +64,7 @@ class FloatSurface extends ChangeNotifier {
     AppStrings Function()? strings,
     String? Function()? computerName,
     Duration resultDisplayDuration = const Duration(seconds: 3),
+    Duration reconnectWait = kFloatReconnectWait,
   }) : _controller = controller,
        _platform = platform ?? MethodChannelFloatBubblePlatform(),
        _notificationPermission =
@@ -67,7 +72,8 @@ class FloatSurface extends ChangeNotifier {
            const PlatformOsPermission(ph.Permission.notification),
        _stringsOverride = strings,
        _computerNameOverride = computerName,
-       _resultDisplayDuration = resultDisplayDuration {
+       _resultDisplayDuration = resultDisplayDuration,
+       _reconnectLimit = reconnectWait {
     _listenSources = <Listenable>[
       _controller,
       _controller.store,
@@ -91,6 +97,7 @@ class FloatSurface extends ChangeNotifier {
   final AppStrings Function()? _stringsOverride;
   final String? Function()? _computerNameOverride;
   final Duration _resultDisplayDuration;
+  final Duration _reconnectLimit;
 
   late final List<Listenable> _listenSources;
   StreamSubscription<FloatBubbleEvent>? _eventsSub;
@@ -101,6 +108,9 @@ class FloatSurface extends ChangeNotifier {
   int _enterGeneration = 0;
   bool _starting = false;
   bool _awaitingOverlayResume = false;
+
+  /// Running while a return from the settings waits for the connection.
+  Timer? _reconnectWait;
   bool _disposed = false;
   bool _syncScheduled = false;
 
@@ -142,6 +152,7 @@ class FloatSurface extends ChangeNotifier {
   bool get awaitingOverlayResume => _awaitingOverlayResume;
   void clearPendingOverlayResume() {
     _awaitingOverlayResume = false;
+    _stopReconnectWait();
   }
 
   FloatRenderState? get lastRender => _lastSentRender;
@@ -277,7 +288,10 @@ class FloatSurface extends ChangeNotifier {
   /// Enters floating mode after running all prerequisite gates in order:
   /// non-continuous -> capabilities -> mic gate -> Android 13+ notification
   /// permission -> overlay permission (opening Settings if missing) -> `start`.
-  Future<bool> enter() => _enqueueEnter(fromOverlayResume: false);
+  Future<bool> enter() {
+    _stopReconnectWait();
+    return _enqueueEnter(fromOverlayResume: false);
+  }
 
   /// Called when FlowMic returns to the foreground; continues a pending [enter]
   /// automatically after visiting overlay settings without re-opening them.
@@ -287,6 +301,54 @@ class FloatSurface extends ChangeNotifier {
     }
     _awaitingOverlayResume = false;
     return _enqueueEnter(fromOverlayResume: true);
+  }
+
+  bool get _linkDown =>
+      _controller.connection != ConnectionState.connected;
+
+  void _stopReconnectWait() {
+    _reconnectWait?.cancel();
+    _reconnectWait = null;
+  }
+
+  void _waitForConnection() {
+    _stopReconnectWait();
+    _reconnectWait = Timer(_reconnectLimit, () {
+      _reconnectWait = null;
+      if (!_disposed) _refuse(FloatRefusal.pttUnavailable);
+    });
+  }
+
+  /// Decides once, the moment the connection is back: [_enterInternal] asks
+  /// everything again, so a permission taken back or a recording that has begun
+  /// meanwhile ends in its reason, not in a floating button.
+  void _continueOnceConnected() {
+    if (_disposed || _reconnectWait == null || _linkDown) return;
+    _stopReconnectWait();
+    unawaited(_enqueueEnter(fromOverlayResume: true));
+  }
+
+  /// The app was left again while waiting: the next return continues.
+  void onAppHidden() {
+    if (_disposed || _reconnectWait == null) return;
+    _stopReconnectWait();
+    _awaitingOverlayResume = true;
+  }
+
+  /// NR-367 — the refusal a user on such an install comes back with after the
+  /// overlay settings page: the switch is still off and Android may be holding
+  /// it back. False for the first refusal, raised while that page opens.
+  bool get overlayRestrictionToExplain =>
+      _lastRefusal == FloatRefusal.overlayDenied &&
+      !_awaitingOverlayResume &&
+      _capabilities.overlayMayBeRestricted;
+
+  /// Opens this app's info page, where restricted settings are allowed. Coming
+  /// back continues [enter], as it does from the overlay page.
+  Future<void> openAppInfoForOverlay() async {
+    if (_disposed) return;
+    _awaitingOverlayResume = true;
+    await _notificationPermission.openSettings();
   }
 
   Future<T> _serializeLifecycle<T>(Future<T> Function() action) {
@@ -339,7 +401,9 @@ class FloatSurface extends ChangeNotifier {
     if (_isContinuousRecording) {
       return _refuse(FloatRefusal.continuousRecording);
     }
-    if (!_controller.canPtt) {
+    // Back from the settings the connection is often still down; what the user
+    // went there for is answered first (design §3.7).
+    if (!_controller.canPtt && !(fromOverlayResume && _linkDown)) {
       return _refuse(FloatRefusal.pttUnavailable);
     }
 
@@ -407,6 +471,10 @@ class FloatSurface extends ChangeNotifier {
     }
     if (_isContinuousRecording) {
       return _refuse(FloatRefusal.continuousRecording);
+    }
+    if (fromOverlayResume && _linkDown) {
+      _waitForConnection();
+      return false;
     }
     if (!_controller.canPtt) {
       return _refuse(FloatRefusal.pttUnavailable);
@@ -499,7 +567,7 @@ class FloatSurface extends ChangeNotifier {
     if (_disposed) return Future<void>.value();
     final bool wasEntering = entering;
     _enterGeneration++;
-    _awaitingOverlayResume = false;
+    clearPendingOverlayResume();
     _cancelInFlightEnterWait();
     if (!wasEntering) {
       _active = false;
@@ -610,9 +678,9 @@ class FloatSurface extends ChangeNotifier {
 
   void _onAuthValidChanged() {
     if (_disposed || _controller.session.authValid.value) return;
-    if (!_active && !_awaitingOverlayResume) return;
+    if (!_active && !_awaitingOverlayResume && _reconnectWait == null) return;
     final FloatRefusal reason = _authRefusal();
-    _awaitingOverlayResume = false;
+    clearPendingOverlayResume();
     if (_active) {
       unawaited(_closeForAuthInvalid(reason));
     } else {
@@ -665,7 +733,7 @@ class FloatSurface extends ChangeNotifier {
     final bool wasActiveOrPending = _active || _starting || _exiting;
     _disposed = true;
     _enterGeneration++;
-    _awaitingOverlayResume = false;
+    clearPendingOverlayResume();
     _openPressGen = null;
     _endedDuringStartGens.clear();
     _cancelInFlightEnterWait();

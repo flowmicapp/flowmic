@@ -41,9 +41,9 @@
 // all-Chinese UI this screen exists to prevent, and the marker would still say
 // "asked", so it would never come back.
 import { localKv } from '../../lib/storage';
-import { S_BY_LOCALE, UI_LOCALES, LOCALE_ENDONYM, type UiLocale } from '../../lib/strings';
+import { S_BY_LOCALE, UI_LOCALES, LOCALE_ENDONYM, LOCALE_KEY, type UiLocale } from '../../lib/strings';
 import { chooseFirstRunLocale } from '../../lib/strings/first-run-locale';
-import { notifyPrefsChanged } from '../../lib/bridge';
+import { sharePref } from '../../lib/prefs-sync';
 import BrandMark from './BrandMark.vue';
 
 const emit = defineEmits<{ (e: 'chosen', locale: UiLocale): void }>();
@@ -60,10 +60,10 @@ function choose(l: UiLocale): void {
   // language setting — see first-run-locale.ts.
   chooseFirstRunLocale(l, localKv);
   // Identical to PrefsAppearance.vue's @change: tells the capsule window to
-  // re-read the shared store, and main.ts's UI_PREFS_SYNC handler mirrors the
+  // follow, and main.ts's prefs-sync handler mirrors the
   // effective locale into the Rust shell (reportUiLocale → ui_locale_set), so
   // the tray / exit dialog / autostart strings follow this click too (card U6).
-  notifyPrefsChanged();
+  sharePref(LOCALE_KEY, l);
   emit('chosen', l);
 }
 </script>

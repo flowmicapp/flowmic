@@ -172,6 +172,16 @@ describe('REQ-12-13 — a result note is added only when it never made it out', 
       expect(out, outcome).toContain(S.st_failed);
     }
   });
+
+  it('a key whose time ran out in the queue is "not injected", and borrows no other reason', async () => {
+    // NR-418. The phone was told `failed`; the row must not blame the window or the system.
+    h.entries.value = [controlRow({ control_outcome: 'too_late', status: 'failed' })];
+    const out = await html();
+    expect(out).toContain(S.st_failed);
+    for (const note of [S.co_no_target, S.co_foreground_refused, S.co_os_refused, S.co_send_failed, S.co_not_primary]) {
+      expect(out).not.toContain(note);
+    }
+  });
 });
 
 describe('REQ-12-13 — this row must not be treated as an utterance', () => {

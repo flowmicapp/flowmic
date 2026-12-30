@@ -31,12 +31,13 @@ fn rows(log: &Arc<Mutex<Vec<(String, Value)>>>) -> Vec<Value> {
         .collect()
 }
 
-const EVERY_OUTCOME: [ControlOutcome; 6] = [
+const EVERY_OUTCOME: [ControlOutcome; 7] = [
     ControlOutcome::Sent,
     ControlOutcome::NoTarget,
     ControlOutcome::ForegroundRefused,
     ControlOutcome::OsRefused,
     ControlOutcome::SendFailed,
+    ControlOutcome::TooLate,
     ControlOutcome::NotPrimary,
 ];
 
@@ -260,6 +261,7 @@ fn five_of_the_six_local_outcomes_collapse_into_failed_and_only_no_target_stands
         ControlOutcome::ForegroundRefused,
         ControlOutcome::OsRefused,
         ControlOutcome::SendFailed,
+        ControlOutcome::TooLate,
         ControlOutcome::NotPrimary,
     ] {
         assert_eq!(

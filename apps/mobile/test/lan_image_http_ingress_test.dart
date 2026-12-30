@@ -356,7 +356,6 @@ void main() {
       final DiagUploadResult r = await _withRealHttp(
         () => uploadDiagnostics(
           endpoint: 'ws://127.0.0.1:${server.port}',
-          deviceLabel: 'phone-rv97',
           token: 'tok',
         ),
       );

@@ -41,7 +41,11 @@ class InsetCase {
     addTearDown(tester.view.reset);
   }
 
-  Widget app(Widget home) => MaterialApp(
+  /// [fontFamily]: null keeps the square test face, twice as wide as Latin
+  /// really is. A page whose HEIGHT depends on whether its words fit one line
+  /// has to be asked under a real face (`real_latin_font.dart`).
+  Widget app(Widget home, {String? fontFamily}) => MaterialApp(
+    theme: fontFamily == null ? null : ThemeData(fontFamily: fontFamily),
     builder: (BuildContext context, Widget? child) => MediaQuery(
       data: MediaQuery.of(
         context,

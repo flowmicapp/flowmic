@@ -28,7 +28,21 @@
 // ⚠️ NOT COVERED: an EXPLICITLY configured flush cap (`engineFlushTimeoutMs`
 // set by env) above the base; this layer cannot read it. Same as before.
 
+//
+// LANG-MATCH (06 §3.1 ⑧) — THE WINDOW STARTS WHEN THE ENGINE IS OPEN. finish()
+// first waits for the cold open, and for an offline model that is a load of
+// seconds to, on a slow computer, minutes (the check of its files included). Counting it made a press
+// released during the load a disposed session: every word gone, and the load
+// finished right after. The open has a cap of its own, so the wait before the
+// window is bounded too ([MAX_OPENING_WAIT_MS]).
+
 import { localFlushCapMs, networkFlushCapMs } from '../../stt/flush-final';
+import { LOCAL_MODEL_CHECK_TIMEOUT_MS, LOCAL_MODEL_ENGINE_SPAWN_TIMEOUT_MS } from '../../stt/orchestrator-types';
+
+/** A little more than the longest open there is. After that the window starts
+ *  whatever the session says: this is a watchdog, it may not wait on a promise. */
+export const MAX_OPENING_WAIT_MS = LOCAL_MODEL_CHECK_TIMEOUT_MS + LOCAL_MODEL_ENGINE_SPAWN_TIMEOUT_MS + 5_000;
+const OPENING_POLL_MS = 250;
 
 /** How far the terminal flush cap can have grown above the one the base window
  *  already assumed, for a recording that handed `fedAudioMs` to its engines. */
@@ -51,13 +65,18 @@ export function finishWatchdogAllowanceMs(baseMs: number, fedAudioMs: number | u
  * canceller the finish chain calls when `finish()` does settle.
  */
 export function armFinishWatchdog(
-  s: { readonly fedAudioMs?: number },
+  s: { readonly fedAudioMs?: number; readonly opening?: boolean },
   baseMs: number,
   onExpire: () => void,
 ): () => void {
   let waited = 0;
+  let openingWait = 0;
   let timer: ReturnType<typeof setTimeout> | null = null;
   const arm = (): void => {
+    if (s.opening === true && openingWait < MAX_OPENING_WAIT_MS) {
+      timer = setTimeout(() => { openingWait += OPENING_POLL_MS; arm(); }, OPENING_POLL_MS);
+      return;
+    }
     const remaining = finishWatchdogAllowanceMs(baseMs, s.fedAudioMs) - waited;
     if (remaining <= 0) { timer = null; onExpire(); return; }
     timer = setTimeout(() => { waited += remaining; arm(); }, remaining);

@@ -169,7 +169,11 @@
    PairedList.vue with the rows (2026-07-29 polish). */
 .pm-confirm .btn { font-size: 11.5px; padding: 3px 9px; }
 .btn.danger { background: var(--red); color: var(--on-brand); }
-.pm-confirm { flex: 1 0 100%; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+/* `.acct` is a COLUMN, so a `flex: 1 0 100%` here (right in the phone row it was written
+   for) asked for the full HEIGHT of the account block on top of the lines above it, and
+   the question hung out of the card over the phones below (NR-386). Height is the
+   content's; only the width is stretched. Seen by scripts/devices-signout-render.mjs. */
+.pm-confirm { flex: none; align-self: stretch; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   margin-top: 6px; padding: 8px 10px; border-radius: 8px; background: var(--red-soft); }
 .pm-confirm-t { flex: 1 1 200px; font-size: 11.5px; color: var(--t1); line-height: 1.5; }
 /* REQ-12-14: the self-PC card's rules (`.chan.self`, `.self-*`, `.rename-input`)

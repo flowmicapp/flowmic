@@ -13,16 +13,17 @@
 // R1-3/R1-4 implement against.
 
 import { ServerError } from '../errors';
+import type { AudioPiece } from '../stt/audio/opus-intake';
 
 /** STT orchestrator seam (R1-3): drives an audio session through an engine and
  *  emits stt:interim / stt:final / stt:error. Defined here so the audio handler
  *  and the R1-3 implementation share one contract. Implemented by
  *  engine/stt-session.ts (the bridge onto the stt/ engine driver). */
 export interface SttOrchestrator {
-  /** Push a decoded PCM chunk (base64 on the wire) into the live session.
+  /** Push one piece off the wire (base64 PCM, or Opus: 04 §3.3-f) into the live session.
    *  `tsMs` is the client chunk timestamp (audio:chunk.ts_ms) — feeds the
    *  server replay ring buffer + reconnect window (06 §2.1). */
-  pushChunk(seq: number, dataB64: string, tsMs: number): void;
+  pushChunk(seq: number, piece: AudioPiece, tsMs: number): void;
   /** Finalize the utterance; resolves when the engine has flushed final text. */
   finish(): Promise<void>;
   /** Tear down without emitting further events. */
@@ -56,7 +57,7 @@ export interface SttOrchestrator {
    *  size its allowance from the flush cap this recording can legitimately
    *  need. OPTIONAL: an implementation that does not answer gets the fixed
    *  fallback window, exactly as before. Implemented by SttSessionBridge. */
-  readonly fedAudioMs?: number;
+  readonly fedAudioMs?: number; /** First engine still opening (an offline model loading): that watchdog counts from after it. */ readonly opening?: boolean; readonly settled?: boolean; // settled: NR-360, this recording ended by itself, so `AudioSessionRegistry.dispose` has nothing to announce; no answer = still open
 }
 
 /** Compose orchestrator seam (R1-4): runs one translate/organize/draft_polish

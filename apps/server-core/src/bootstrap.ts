@@ -40,12 +40,13 @@ import { makeIntegratorKeyGuard } from './billing/integrator-quota';
 import { IntegratorSessionCaps } from './billing/integrator-session-caps';
 import { makeBudgetPusher, budgetReaderFrom, resolveBudgetHeartbeatMs } from './billing/budget-push';
 import { BillingService } from './billing/billing-service';
+import { makeAccountSentAlert } from './billing/account-sent-alert';
 import { makeTrialLedger } from './billing/trial-ledger';
 import { makeWebTrialIdentities } from './auth/web-trial-identity';
 import { ANON_TOKEN_TTL_MS } from './http/web-anon-routes';
 import { randomUUID } from 'node:crypto';
 import { newToken } from './auth/token';
-import { trialLimits, webRoomWiring } from './bootstrap-web-room-deps';
+import { trialLimits, trialPayer, webRoomWiring } from './bootstrap-web-room-deps';
 import { dispatchHttp } from './http/answer';
 import { makeHttpHandler } from './http/router';
 import { composeHttpDeps } from './bootstrap-http-deps';
@@ -83,8 +84,9 @@ import { log } from './log';
 import { errorPlace } from './obs/no-text';
 import { dialRoleForMode, setProcessDialRole } from './net/endpoint-dial';
 import { startLatencyReader } from './obs/latency';
+import { loadOpusCodec } from './stt/audio/opus-codec';
 
-export const SERVER_VERSION = '0.5.13';
+export const SERVER_VERSION = '0.5.17';
 
 /** Standalone single-user identity (03 §5.5): ONE local owner, no account layer
  *  mounted, every row in the DB hers. This is the true answer in that mode, not a
@@ -190,6 +192,7 @@ export function tokenLookupOver(db: DbConnection): TokenLookup {
 }
 
 export async function startServer(config: ServerConfig, overrides: BootstrapOverrides = {}): Promise<BootstrapHandle> {
+  await loadOpusCodec(process.env); // before the first ack that would say `audio.chunk_opus`; off unless switched on, never rejects
   setProcessDialRole(dialRoleForMode(config.mode)); // NR-15: LLM dial sites read this (net/endpoint-dial.ts)
   const encryptionKey = deriveKey(config.secret);
   const db = createDbConnection({ dbPath: config.dbPath, encryptionKey });
@@ -344,7 +347,7 @@ export async function startServer(config: ServerConfig, overrides: BootstrapOver
     settings: db.settings,
     users: db.users,
     usage: db.usage,
-    trials,
+    trials, trialPayer: trialPayer(config, db.users),
     // D1 §6.1 step 2 — the Paddle subscription ledger, so `source:'paddle'` can
     // actually be reached. The SAME BillingRepo instance the webhook ingress
     // writes through (wired below): the webhook is the only writer and this is
@@ -367,6 +370,7 @@ export async function startServer(config: ServerConfig, overrides: BootstrapOver
     // 🔴 The metering cycle has ONE author. The meters (inside nodeRuntime) and
     // the guard (below) both take their bucket from BillingService.
     periodKeyFor: (userId, atMs) => billing.usagePeriodKey(userId, atMs),
+    noteTokensSent: makeAccountSentAlert((userId) => billing.effectiveLimits(userId)),
     ...(overrides.now ? { now: overrides.now } : {}),
     ...(overrides.setIntervalFn ? { setIntervalFn: overrides.setIntervalFn } : {}),
     ...(overrides.clearIntervalFn ? { clearIntervalFn: overrides.clearIntervalFn } : {}),
@@ -383,7 +387,7 @@ export async function startServer(config: ServerConfig, overrides: BootstrapOver
   // D1 §6.1-bis — the guard asks for the NUMBERS, not for a tier it would then
   // look up itself. Same reason as the registry above: an exempt account has no
   // `Plan` that expresses its exemption, so a guard re-deriving limits from
-  // `effectivePlan` would enforce free's 20 minutes on the one account the flag
+  // `effectivePlan` would enforce free's minutes on the one account the flag
   // exists to leave alone.
   const quotaGuard = nodeRuntime.wrapQuota(makeQuotaGuard(
     db.usage,
@@ -764,6 +768,7 @@ export async function startServer(config: ServerConfig, overrides: BootstrapOver
     retention, statusProbes, latencyReader, closeSocket, audioRegistry, httpServer, db,
     growthReaper: sweeps.growthReaper,
     recoveryPrune: sweeps.recoveryPrune, anonCleanup: sweeps.anonCleanup, // cards PR-2 / M4-01
+    ...(sweeps.freeUsageAlert ? { freeUsageAlert: sweeps.freeUsageAlert } : {}),
     ...(sweeps.serviceRefunds ? { serviceRefunds: sweeps.serviceRefunds } : {}),
     ...(sweeps.forwardLedgerPrune ? { forwardLedgerPrune: sweeps.forwardLedgerPrune } : {}),
     ...(outboxDrainer ? { outboxDrainer } : {}),

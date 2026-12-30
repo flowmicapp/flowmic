@@ -72,16 +72,16 @@ const String _srv = '../server-core/src';
 /// the ack), or that the phone raises itself into the same failure frame.
 const List<_ComposeCode> _composePathCodes = <_ComposeCode>[
   _ComposeCode('AUTH_TOKEN_INVALID', _Face.arm,
-      'socket/handlers/compose.handler.ts:128', '$_srv/socket/handlers/compose.handler.ts'),
+      'socket/handlers/compose.handler.ts:138', '$_srv/socket/handlers/compose.handler.ts'),
   _ComposeCode('LLM_INVALID_MODEL', _Face.arm,
-      'socket/handlers/compose.handler.ts:137 · compose/llm-config.ts:56,77,80,83,217,220',
+      'socket/handlers/compose.handler.ts:147 · compose/llm-config.ts:56,77,80,83,217,220',
       '$_srv/socket/handlers/compose.handler.ts'),
   _ComposeCode('WEB_EVENT_NOT_ALLOWED', _Face.arm,
-      'socket/handlers/compose.handler.ts:174', '$_srv/socket/handlers/compose.handler.ts'),
+      'socket/handlers/compose.handler.ts:200', '$_srv/socket/handlers/compose.handler.ts'),
   _ComposeCode('EMAIL_VERIFY_GRACE_EXPIRED', _Face.arm,
       'auth/verification-grace.ts:293', '$_srv/auth/verification-grace.ts'),
   _ComposeCode('QUOTA_EXCEEDED', _Face.arm,
-      'billing/quota-guard.ts:130', '$_srv/billing/quota-guard.ts'),
+      'billing/quota-guard.ts:141', '$_srv/billing/quota-guard.ts'),
   _ComposeCode('COMPOSE_OUTPUT_REJECTED', _Face.arm,
       'compose/llm/anthropic.ts:187 · compose/llm/openai-compatible.ts (the finish_reason yield)', '$_srv/compose/llm/anthropic.ts'),
   _ComposeCode('LLM_AUTH_FAIL', _Face.arm,
@@ -150,7 +150,8 @@ Future<List<String>> _bannerTexts(
 void main() {
   // rc-phone-fixes: a failed run also leaves its code on the row, and the row asks
   // this set whether the code is a compose code (chat_row_reason.dart
-  // `_composeOutcomeOfRow`). Same list, so a new compose code cannot print raw there.
+  // `_phoneCodeNoteFor`, through `AiComposeOutcome.fromRowReason`). Same list, so a new
+  // compose code cannot print raw there.
   test('the row recognises every code the compose path can send', () {
     expect(kComposePathFailureCodes, <String>{
       ..._composePathCodes.map((_ComposeCode c) => c.code),
@@ -220,65 +221,99 @@ void main() {
     }
   });
 
+  // owner 2026-12-28: the limit on AI processing is a silent safety limit against
+  // abuse. The rare person it stops is told what stopped and where to write; the
+  // sentence names no amount and no plan, because neither is what happened to them.
+  // (The same code also stops a visitor of the website trial. The relay then says which
+  // limit it was and he reads another sentence: trial_limit_sentence_test.dart.)
+  group('QUOTA_EXCEEDED on the compose path: the safety limit, in every language', () {
+    final RegExp planWords = RegExp(
+      r'quota|allowance|upgrade|plan\b|cycle|month|额度|額度|升级|升級|套餐|周期|週期|本月|'
+      r'クォータ|利用枠|アップグレード|プラン|サイクル|할당량|(?<!안전 )한도|업그레이드|요금제|주기|'
+      r'kontingent|guthaben|upgrade|tarif|zeitraum|quota|forfait|cycle|cuota|plan\b|ciclo|'
+      r'квот|лимит токен|тариф|период',
+      caseSensitive: false,
+    );
+    for (final AppLocale locale in AppLocale.values) {
+      test(locale.name, () {
+        final String own = AppStrings.of(locale).aiErrorCode('QUOTA_EXCEEDED');
+        expect('support@flowmic.app'.allMatches(own), hasLength(1), reason: own);
+        expect(own, isNot(matches(RegExp(r'\d'))), reason: 'no number: $own');
+        expect(planWords.hasMatch(own), isFalse, reason: 'not a quota sentence: $own');
+      });
+    }
+    test('the word list is not blind: the sentence this replaced trips it', () {
+      for (final String old in <String>[
+        'AI quota used up for the current cycle',
+        '当前周期 AI 额度已用完',
+      ]) {
+        expect(planWords.hasMatch(old), isTrue, reason: old);
+      }
+    });
+  });
+
   // The WEB_EVENT_NOT_ALLOWED reason is a clause embedded in THREE frames
   // (typed run, spoken utterance, record-only utterance). The group above
   // renders the first two; this one renders all three in every locale at the
   // narrowest phone width (360dp) and a 1.3 text scale, and reads the laid-out
   // paragraph (not `Text.data`) so "the person can read the whole sentence" is
   // an assertion on the rendered result.
-  group('the website-voice reason, three frames, 360dp at text scale 1.3', () {
-    for (final AppLocale locale in AppLocale.values) {
-      final AppStrings s = AppStrings.of(locale);
-      final Map<String, ({bool spoken, bool neverSent})> frames =
-          <String, ({bool spoken, bool neverSent})>{
-        'typed run': (spoken: false, neverSent: false),
-        'spoken utterance': (spoken: true, neverSent: false),
-        'record-only utterance': (spoken: true, neverSent: true),
-      };
-      frames.forEach((String frame, ({bool spoken, bool neverSent}) f) {
-        testWidgets('$locale · $frame · the real sentence fits, unclipped',
-            (WidgetTester tester) async {
-          tester.view.physicalSize = const Size(360, 900);
-          tester.view.devicePixelRatio = 1.0;
-          addTearDown(tester.view.resetPhysicalSize);
-          addTearDown(tester.view.resetDevicePixelRatio);
+  // QUOTA_EXCEEDED (the safety limit, with an address in it) is the other long one.
+  for (final String code in <String>['WEB_EVENT_NOT_ALLOWED', 'QUOTA_EXCEEDED']) {
+    group('$code, three frames, 360dp at text scale 1.3', () {
+      for (final AppLocale locale in AppLocale.values) {
+        final AppStrings s = AppStrings.of(locale);
+        final Map<String, ({bool spoken, bool neverSent})> frames =
+            <String, ({bool spoken, bool neverSent})>{
+          'typed run': (spoken: false, neverSent: false),
+          'spoken utterance': (spoken: true, neverSent: false),
+          'record-only utterance': (spoken: true, neverSent: true),
+        };
+        frames.forEach((String frame, ({bool spoken, bool neverSent}) f) {
+          testWidgets('$locale · $frame · the real sentence fits, unclipped',
+              (WidgetTester tester) async {
+            tester.view.physicalSize = const Size(360, 900);
+            tester.view.devicePixelRatio = 1.0;
+            addTearDown(tester.view.resetPhysicalSize);
+            addTearDown(tester.view.resetDevicePixelRatio);
 
-          final String own = s.aiErrorCode('WEB_EVENT_NOT_ALLOWED');
-          final BannerQueue q = buildChatBanners(
-            connection: ConnectionState.connected,
-            autoStopped: false,
-            strings: s,
-            aiFailure: f.spoken ? null : _outcome('WEB_EVENT_NOT_ALLOWED'),
-            utteranceFailure: f.spoken ? _outcome('WEB_EVENT_NOT_ALLOWED') : null,
-            utteranceFailureNeverSent: f.neverSent,
-          );
-          await tester.pumpWidget(
-            MaterialApp(
-              home: MediaQuery(
-                data: const MediaQueryData(
-                  size: Size(360, 900),
-                  textScaler: TextScaler.linear(1.3),
+            final String own = s.aiErrorCode(code);
+            final BannerQueue q = buildChatBanners(
+              connection: ConnectionState.connected,
+              autoStopped: false,
+              strings: s,
+              aiFailure: f.spoken ? null : _outcome(code),
+              utteranceFailure: f.spoken ? _outcome(code) : null,
+              utteranceFailureNeverSent: f.neverSent,
+            );
+            await tester.pumpWidget(
+              MaterialApp(
+                home: MediaQuery(
+                  data: const MediaQueryData(
+                    size: Size(360, 900),
+                    textScaler: TextScaler.linear(1.3),
+                  ),
+                  child: Scaffold(body: BannerSlot(queue: q, strings: s)),
                 ),
-                child: Scaffold(body: BannerSlot(queue: q, strings: s)),
               ),
-            ),
-          );
-          expect(tester.takeException(), isNull,
-              reason: 'no overflow / layout exception at 360dp × 1.3');
+            );
+            expect(tester.takeException(), isNull,
+                reason: 'no overflow / layout exception at 360dp × 1.3');
 
-          final Finder banner = find.byWidgetPredicate(
-              (Widget w) => w is Text && (w.data ?? '').contains(own));
-          expect(banner, findsOneWidget,
-              reason: '$locale · $frame: the banner must carry "$own"');
-          final RenderParagraph rp = tester.renderObject<RenderParagraph>(banner);
-          expect(rp.didExceedMaxLines, isFalse, reason: 'the sentence must not be cut');
-          expect(rp.size.width, lessThanOrEqualTo(360.0),
-              reason: 'the paragraph must sit inside the 360dp screen');
-          expect(tester.getRect(find.byType(BannerSlot)).right, lessThanOrEqualTo(360.0));
+            final Finder banner = find.byWidgetPredicate(
+                (Widget w) => w is Text && (w.data ?? '').contains(own));
+            expect(banner, findsOneWidget,
+                reason: '$locale · $frame: the banner must carry "$own"');
+            final RenderParagraph rp = tester.renderObject<RenderParagraph>(banner);
+            expect(rp.didExceedMaxLines, isFalse, reason: 'the sentence must not be cut');
+            expect(rp.size.width, lessThanOrEqualTo(360.0),
+                reason: 'the paragraph must sit inside the 360dp screen');
+            expect(tester.getRect(find.byType(BannerSlot)).right, lessThanOrEqualTo(360.0));
+          });
         });
-      });
-    }
-  });
+      }
+    });
+  }
 
   group('every compose-path code has an answer', () {
     for (final _ComposeCode row in _composePathCodes) {

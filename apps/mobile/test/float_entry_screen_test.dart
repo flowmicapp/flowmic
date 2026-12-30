@@ -3,229 +3,18 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:flowmic/generated/flowmic_events.g.dart';
-import 'package:flowmic/src/audio/audio_capture.dart';
-import 'package:flowmic/src/destination/destination_controller.dart';
 import 'package:flowmic/src/float/float_bubble_channel.dart';
-import 'package:flowmic/src/float/float_lifecycle_coordinator.dart';
-import 'package:flowmic/src/float/float_surface.dart';
-import 'package:flowmic/src/permission/os_permission.dart';
-import 'package:flowmic/src/ptt/mic_permission.dart';
 import 'package:flowmic/src/ptt/ptt_session.dart';
 import 'package:flowmic/src/session/chat_controller.dart';
 import 'package:flowmic/src/settings/app_settings.dart';
 import 'package:flowmic/src/settings/app_strings.dart';
-import 'package:flowmic/src/settings/local_prefs.dart';
 import 'package:flowmic/src/signaling/socket_core.dart';
-import 'package:flowmic/src/signaling/state_machine.dart';
-import 'package:flowmic/src/signaling/wire_payloads.dart' show PairEntry;
-import 'package:flowmic/src/timeline/timeline_store.dart';
-import 'package:flowmic/src/timeline/timeline_sync.dart';
 import 'package:flowmic/src/ui/app_lifecycle_bridge.dart';
 import 'package:flowmic/src/ui/chat_flow_page.dart';
 
-import 'support/article_rig.dart' show SessionOwnerProbe;
-import 'support/di.dart';
-import 'support/fakes.dart';
-import 'support/mic_permission_fakes.dart';
-
-class _ScreenFakeFloatPlatform extends FloatBubblePlatform {
-  _ScreenFakeFloatPlatform(this.caps);
-
-  FloatCapabilities caps;
-  int openOverlaySettingsCalls = 0;
-  int startCalls = 0;
-  int stopCalls = 0;
-  Completer<FloatCapabilities>? capabilitiesCompleter;
-  final StreamController<FloatBubbleEvent> _events =
-      StreamController<FloatBubbleEvent>.broadcast();
-
-  @override
-  Stream<FloatBubbleEvent> get events => _events.stream;
-
-  @override
-  Future<FloatCapabilities> capabilities() async {
-    final Completer<FloatCapabilities>? c = capabilitiesCompleter;
-    if (c != null) return c.future;
-    return caps;
-  }
-
-  @override
-  Future<void> openOverlaySettings() async {
-    openOverlaySettingsCalls++;
-  }
-
-  @override
-  Future<FloatStartResult> start(FloatStartConfig config) async {
-    startCalls++;
-    return const FloatStartResult.ok();
-  }
-
-  @override
-  Future<void> stop() async {
-    stopCalls++;
-  }
-
-  @override
-  Future<void> render(FloatRenderState state) async {}
-
-  @override
-  Future<void> dispose() async {
-    await _events.close();
-  }
-}
-
-class _GrantedNotifPort implements OsPermissionPort {
-  @override
-  Future<OsPermissionProbe> status() async => OsPermissionProbe.granted;
-
-  @override
-  Future<OsPermissionProbe> request() async => OsPermissionProbe.granted;
-
-  @override
-  Future<void> openSettings() async {}
-}
-
-class _ScreenRig {
-  _ScreenRig._({
-    required this.appSettings,
-    required this.platform,
-    required this.micPort,
-    required this.transport,
-    required this.session,
-    required this.store,
-    required this.controller,
-    required this.surface,
-    required this.coordinator,
-  });
-
-  static Future<_ScreenRig> create({
-    required FloatCapabilities caps,
-    Duration sessionLostAfter = ChatController.kSessionLostAfter,
-    bool pairSession = false,
-  }) async {
-    SharedPreferences.setMockInitialValues(<String, Object>{});
-    final SharedPreferences prefs = await SharedPreferences.getInstance();
-    final AppSettingsController appSettings = AppSettingsController(prefs: prefs);
-    appSettings.setLocale(AppLocale.en);
-
-    final FakeMicPermissionPort micPort = FakeMicPermissionPort(
-      MicPermissionProbe.granted,
-    );
-    final FakeSocketTransport transport = FakeSocketTransport();
-    final PttSession session = newTestSession(
-      transport: transport,
-      audio: AudioCapture(recorder: FakeAudioRecorder()),
-      stateMachine: FlowmicStateMachine(justDoneDuration: Duration.zero),
-      micPermission: MicPermissionFlow(
-        port: micPort,
-        asked: InMemoryMicAskedStore(),
-      ),
-    );
-    if (pairSession) {
-      transport.connectSucceeds = true;
-      transport.ackQueue.add(<String, Object?>{
-        'token': 'tok-float-screen-00000000000000000',
-        'pc_name': 'Study PC',
-        'pc_instance_id': 'inst-screen-1',
-      });
-      await session.pair(
-        PairEntry.parse('1234'),
-        endpoint: 'ws://192.0.2.5:41879',
-      );
-      transport.connectSucceeds = false;
-    } else {
-      giveSessionAPairedIdentity(session);
-    }
-    final TimelineStore store = newTestStore(owner: SessionOwnerProbe(session));
-    final ChatController controller = ChatController(
-      outboxStore: newTestOutboxStore(),
-      outboxBlobs: newTestOutboxBlobs(),
-      session: session,
-      store: store,
-      destination: DestinationController(),
-      syncGate: TimelineSyncGate(transport: transport),
-      localPrefs: InMemoryLocalPrefs(),
-      appSettings: appSettings,
-      sessionLostAfter: sessionLostAfter,
-    );
-    final _ScreenFakeFloatPlatform platform = _ScreenFakeFloatPlatform(caps);
-    final FloatSurface surface = FloatSurface(
-      controller: controller,
-      platform: platform,
-      notificationPermission: _GrantedNotifPort(),
-    );
-    late final _ScreenRig rig;
-    final FloatLifecycleCoordinator coordinator = FloatLifecycleCoordinator(
-      pauseCapture: session.pauseCapture,
-      resumeCapture: () async {
-        final Completer<void>? gate = rig.resumeCaptureGate;
-        if (gate != null) await gate.future;
-        await session.resumeCapture();
-      },
-      onForegroundResumed: surface.onAppResumed,
-    )..bindFloatSurface(surface);
-    transport.pushStatus(SocketStatus.connected);
-    await pumpEventQueue();
-    rig = _ScreenRig._(
-      appSettings: appSettings,
-      platform: platform,
-      micPort: micPort,
-      transport: transport,
-      session: session,
-      store: store,
-      controller: controller,
-      surface: surface,
-      coordinator: coordinator,
-    );
-    return rig;
-  }
-
-  final AppSettingsController appSettings;
-  final _ScreenFakeFloatPlatform platform;
-  final FakeMicPermissionPort micPort;
-  final FakeSocketTransport transport;
-  final PttSession session;
-  final TimelineStore store;
-  final ChatController controller;
-  final FloatSurface surface;
-  final FloatLifecycleCoordinator coordinator;
-  Completer<void>? resumeCaptureGate;
-
-  Future<void> dispose() async {
-    coordinator.dispose();
-    surface.dispose();
-    await platform.dispose();
-    await controller.dispose();
-    store.dispose();
-    await session.dispose();
-    await transport.close();
-    appSettings.dispose();
-  }
-}
-
-Future<void> _mountChatScreen(WidgetTester tester, _ScreenRig rig) async {
-  tester.view.physicalSize = const Size(800, 2400);
-  tester.view.devicePixelRatio = 1.0;
-  addTearDown(tester.view.reset);
-  await tester.pumpWidget(
-    AppLifecycleBridge(
-      onBackground: rig.coordinator.onAppBackground,
-      onForeground: rig.coordinator.onAppForeground,
-      child: MaterialApp(
-        home: ChatFlowPage(
-          controller: rig.controller,
-          appSettings: rig.appSettings,
-          floatSurface: rig.surface,
-        ),
-      ),
-    ),
-  );
-  await tester.runAsync(() => pumpEventQueue());
-  await tester.pump();
-}
+import 'support/float_screen_rig.dart';
 
 void main() {
   const ValueKey<String> floatButtonKey = ValueKey<String>('chat.floatBubble');
@@ -233,13 +22,13 @@ void main() {
 
   testWidgets('float entry button is absent when overlaySupported is false',
       (WidgetTester tester) async {
-    late _ScreenRig rig;
+    late FloatScreenRig rig;
     await tester.runAsync(() async {
-      rig = await _ScreenRig.create(caps: const FloatCapabilities.unsupported());
+      rig = await FloatScreenRig.create(caps: const FloatCapabilities.unsupported());
     });
     addTearDown(() => tester.runAsync(rig.dispose));
 
-    await _mountChatScreen(tester, rig);
+    await mountFloatChatScreen(tester, rig);
 
     // Tall surface builds the entire header; assert zero matching widgets.
     expect(find.byKey(const ValueKey<String>('chat.settings')), findsOneWidget);
@@ -253,9 +42,9 @@ void main() {
   testWidgets(
     'float entry button follows PTT usability, opens settings & shows refusal on missing overlay, auto-continues on resume, and exits on second tap',
     (WidgetTester tester) async {
-      late _ScreenRig rig;
+      late FloatScreenRig rig;
       await tester.runAsync(() async {
-        rig = await _ScreenRig.create(
+        rig = await FloatScreenRig.create(
           caps: const FloatCapabilities(
             sdkInt: 34,
             overlaySupported: true,
@@ -267,7 +56,7 @@ void main() {
       });
       addTearDown(() => tester.runAsync(rig.dispose));
 
-      await _mountChatScreen(tester, rig);
+      await mountFloatChatScreen(tester, rig);
 
       // Present and enabled while connected (canPtt == true).
       expect(find.byKey(floatButtonKey), findsOneWidget);
@@ -352,9 +141,9 @@ void main() {
   testWidgets(
     'returning from overlay settings without granting shows refusal notice and double tap while entering shows no stale refusal',
     (WidgetTester tester) async {
-      late _ScreenRig rig;
+      late FloatScreenRig rig;
       await tester.runAsync(() async {
-        rig = await _ScreenRig.create(
+        rig = await FloatScreenRig.create(
           caps: const FloatCapabilities(
             sdkInt: 34,
             overlaySupported: true,
@@ -366,7 +155,7 @@ void main() {
       });
       addTearDown(() => tester.runAsync(rig.dispose));
 
-      await _mountChatScreen(tester, rig);
+      await mountFloatChatScreen(tester, rig);
 
       // 1. Tap with overlay missing -> opens settings + initial toast.
       await tester.runAsync(() async {
@@ -474,9 +263,9 @@ void main() {
   testWidgets(
     'D8: float entry button is disabled during a long recording on mounted ChatFlowPage',
     (WidgetTester tester) async {
-      late _ScreenRig rig;
+      late FloatScreenRig rig;
       await tester.runAsync(() async {
-        rig = await _ScreenRig.create(
+        rig = await FloatScreenRig.create(
           caps: const FloatCapabilities(
             sdkInt: 34,
             overlaySupported: true,
@@ -488,7 +277,7 @@ void main() {
       });
       addTearDown(() => tester.runAsync(rig.dispose));
 
-      await _mountChatScreen(tester, rig);
+      await mountFloatChatScreen(tester, rig);
       expect(tester.widget<InkWell>(find.byKey(floatButtonKey)).onTap, isNotNull);
 
       await tester.runAsync(() async {
@@ -531,9 +320,9 @@ void main() {
   testWidgets(
     'D6: returning from overlay settings after ChatFlowPage is disposed or disconnected does not start bubble',
     (WidgetTester tester) async {
-      late _ScreenRig rig;
+      late FloatScreenRig rig;
       await tester.runAsync(() async {
-        rig = await _ScreenRig.create(
+        rig = await FloatScreenRig.create(
           caps: const FloatCapabilities(
             sdkInt: 34,
             overlaySupported: true,
@@ -625,9 +414,9 @@ void main() {
   testWidgets(
     'D1 (screen): ChatFlowPage stays mounted on sessionLost while bubble is active and pays exit when bubble closes',
     (WidgetTester tester) async {
-      late _ScreenRig rig;
+      late FloatScreenRig rig;
       await tester.runAsync(() async {
-        rig = await _ScreenRig.create(
+        rig = await FloatScreenRig.create(
           caps: const FloatCapabilities(
             sdkInt: 34,
             overlaySupported: true,

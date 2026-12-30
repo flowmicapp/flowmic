@@ -1,7 +1,9 @@
 // VERBATIM main 547fb222c apps/server-core/src/stt/stt-polish-guard.ts (fourth review, full proof).
 // Main's polish check, frozen: a line with no licensed term unit is accepted only if
-// this accepts it too (stt-polish-guard.ts checkMeaningPreserved). Only import paths
-// differ; test/stt-polish-guard-main-frozen.test.ts undoes them and checks the hash.
+// this accepts it too (stt-polish-guard.ts checkMeaningPreserved). Only import paths and
+// the "CHEAP" stretches differ; test/stt-polish-guard-main-frozen.test.ts undoes them and checks the hash.
+import { editOps, OP_DEL, OP_EQ, OP_SUB } from '../stt-char-diff'; // CHEAP import
+import { firstAround, kept } from '../stt-guard-look-back'; // CHEAP import
 // SPEC-REF:
 //   docs/rebuild/06-STT-ENGINE-LAYER.md §5 (final pipeline last stage — the
 //     opt-in polish's meaning-preservation guard is what keeps it from degrading
@@ -254,34 +256,24 @@ interface DiffResult { distance: number; hunks: DiffHunk[] }
 export function diffChars(a: string, b: string, onHunk?: (h: DiffHunk, rawStart: number, polStart: number) => void): DiffResult {
   const A = [...a];
   const B = [...b];
-  const n = A.length;
-  const m = B.length;
-  const dp: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0));
-  for (let i = 0; i <= n; i++) dp[i]![0] = i;
-  for (let j = 0; j <= m; j++) dp[0]![j] = j;
-  for (let i = 1; i <= n; i++) {
-    for (let j = 1; j <= m; j++) {
-      if (A[i - 1] === B[j - 1]) dp[i]![j] = dp[i - 1]![j - 1]!;
-      else dp[i]![j] = 1 + Math.min(dp[i - 1]![j - 1]!, dp[i - 1]![j]!, dp[i]![j - 1]!);
-    }
-  }
-
+// CHEAP
   type Op = { op: 'eq' | 'sub' | 'del' | 'ins'; a?: string; b?: string };
   const ops: Op[] = [];
-  let i = n;
-  let j = m;
-  while (i > 0 || j > 0) {
-    if (i > 0 && j > 0 && A[i - 1] === B[j - 1] && dp[i]![j] === dp[i - 1]![j - 1]) {
-      ops.push({ op: 'eq', a: A[i - 1], b: B[j - 1] }); i -= 1; j -= 1;
-    } else if (i > 0 && j > 0 && dp[i]![j] === dp[i - 1]![j - 1]! + 1) {
-      ops.push({ op: 'sub', a: A[i - 1], b: B[j - 1] }); i -= 1; j -= 1;
-    } else if (i > 0 && dp[i]![j] === dp[i - 1]![j]! + 1) {
-      ops.push({ op: 'del', a: A[i - 1] }); i -= 1;
-    } else {
-      ops.push({ op: 'ins', b: B[j - 1] }); j -= 1;
-    }
+  let distance = 0;
+  // A shared ending is taken character by character by the walk below in any case. A shared beginning is not.
+  let suf = 0;
+  while (suf < A.length && suf < B.length && A[A.length - 1 - suf] === B[B.length - 1 - suf]) suf += 1;
+  let i = 0;
+  let j = 0;
+  for (const op of editOps(A, B, 0, A.length - suf, B.length - suf)) {
+    if (op !== OP_EQ) distance += 1;
+    if (op === OP_EQ) ops.push({ op: 'eq', a: A[i++], b: B[j++] });
+    else if (op === OP_SUB) ops.push({ op: 'sub', a: A[i++], b: B[j++] });
+    else if (op === OP_DEL) ops.push({ op: 'del', a: A[i++] });
+    else ops.push({ op: 'ins', b: B[j++] });
   }
-  ops.reverse();
+  while (i < A.length) ops.push({ op: 'eq', a: A[i++], b: B[j++] });
+// CHEAP end
 
   const hunks: DiffHunk[] = [];
   let curRaw = '';
@@ -303,7 +295,9 @@ export function diffChars(a: string, b: string, onHunk?: (h: DiffHunk, rawStart:
   }
   if (inHunk) { hunks.push({ rawText: curRaw, polText: curPol }); onHunk?.(hunks[hunks.length - 1]!, rawStart, polStart); }
 
-  return { distance: dp[n]![m]!, hunks };
+// CHEAP
+  return { distance, hunks };
+// CHEAP end
 }
 
 /**
@@ -683,16 +677,21 @@ function checkReading(
   // ("does not count against the §3.1 cardinality budget"); the distance and
   // length bounds already honoured it, the open-class count did not.
   const spans = introducedTermSpans(rawText, polishedText, known);
+// CHEAP
+  const spanAround = firstAround(spans);
   const termsUsed = new Set<number>();
+  const stripped = kept(stripClosedClassAndPunct); // the same comma may have come in a thousand times
+// CHEAP end
   let openClassDelta = 0;
   hunks.forEach((h, k) => {
     const start = polStarts[k] ?? -1;
-    const span = spans.findIndex(([s, e]) => start >= s && start + h.polText.length <= e);
+// CHEAP
+    const span = spanAround(start, start + h.polText.length);
+// CHEAP end
     if (span >= 0) { termsUsed.add(span); return; }
-    openClassDelta += openClassTokenDelta(
-      stripClosedClassAndPunct(h.rawText),
-      stripClosedClassAndPunct(h.polText),
-    );
+// CHEAP
+    openClassDelta += openClassTokenDelta(stripped(h.rawText), stripped(h.polText));
+// CHEAP end
   });
   openClassDelta += termsUsed.size;
   // ML-1 review F4: the same discount on the open-class count — number words

@@ -157,7 +157,6 @@ Future<void> showConnectionDiagnostics(
                 _UploadDiagnosticsButton(
                   strings: strings,
                   endpoint: endpoint,
-                  device: device,
                   // Same token the socket / image upload already dial with
                   // (`ReconnectCoordinator.token`). Null/empty is fine — the
                   // upload still goes; the PC just marks it unverified.
@@ -181,14 +180,12 @@ class _UploadDiagnosticsButton extends StatefulWidget {
   const _UploadDiagnosticsButton({
     required this.strings,
     required this.endpoint,
-    required this.device,
     required this.token,
     required this.pin,
   });
 
   final AppStrings strings;
   final String? endpoint;
-  final String device;
   final String? token;
   final String? pin;
 
@@ -205,7 +202,6 @@ class _UploadDiagnosticsButtonState extends State<_UploadDiagnosticsButton> {
     setState(() => _busy = true);
     final DiagUploadResult r = await uploadDiagnostics(
       endpoint: widget.endpoint,
-      deviceLabel: widget.device.isEmpty ? 'phone' : widget.device,
       token: widget.token,
       pin: widget.pin,
     );

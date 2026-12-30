@@ -284,7 +284,8 @@ describe('§3 state criteria — decided, not guessed', () => {
     // `bytes_done`: this file is a manifest file, so the two agree here, and
     // the case that separates them (a stray file in the pack folder) is pinned
     // in stt-model-delete.test.ts where a stray file is actually staged.
-    expect(s.disk_bytes).toBe(body.length);
+    // The note that they were checked (06 §3.1 ⑫) is on the disk too.
+    expect(s.disk_bytes).toBe(body.length + statSync(join(dir, '.checked.json')).size);
     // §3's 「不许合并」: `ready` answers 「are the files right」 and NOTHING here
     // may answer 「will the recogniser open」 — a missing DLL or the wrong CPU
     // architecture is true of a model whose bytes are perfect, and the two
@@ -462,7 +463,7 @@ describe('§3 failed carries a reason the interface can act on', () => {
     const c = new SherpaModelController(dir, {
       files: [{ path: 'model.bin', size: body.length, sha256: sha(body) }],
       sources: sourcesOf(f),
-      tarballUrl: `${f.base}/archive.tar.bz2`,
+      archive: { url: `${f.base}/archive.tar.bz2`, root: 'archive' },
     });
     await c.start();
     expect(await until(async () => (await c.snapshot()).state === 'failed')).toBe(true);
@@ -483,7 +484,7 @@ describe('§3 failed carries a reason the interface can act on', () => {
     const c = new SherpaModelController(tempDir('bad'), {
       files: [{ path: 'model.bin', size: body.length, sha256: sha(body) }],
       sources: sourcesOf(f),
-      tarballUrl: `${f.base}/archive.tar.bz2`,
+      archive: { url: `${f.base}/archive.tar.bz2`, root: 'archive' },
     });
     await c.start();
     expect(await until(async () => (await c.snapshot()).state === 'failed')).toBe(true);
@@ -509,7 +510,7 @@ describe('§3 failed carries a reason the interface can act on', () => {
     const files: ModelFile[] = [{ path: 'model.bin', size: good.length, sha256: sha(good) }];
     const dead = await serve({}, { status: 503 });
     const dir = tempDir('retry');
-    const c1 = new SherpaModelController(dir, { files, sources: sourcesOf(dead), tarballUrl: `${dead.base}/a.tar.bz2` });
+    const c1 = new SherpaModelController(dir, { files, sources: sourcesOf(dead), archive: { url: `${dead.base}/a.tar.bz2`, root: 'a' } });
     await c1.start();
     expect(await until(async () => (await c1.snapshot()).state === 'failed')).toBe(true);
 

@@ -27,8 +27,9 @@ import {
 } from '../../lib/probe-client';
 import { modelStore } from '../../lib/model-client';
 import { BUILTIN_STT_ENGINE_ID, baseSpokenLang, readyPackForLang } from '../../lib/model-status';
-import { endonymFor, FALLBACK_LANG, spokenLangCodes } from '../../lib/spoken-langs';
+import { endonymFor, FALLBACK_LANG, spokenLangCodes, statedLanguageName } from '../../lib/spoken-langs';
 import { focusLocalModelCard } from '../../lib/model-card-focus';
+import { modelOfferFor } from '../../lib/model-offer';
 
 // Preset id currently backing each routing row (best-effort match by endpoint).
 function presetIdFor(index: number): string {
@@ -145,6 +146,11 @@ function localPack(language: string): { ready: boolean; modelId: string } | null
   if (modelStore.status === null) return null;
   const entry = readyPackForLang(modelStore.status, language);
   return entry === null ? { ready: false, modelId: '' } : { ready: true, modelId: entry.model_id };
+}
+/** LANG-MATCH: we have no model that is good enough for this row's language, so
+ *  「download one」 would be the wrong advice. */
+function noGoodModel(language: string): boolean {
+  return modelOfferFor(modelStore.status, language)?.kind === 'no-model';
 }
 function isBuiltin(index: number): boolean {
   return model.routings[index]?.engine_id === BUILTIN_STT_ENGINE_ID;
@@ -306,6 +312,9 @@ onBeforeUnmount(() => watcher?.disconnect());
                 <template v-else-if="isBuiltin(i) && localPack(r.language)">
                   <span v-if="localPack(r.language)!.ready" class="good">
                     {{ SETTINGS_MSG.sttModelReady(localPack(r.language)!.modelId) }}
+                  </span>
+                  <span v-else-if="noGoodModel(r.language)" class="bad">
+                    {{ SETTINGS_MSG.modelOfferNone(statedLanguageName(baseSpokenLang(r.language))) }}
                   </span>
                   <span v-else class="bad">
                     {{ S.stt_model_missing }}

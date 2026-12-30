@@ -15,26 +15,9 @@
 // Paddle and deducted from our balance. A dated confirmation naming the end of
 // service is the artefact that stops that conversation happening.
 //
-// ── LANGUAGE: ENGLISH, LIKE EVERY OTHER MAIL THIS REPO SENDS ───────────────
-// ⚠️ AND NOT FOR THE REASON THE SIBLING FILE GIVES. `email-verification-mailer.ts`
-// argues English-only from 「the account row has no language column, so any
-// translation would be a guess rendered as a fact」. That was true once and is
-// not now: `users.locale` exists (db/schema.ts) and `UserRecord.locale` carries
-// it. Left uncorrected it would be cited as a reason by the next person, so it
-// is corrected here rather than repeated — anti-façade ④, a claim about another
-// part of the system whose truth changed while the sentence did not.
-//
-// The REAL reasons, which do hold:
-//   · every mail this product sends today is English, and one localized message
-//     in an otherwise English channel is not 「better」, it is two answers to
-//     「what language does FlowMic write to me in」;
-//   · owner's English-first ruling (2026-08-15) points the same way for anything
-//     outward-facing;
-//   · nine-locale mail templates are a real surface with a real maintenance
-//     cost, and adding one on the way past — as a side effect of a cancellation
-//     route — is how a surface arrives that nobody decided to own.
-// ⇒ if this product ever does localize its mail, it is one card covering all of
-//   them, not this file quietly going first.
+// ── LANGUAGE: ENGLISH ONLY ─────────────────────────────────────────────────
+// Every mail is written in English and in no other language, whoever it goes to:
+// docs/decisions/2026-12-29-owner-emails-english-only.md.
 //
 // No HTML part and no greeting by name, both copied from the siblings and for
 // their mechanical reasons: an HTML mail is the shape phishing filters are tuned

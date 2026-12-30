@@ -1,6 +1,6 @@
 {
   "name": "flowmic",
-  "version": "0.5.13",
+  "version": "0.5.17",
   "private": true,
   "description": "FlowMic — speak on your phone, type on your PC. Open-source cross-device voice input.",
   "license": "AGPL-3.0-only",
@@ -30,7 +30,7 @@
     "verify:protocol-tests": "pnpm --filter @flowmic/protocol --fail-if-no-match test",
     "verify:i18n-web-tests": "pnpm --filter @flowmic/i18n-web --fail-if-no-match test",
     "verify:desktop-tests": "pnpm --filter @flowmic/desktop --fail-if-no-match test",
-    "verify:linux-copy-render": "node scripts/linux-copy-render.mjs",
+    "verify:linux-copy-render": "node scripts/linux-copy-render.mjs && node scripts/devices-signout-render.mjs",
     "verify:server-tests": "pnpm --filter @flowmic/server-core --fail-if-no-match test",
     "verify:server-tests:production-node": "node verify/server-tests-production-node.mjs",
     "verify:mobile-analyze": "make -C apps/mobile analyze",

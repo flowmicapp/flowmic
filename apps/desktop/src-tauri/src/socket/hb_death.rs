@@ -18,6 +18,9 @@
 // the `"close"` handler already performs, then asks the shell to empty the slot
 // and `ensure_dialed` so a NEW session's `"open"` is the one room-entering
 // author. Deliberate teardowns (`Pairing::is_closing`) keep today's Suppress.
+// Since NR-442 our copy of the library reports that end through `error`, so
+// `lifecycle::wire_error` hears it first and at once; this verdict is what is left
+// for an engine that dies without either.
 //
 // This module is the DECISION. The pump owns the tick; the shell owns Drop +
 // redial. No second `pc:register` / `pc:reconnect` emitter lives here.

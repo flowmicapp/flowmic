@@ -484,7 +484,7 @@ fn an_empty_final_after_audio_stop_releases_within_one_tick() {
     assert_eq!(tray_state_zh(true, true, 1, rec).0, "recording", "still holding");
 
     // Let go: audio:stop, then the engine's utterance-closing final with no text.
-    latch.note_audio_stop();
+    latch.note_audio_stop(false);
     latch.note_final(false, true);
 
     // ONE tick later — 500 ms in production, and nowhere near the 32 s cap.
@@ -531,7 +531,7 @@ fn an_empty_final_before_audio_stop_releases_once_the_stop_arrives() {
     assert!(matches!(fsm.lock().unwrap().state(), FocusState::SpeakingLocked { .. }));
 
     // …and then the stop arrives.
-    latch.note_audio_stop();
+    latch.note_audio_stop(false);
     let t2 = t1 + Duration::from_millis(500);
     let rec = tick_with_latch(&fsm, &deadline, &liveness, &latch, &mut since, t2, cap);
     assert_eq!(tray_state_zh(true, true, 1, rec).0, "connected-idle");
@@ -557,7 +557,7 @@ fn a_non_empty_final_after_audio_stop_still_holds_the_lock_until_inject_finishes
     let mut since = Some(t0);
 
     // The user said something. Stop, then a final WITH text.
-    latch.note_audio_stop();
+    latch.note_audio_stop(false);
     latch.note_final(false, false);
 
     // Several ticks pass while the LLM and the inject round trip run. The lock is
@@ -628,4 +628,51 @@ fn a_mid_hold_empty_segment_rollover_never_releases() {
         );
     }
     assert!(matches!(fsm.lock().unwrap().state(), FocusState::SpeakingLocked { .. }));
+}
+
+// ── NR-360 — the recording was thrown away and its sender said so ────────────
+
+/// The relay drops a recording that never got its stop. No final and no inject
+/// follow, so the lock goes on the next tick, not at the 32 s cap.
+#[test]
+fn a_discarded_recording_releases_within_one_tick() {
+    let fsm = Arc::new(Mutex::new(FocusStateMachine::new(300)));
+    fsm.lock().unwrap().force_lock(0xD15C, "word".into(), "w".into());
+    let cap = Duration::from_secs(32);
+    let t0 = Instant::now();
+    let deadline: Mutex<Option<Instant>> = Mutex::new(Some(t0 + cap));
+    let liveness = SpeakLiveness::new();
+    liveness.signal_at(t0);
+    let latch = EmptyFinalLatch::new();
+    let mut since = Some(t0);
+
+    // An ordinary stop still releases nothing (ruling 2).
+    latch.note_audio_stop(false);
+    let t1 = t0 + Duration::from_millis(500);
+    assert!(tick_with_latch(&fsm, &deadline, &liveness, &latch, &mut since, t1, cap));
+
+    latch.note_audio_stop(true);
+    let t2 = t1 + Duration::from_millis(500);
+    assert!(!tick_with_latch(&fsm, &deadline, &liveness, &latch, &mut since, t2, cap));
+    assert_eq!(fsm.lock().unwrap().state(), &FocusState::Idle);
+    assert!(deadline.lock().unwrap().is_none(), "the armed deadline is disarmed with it");
+}
+
+/// …but never while text is being typed: that lock is the inject path's.
+#[test]
+fn a_discard_never_releases_a_lock_that_is_injecting() {
+    use crate::focus::FocusEvent;
+    let fsm = Arc::new(Mutex::new(FocusStateMachine::new(300)));
+    fsm.lock().unwrap().force_lock(0xD15D, "word".into(), "w".into());
+    fsm.lock().unwrap().handle(FocusEvent::InjectStarted, 1).unwrap();
+    let cap = Duration::from_secs(32);
+    let t0 = Instant::now();
+    let deadline: Mutex<Option<Instant>> = Mutex::new(Some(t0 + cap));
+    let liveness = SpeakLiveness::new();
+    liveness.signal_at(t0);
+    let latch = EmptyFinalLatch::new();
+    latch.note_audio_stop(true);
+    let mut since = Some(t0);
+    assert!(tick_with_latch(&fsm, &deadline, &liveness, &latch, &mut since, t0, cap));
+    assert!(matches!(fsm.lock().unwrap().state(), FocusState::Injecting { .. }));
 }

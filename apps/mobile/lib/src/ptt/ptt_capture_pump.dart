@@ -262,14 +262,17 @@ extension PttSessionCapturePump on PttSession {
   }
 
   /// Card RC-3 — see [_accountOutageForArticle]'s `recordingEnding` half.
-  void _accountOwedTail(String id, RetainedAudioSpill spill, {bool sessionLost = false}) {
-    if (!continuous.isActive || !spill.retainFromFirstFrame) return;
+  /// [stopLost]: the recording is over and its journal closed; the line went away
+  /// while its last words were awaited ([PttSessionUnheardTail._oweTailOfLostStop]).
+  void _accountOwedTail(String id, RetainedAudioSpill spill,
+      {bool sessionLost = false, bool stopLost = false}) {
+    if (!(continuous.isActive || stopLost) || !spill.retainFromFirstFrame) return;
     final bool linkDown = !spill.uplinkUp;
     final bool engineDown = engineReconnect.engineDown;
     // NR-174-D6 — [sessionLost]: the link is back but the relay no longer holds
     // this recording (its grace expired while the app was away), so nothing on
     // the wire will answer the audio after the last answered position either.
-    if (!linkDown && !engineDown && !sessionLost) return;
+    if (!linkDown && !engineDown && !sessionLost && !stopLost) return;
     // D6-CATCHUP-DUP - ONCE PER RECORDING. The no-relay stop measures here and
     // then runs `endContinuous()`, which measures again (ptt_continuous.dart);
     // by then `stopForLinkLoss` has marked the uplink down, so the second pass
@@ -339,6 +342,7 @@ extension PttSessionCapturePump on PttSession {
         'prefix_ms': prefixMs,
         'captured_ms': capturedMs,
         'session_lost': sessionLost,
+        'stop_lost': stopLost,
       });
       return;
     }
@@ -362,7 +366,9 @@ extension PttSessionCapturePump on PttSession {
     // (`resolveOwedTailPlacement`, retained_audio_owed_widen.dart).
     // RC7 — in pieces around any stretch already owed (`oweTail`, Codex rc6 ②).
     final String? recording = spill.liveAttempt?.recordingId;
-    if (recording != null) unawaited(spill.oweTail(recording, pcmMsToBytes(prefixMs)));
+    if (recording != null) {
+      unawaited(spill.oweTail(recording, pcmMsToBytes(prefixMs), afterStop: stopLost));
+    }
     diag('audio.continuous.owed_tail_accounted', <String, Object?>{
       'article': id,
       'prefix_ms': prefixMs,
@@ -371,6 +377,7 @@ extension PttSessionCapturePump on PttSession {
       'link_down': linkDown,
       'engine_down': engineDown,
       'session_lost': sessionLost,
+      'stop_lost': stopLost,
     });
   }
 
@@ -527,6 +534,11 @@ extension PttSessionCapturePump on PttSession {
   }
 
   void _emitChunk(CapturedChunk chunk) {
+    // In the ring already, and re-sent from there once the relay has answered:
+    // sent now it would be heard in front of the sound that is still missing. Not
+    // for a press that began after the ask: the answer's watermark counts the
+    // pieces of the one before it.
+    if (_askedMidPress && reconnect.rejoinPending) return;
     try {
       AudioEmitter.emitChunk(
         transport,

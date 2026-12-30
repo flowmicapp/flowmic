@@ -28,7 +28,8 @@
 //   Resolving → Spawning → AwaitingHandshake → AwaitingHealth
 //              → Healthy | AdoptedExternal | Failed(reason)
 //   with the EADDRINUSE detour  Spawning → Probing → {AdoptedExternal | Clearing
-//   → (respawn) Spawning}. `Failed` carries a Retry button (RetryRequested resets
+//   → (respawn) Spawning}. A start that ends without an answer (no handshake, no
+//   health, or it died) is followed by ONE more, once nothing of it is left. `Failed` carries a Retry button (RetryRequested resets
 //   both one-shot budgets and restarts at Resolving) — the lifecycle's "Retry (once)".
 
 use serde::{Deserialize, Serialize};
@@ -148,6 +149,10 @@ pub enum Action {
     Resolve,
     /// Spawn `node server.js --mode standalone --port 41879` (CREATE_NO_WINDOW).
     Spawn,
+    /// The first start ended without an answer: make sure that nothing of it is
+    /// left, then report `FirstIsGone`, or `NoSecondStart` when that is not
+    /// certain or the app is quitting. At most once per bring-up.
+    SecondStart { after: FailReason },
     /// Wait for the `FLOWMIC_LISTENING` stdout line (+ 1.5 s child-exit watchdog).
     AwaitHandshake,
     /// Poll `/api/health` on our child until 200 (or the window elapses).
@@ -199,6 +204,10 @@ pub enum Event {
     PortCleared,
     /// netstat/taskkill failed.
     ClearFailed { detail: String },
+    /// Nothing of the first service is left (Spawning again).
+    FirstIsGone,
+    /// No second start: what ended the first one is the answer.
+    NoSecondStart,
     /// User pressed Retry on the error card (Failed → Resolving, budgets reset).
     RetryRequested,
 }
@@ -210,6 +219,9 @@ pub struct SidecarMachine {
     /// The :41879 clear (taskkill) has been used this bring-up. Gates entry to
     /// `Clearing` — THE one-kill red-line guard (lead-controller ruling #1). Reset by RetryRequested.
     port_clear_used: bool,
+    /// Why the first start of this bring-up ended, once there was one that did
+    /// not answer. `Some` = the one second start has been used.
+    first_end: Option<FailReason>,
     /// The endpoint we bind/dial (host:port). Fixed at construction; the probe/
     /// health events carry the concrete `http://host:port` string.
     base_endpoint: String,
@@ -219,7 +231,7 @@ impl SidecarMachine {
     /// `base_endpoint` is the loopback URL the child binds and we health-probe,
     /// e.g. `http://127.0.0.1:41879`.
     pub fn new(base_endpoint: impl Into<String>) -> Self {
-        Self { phase: Phase::Resolving, port_clear_used: false, base_endpoint: base_endpoint.into() }
+        Self { phase: Phase::Resolving, port_clear_used: false, first_end: None, base_endpoint: base_endpoint.into() }
     }
 
     pub fn phase(&self) -> &Phase {
@@ -236,6 +248,7 @@ impl SidecarMachine {
     pub fn start(&mut self) -> Action {
         self.phase = Phase::Resolving;
         self.port_clear_used = false;
+        self.first_end = None;
         Action::Resolve
     }
 
@@ -274,10 +287,10 @@ impl SidecarMachine {
                 Action::ProbeHealth { endpoint: self.base_endpoint.clone() }
             }
             (Phase::AwaitingHandshake, Event::HandshakeTimeout) => {
-                self.fail(FailReason::HandshakeTimeout)
+                self.no_answer(FailReason::HandshakeTimeout)
             }
             (Phase::AwaitingHandshake, Event::ChildExited { code, stderr }) => {
-                self.fail(FailReason::ChildExited { code, stderr })
+                self.no_answer(FailReason::ChildExited { code, stderr })
             }
             // A late EADDRINUSE surfaced only via the child's stderr after the
             // handle was created still routes through adopt-first.
@@ -291,9 +304,16 @@ impl SidecarMachine {
                 self.phase = Phase::Healthy { endpoint: endpoint.clone() };
                 Action::Connect { endpoint }
             }
-            (Phase::AwaitingHealth { .. }, Event::HealthFailed) => self.fail(FailReason::HealthFailed),
+            (Phase::AwaitingHealth { .. }, Event::HealthFailed) => self.no_answer(FailReason::HealthFailed),
             (Phase::AwaitingHealth { .. }, Event::ChildExited { code, stderr }) => {
-                self.fail(FailReason::ChildExited { code, stderr })
+                self.no_answer(FailReason::ChildExited { code, stderr })
+            }
+
+            // ── one second start (07 §5) ───────────────────────────────
+            (Phase::Spawning, Event::FirstIsGone) => Action::Spawn,
+            (Phase::Spawning, Event::NoSecondStart) => {
+                let reason = self.first_end.clone().unwrap_or(FailReason::HandshakeTimeout);
+                self.fail(reason)
             }
 
             // ── Probing (EADDRINUSE remediation step 1) ────────────────
@@ -332,6 +352,17 @@ impl SidecarMachine {
             // ── Defensive: any other (phase,event) pair is a no-op wait ─
             _ => Action::Wait,
         }
+    }
+
+    /// A started service ended, or was ended, before it answered. The first time
+    /// that is worth one more try; the second time it is the answer.
+    fn no_answer(&mut self, reason: FailReason) -> Action {
+        if self.first_end.is_some() {
+            return self.fail(reason);
+        }
+        self.first_end = Some(reason.clone());
+        self.phase = Phase::Spawning;
+        Action::SecondStart { after: reason }
     }
 
     fn fail(&mut self, reason: FailReason) -> Action {
@@ -443,41 +474,52 @@ mod tests {
         assert!(matches!(m.phase(), Phase::AdoptedExternal { .. }));
     }
 
-    #[test]
-    fn handshake_timeout_is_terminal_failed() {
+    fn started() -> SidecarMachine {
         let mut m = SidecarMachine::new(EP);
         m.start();
         m.on_event(Event::Resolved);
         m.on_event(Event::Spawned);
-        assert_eq!(
-            m.on_event(Event::HandshakeTimeout),
-            Action::Fail { reason: FailReason::HandshakeTimeout }
-        );
+        m
     }
 
     #[test]
-    fn child_exit_before_healthy_is_detected_and_failed() {
-        // The 1.5 s exit watchdog: a child that dies during handshake → Failed.
-        let mut m = SidecarMachine::new(EP);
-        m.start();
+    fn every_end_without_an_answer_gets_one_second_start_and_only_one() {
+        let died = || FailReason::ChildExited { code: Some(1), stderr: Some("boom".into()) };
+        let died_event = || Event::ChildExited { code: Some(1), stderr: Some("boom".into()) };
+        for (event, listened, reason) in [
+            (Event::HandshakeTimeout, false, FailReason::HandshakeTimeout),
+            (died_event(), false, died()),
+            (died_event(), true, died()),
+            (Event::HealthFailed, true, FailReason::HealthFailed),
+        ] {
+            let mut m = started();
+            if listened {
+                m.on_event(Event::Listening { port: 41879 });
+            }
+            assert_eq!(m.on_event(event.clone()), Action::SecondStart { after: reason.clone() });
+            assert!(!m.phase().is_terminal(), "the page keeps saying that it is starting");
+            assert_eq!(m.on_event(Event::FirstIsGone), Action::Spawn);
+            m.on_event(Event::Spawned);
+            if listened {
+                m.on_event(Event::Listening { port: 41879 });
+            }
+            assert_eq!(m.on_event(event), Action::Fail { reason });
+        }
+    }
+
+    #[test]
+    fn no_second_start_when_the_first_may_still_be_there() {
+        let mut m = started();
+        m.on_event(Event::HandshakeTimeout);
+        assert_eq!(
+            m.on_event(Event::NoSecondStart),
+            Action::Fail { reason: FailReason::HandshakeTimeout }
+        );
+        // A press on Retry is a new bring-up with a second start of its own.
+        m.on_event(Event::RetryRequested);
         m.on_event(Event::Resolved);
         m.on_event(Event::Spawned);
-        assert_eq!(
-            m.on_event(Event::ChildExited { code: Some(1), stderr: Some("boom".into()) }),
-            Action::Fail {
-                reason: FailReason::ChildExited { code: Some(1), stderr: Some("boom".into()) }
-            }
-        );
-        // …and also from AwaitingHealth.
-        let mut m2 = SidecarMachine::new(EP);
-        m2.start();
-        m2.on_event(Event::Resolved);
-        m2.on_event(Event::Spawned);
-        m2.on_event(Event::Listening { port: 41879 });
-        assert!(matches!(
-            m2.on_event(Event::ChildExited { code: None, stderr: None }),
-            Action::Fail { reason: FailReason::ChildExited { code: None, stderr: None } }
-        ));
+        assert!(matches!(m.on_event(Event::HandshakeTimeout), Action::SecondStart { .. }));
     }
 
     /// 2026-08-03 — a second machine's device page could only say「child exited

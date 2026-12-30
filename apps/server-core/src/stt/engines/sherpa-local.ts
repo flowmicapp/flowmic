@@ -27,21 +27,31 @@
 
 import { EventEmitter } from 'node:events';
 import { createRequire } from 'node:module';
-import { existsSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import type { EngineState, FinalResult, InterimResult, SttEngine, SttEngineConfig } from './base';
+import type { EngineOpenOptions, EngineState, FinalResult, InterimResult, SttEngine, SttEngineConfig } from './base';
 import { SttEngineError } from './base';
 import { resolveModelDir } from '../sherpa/model-manifest';
-import { ensureSherpaModel, SherpaModelNotReadyError } from '../sherpa/model-downloader';
+import { ensureSherpaModel, getModelController, SherpaModelNotReadyError } from '../sherpa/model-downloader';
 import {
-  baseLang, catalogModelById, isLoadableThisPhase, SENSE_VOICE_MODEL_ID,
-  sherpaModelCanRecognize, type CatalogModel,
+  baseLang, catalogModelById, isPreviewModel, SENSE_VOICE_MODEL_ID,
+  sherpaModelCanRecognize, worksHere, type CatalogModel,
 } from '../sherpa/model-catalog';
 import { loaderConfigEmbedsLanguage, maxDecodeAudioMsFor, offlineModelConfigFor } from '../sherpa/loader-config';
-import { resolveReadyModelForLanguage, type ResolvedModel } from '../sherpa/model-resolve';
+import {
+  noteModelDidNotLoad, noteModelLoaded, resolveReadyModelForLanguage, resolveReadyPreviewForLanguage, type ResolvedModel,
+} from '../sherpa/model-resolve';
+import { decodePieces, joinPieces, SHORTEST_SILENT_PIECE_MS, SPEECH_RISE, speechRise } from '../sherpa/decode-pieces';
+import { wordListState } from '../sherpa/model-word-list';
+import { RecognizerCache, type RecognizerLease } from '../sherpa/recognizer-cache';
 import { SherpaPreviewDecoder, type PreviewDisableReason } from './sherpa-preview';
+import {
+  constructRecognizer, duringNativeWork, prependNativeDllDir, type OfflineRecognizer, type SherpaModule,
+} from './sherpa-addon';
+import { STREAM_PREVIEW, type PreviewSession, type StreamPreviewHost } from './sherpa-stream-preview';
+import { PCM_BYTES_PER_MS } from '../tuning-env';
 import { log } from '../../log';
 import { errorPlace } from '../../obs/no-text';
+
+export { constructRecognizer, type OfflineRecognizer, type OfflineStream, type SherpaModule, type SherpaOfflineRecognizerCtor } from './sherpa-addon';
 
 const SAMPLE_RATE = 16_000;
 const nodeRequire = createRequire(import.meta.url);
@@ -49,120 +59,15 @@ const nodeRequire = createRequire(import.meta.url);
 // can't statically resolve a non-literal require) — mirrors db/connection.ts.
 const SHERPA_SPECIFIER = 'sherpa-onnx-node';
 
-export interface OfflineRecognizer {
-  createStream(): OfflineStream;
-  decode(stream: OfflineStream): void;
-  /** sherpa-onnx-node >= 1.13.4 — the same decode on a libuv worker. OPTIONAL
-   *  on the type and checked at RUNTIME for the same reason `createAsync` is
-   *  (see SherpaOfflineRecognizerCtor): the addon is whatever is on the
-   *  machine, and a missing method degrades to the synchronous decode. */
-  decodeAsync?: (stream: OfflineStream) => Promise<void>;
-  getResult(stream: OfflineStream): { text?: string; lang?: string };
-}
-export interface OfflineStream {
-  acceptWaveform(w: { sampleRate: number; samples: Float32Array }): void;
-}
-/** The addon's `OfflineRecognizer` export, both of its construction paths.
- *
- *  `createAsync` is OPTIONAL on the TYPE and checked at RUNTIME on purpose: the
- *  pin is `sherpa-onnx-node@1.13.4` (apps/server-core/package.json) which has
- *  it, but the addon is an optionalDependency resolved from whatever is on the
- *  machine, and a missing factory must degrade to the old synchronous path
- *  rather than crash the open. */
-export interface SherpaOfflineRecognizerCtor {
-  new (cfg: unknown): OfflineRecognizer;
-  /** sherpa-onnx-node >= 1.13.4 — `addon.createOfflineRecognizerAsync`, which
-   *  builds the ONNX session on a libuv worker instead of the JS thread. */
-  createAsync?: (cfg: unknown) => Promise<OfflineRecognizer>;
-}
-export interface SherpaModule {
-  OfflineRecognizer: SherpaOfflineRecognizerCtor;
-}
-
-/** Keep loaded recognizers hot across utterances (spike §7 risk 4: avoid the
- *  ~1s + 228 MB reload per recording). Keyed by model path + thread count.
- *
- *  🔴 NR-38: the value is the in-flight PROMISE, not the recognizer. The load
- *  became awaitable (see [constructRecognizer]) and an awaitable load opens a
- *  window the synchronous one did not have: two sessions cold-opening the same
- *  model at once would each build their own ~1 GB ONNX session. Caching the
- *  promise makes the second one join the first. A REJECTED load is dropped
- *  again below, because the synchronous version could never memoise a failure
- *  (the constructor threw before the `set`) and 「the model is permanently
- *  broken for this process」 is not something one failed load may decide. */
-const RECOGNIZER_CACHE = new Map<string, Promise<OfflineRecognizer>>();
-
-let dllPathPrepended = false;
-/** #3059: prepend the bundled sherpa-onnx-win-x64 dir to PATH so its
- *  onnxruntime.dll wins over a stale C:\Windows\System32 copy. */
-function prependNativeDllDir(): void {
-  if (dllPathPrepended || process.platform !== 'win32') { dllPathPrepended = true; return; }
-  const override = process.env.FLOWMIC_SHERPA_BIN_DIR;
-  const binDir = override && existsSync(override) ? override : findWinBinDir();
-  if (binDir && existsSync(binDir)) {
-    process.env.PATH = `${binDir};${process.env.PATH ?? ''}`;
-  }
-  dllPathPrepended = true;
-}
-
-function findWinBinDir(): string | null {
-  const tryResolve = (spec: string): string | null => {
-    try { return dirname(nodeRequire.resolve(spec)); } catch { return null; }
-  };
-  // 1) direct dep (rare — win-x64 is nested under sherpa-onnx-node with pnpm).
-  const direct = tryResolve('sherpa-onnx-win-x64/package.json');
-  if (direct) return direct;
-  // 2) sibling of the glue package (works for the pnpm nested layout). Try both
-  //    the package.json export and the main entry (exports maps differ).
-  for (const anchor of [tryResolve('sherpa-onnx-node/package.json'), tryResolve('sherpa-onnx-node')]) {
-    if (!anchor) continue;
-    const sibling = join(anchor, '..', 'sherpa-onnx-win-x64');
-    if (existsSync(sibling)) return sibling;
-  }
-  return null;
-}
+/** Loaded recognizers, warm between recordings (spike §7 risk 4). What stays and
+ *  what is dropped is `sherpa/recognizer-cache.ts`'s to decide (06 §3.1 ⑤). */
+const RECOGNIZERS = new RecognizerCache<OfflineRecognizer>();
 
 function threadsFromEnv(): number {
   const raw = process.env.FLOWMIC_SHERPA_THREADS;
   if (!raw) return 2; // spike §4 sweet spot (28× realtime, memory doubles then stops)
   const n = Number(raw);
   return Number.isInteger(n) && n > 0 ? n : 2;
-}
-
-/**
- * NR-38 — build the recognizer WITHOUT taking the event loop hostage.
- *
- * THE DEFECT THIS IS THE FIX FOR (ledger §25, G10 root cause 2026-09-11): the
- * first press after a sidecar start spent ~8 s in `open()` and the 5 s
- * `raceSpawnTimeout` cap could not fire against it. Two costs were named there;
- * only ONE of them was ever the event loop's problem, and this machine measured
- * which (dev-pc-a, node v22.22.3, real
- * `sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17`, 239_233_841 bytes,
- * a 50 ms `setInterval` watching max tick latency):
- *
- *   the model SHA-256 (`model-fetch.ts` sha256File)   367–538 ms, max tick lag  0 ms
- *   `new OfflineRecognizer(cfg)`                    1_505 ms, max tick lag 1_455 ms (0 ticks ran)
- *   `OfflineRecognizer.createAsync(cfg)`            1_410 ms, max tick lag    14 ms (22 ticks ran)
- *
- * ⇒ the hash was ALREADY non-blocking — it is `createReadStream` piped into the
- * hash and it yields between chunks — so the「哈希同步阻塞」half of the ledger
- * entry is not what the loop was dying of. The native constructor was: it runs
- * the whole ONNX session build on the JS thread, so no timer, no socket read
- * and no ack could be serviced for its entire duration. `createAsync` does the
- * same work on a libuv worker and costs the same WALL time — the loop just
- * stays alive through it, which is what makes the spawn cap able to fire at all.
- *
- * ⚠️ WHAT THIS DOES NOT DO: the load is not faster. A 1 GB pack still takes as
- * long as it takes; what changed is that the process can answer while it does.
- */
-export async function constructRecognizer(
-  sherpa: SherpaModule,
-  cfg: unknown,
-): Promise<OfflineRecognizer> {
-  const Ctor = sherpa.OfflineRecognizer;
-  // Runtime check, not a version check: see SherpaOfflineRecognizerCtor.
-  if (typeof Ctor.createAsync === 'function') return Ctor.createAsync(cfg);
-  return new Ctor(cfg);
 }
 
 /**
@@ -254,6 +159,32 @@ export interface SherpaLocalDeps {
    *  default IS the production implementation (a DI default must be the real
    *  thing or throw — CLAUDE.md anti-façade ②); production never passes this. */
   openRecognizer?: () => Promise<OfflineRecognizer>;
+  /** The native addon itself, for the tests of WHICH model a leg opens and when
+   *  it is let go. Same rule: the default is the real `require`. */
+  loadAddon?: () => SherpaModule;
+  /** The preview pack for a language, and who runs it (06 §3.1 ⑦). Same rule. */
+  resolvePreview?: (language: string) => Promise<ResolvedModel | null>;
+  previewHost?: StreamPreviewHost;
+  /** Nobody has spoken: this leg exists to have the models loaded early. */
+  byItself?: boolean;
+}
+
+/** The add-on is there and refused THIS model: not enough memory, or files that
+ *  went bad after they were checked. Another model may well load. */
+class ModelDidNotLoad extends Error {}
+
+/** We did not even ask the add-on, because it would have ended the process. The
+ *  pack is marked as damaged, or it is fine and gets its next try with the next
+ *  press; either way nothing has to be remembered about it here. */
+class WordListNotUsable extends ModelDidNotLoad {}
+
+/** Nothing may be loaded unless this returns true (06 §3.1 ②). */
+async function wordListUsable(model: ResolvedModel): Promise<boolean> {
+  const state = await wordListState(model.row, model.dir);
+  if (state === 'ok') return true;
+  log.warn('sherpa-local: the word list is not usable, so the model is not loaded', { model_id: model.row.model_id, state });
+  if (state === 'damaged') getModelController(model.row).noteDamaged();
+  return false;
 }
 
 export class SherpaLocalEngine extends EventEmitter implements SttEngine {
@@ -302,6 +233,7 @@ export class SherpaLocalEngine extends EventEmitter implements SttEngine {
   get maxDecodeAudioMs(): number | undefined {
     return this.activeRow === null ? undefined : maxDecodeAudioMsFor(this.activeRow);
   }
+  piecesDecoded = 0;
   private _state: EngineState = 'closed';
   /**
    * NR-50 — one terminal decode at a time. `flush()` clears the utterance
@@ -330,8 +262,21 @@ export class SherpaLocalEngine extends EventEmitter implements SttEngine {
    *  for seam-injected recognizers, where preview stays on (the seam tests
    *  drive the preview path and predate the catalog). */
   private activeRow: CatalogModel | null = null;
-  private readonly openRecognizer: () => Promise<OfflineRecognizer>;
-  /** REQ-12-05 live preview. Built here rather than in open() so `decode` can
+  /** This leg's hold on the cached recognizer; null until open() and for the
+   *  seam-injected recognizer. Released by close(), never before. */
+  private lease: RecognizerLease<OfflineRecognizer> | null = null;
+  private readonly openRecognizer: (onPhase?: EngineOpenOptions['onPhase']) => Promise<OfflineRecognizer>;
+  private readonly loadAddon: () => SherpaModule;
+  private readonly resolvePreview: (language: string) => Promise<ResolvedModel | null>;
+  private readonly previewHost: StreamPreviewHost;
+  private readonly byItself: boolean;
+  /** The language's own preview pack at work for this leg. Null = it has none or
+   *  it is not downloaded, and what the user sees is what this engine always
+   *  did. Kept after the pack fell behind, so the two previews never mix. */
+  private stream: PreviewSession | null = null;
+  /** Flushed or closed: a pack that turns out ready after that comes too late. */
+  private previewOver = false;
+  /** REQ-12-05 live preview from the final model itself. Built here rather than in open() so `decode` can
    *  close over `this.rec` and read it at CALL time — open() installs the
    *  recognizer after this constructor has run. */
   private readonly preview = new SherpaPreviewDecoder({
@@ -345,20 +290,25 @@ export class SherpaLocalEngine extends EventEmitter implements SttEngine {
 
   constructor(private cfg: SttEngineConfig, deps: SherpaLocalDeps = {}) {
     super();
-    this.openRecognizer = deps.openRecognizer ?? ((): Promise<OfflineRecognizer> => this.loadModelAndRecognizer());
+    this.loadAddon = deps.loadAddon ?? ((): SherpaModule => nodeRequire(SHERPA_SPECIFIER) as SherpaModule);
+    this.openRecognizer = deps.openRecognizer ?? ((onPhase): Promise<OfflineRecognizer> => this.loadModelAndRecognizer(onPhase));
+    this.resolvePreview = deps.resolvePreview ?? ((language): Promise<ResolvedModel | null> => resolveReadyPreviewForLanguage(language));
+    this.previewHost = deps.previewHost ?? STREAM_PREVIEW;
+    this.byItself = deps.byItself === true;
   }
 
   get state(): EngineState { return this._state; }
 
-  async open(): Promise<void> {
+  async open(opts: EngineOpenOptions = {}): Promise<void> {
     if (this._state !== 'closed') {
       throw new Error(`SherpaLocalEngine.open: illegal in state ${this._state}`);
     }
     this.chunks = [];
     this.byteLength = 0;
     this.preview.reset();
+    this.previewOver = false;
     try {
-      this.rec = await this.openRecognizer();
+      this.rec = await this.openRecognizer(opts.onPhase);
     } catch (err) {
       // An already-coded refusal (the debug-override language check below)
       // must pass through verbatim — re-wrapping would replace its precise
@@ -367,6 +317,11 @@ export class SherpaLocalEngine extends EventEmitter implements SttEngine {
       // fail-loud: model missing/integrity/load failure surfaces an explicit
       // stt:error — never a silently-degraded or bad-model session.
       const msg = err instanceof Error ? err.message : String(err);
+      if (err instanceof ModelDidNotLoad) {
+        // Not STT_CONFIG_MISSING: the phone reads that as "download a speech
+        // model on the computer", and this computer has one (06 §3.1 ②).
+        throw new SttEngineError('STT_ENGINE_NOT_OPEN', `sherpa-local: no installed model loaded: ${msg}`, false);
+      }
       const network = /HTTP|fetch|ENOTFOUND|ECONNREFUSED|ETIMEDOUT|tarball/i.test(msg);
       throw new SttEngineError(
         network ? 'STT_NETWORK_DROP' : 'STT_CONFIG_MISSING',
@@ -375,16 +330,92 @@ export class SherpaLocalEngine extends EventEmitter implements SttEngine {
       );
     }
     this.transition('open');
+    // Not awaited: checking the pack's files takes a moment and loading it many
+    // seconds, and neither may delay the transcript.
+    void this.startStreamPreview();
+  }
+
+  /** Never throws: there is no preview worth a failed recording. Whoever opens
+   *  for a language decides what stays loaded, also when the leg is over by the
+   *  time the answer is in (that is how [warmLocalEngine] gets it loaded). */
+  private async startStreamPreview(): Promise<void> {
+    try {
+      const model = await this.resolvePreview(this.cfg.language);
+      if (model === null || !(this.previewHost.holds(model.dir) || await wordListUsable(model))) { this.previewHost.release(); return; }
+      if (this.previewOver || this.byItself) { this.previewHost.load(model, this.byItself); return; }
+      const lower = model.row.preview_lowercase === true;
+      const session = this.previewHost.open(model, (text) => {
+        if (hasLexicalContent(text)) this.emitPreview(lower ? text.toLocaleLowerCase(baseLang(this.cfg.language)) : text);
+      });
+      if (session === null) return;
+      this.stream = session;
+      if (this.byteLength > 0) session.push(Buffer.concat(this.chunks, this.byteLength));
+    } catch (err) {
+      log.warn('sherpa-local: the preview pack could not be used', { at: errorPlace(err) });
+    }
+  }
+
+  private endStreamPreview(): void {
+    this.previewOver = true;
+    this.stream?.end();
+  }
+
+  private emitPreview(text: string): void {
+    const ev: InterimResult = {
+      kind: 'interim',
+      text,
+      // 1, matching this engine's `final`: no model here reports a per-span
+      // confidence, and inventing a lower number for a preview would be a
+      // measurement nobody made.
+      confidence: 1,
+      language: this.cfg.language,
+    };
+    this.emit('interim', ev);
   }
 
   /** The production `openRecognizer`: DLL path fix → catalog resolution (which
    *  model serves this language, LM-CAT §6) → verify/opt-in download →
    *  typed recognizer load. The error mapping stays in open(). */
-  private async loadModelAndRecognizer(): Promise<OfflineRecognizer> {
+  private async loadModelAndRecognizer(onPhase?: EngineOpenOptions['onPhase']): Promise<OfflineRecognizer> {
+    onPhase?.('check'); // which model is ready is found out by reading its files
     prependNativeDllDir();
-    const resolved = await this.resolveModelForOpen();
+    const pin = this.cfg.local_model;
+    const pinned = pin?.current ?? null;
+    let resolved = pinned !== null && await this.canStillOpen(pinned) ? pinned : await this.resolveModelForOpen();
+    const tried = new Set<string>();
+    for (;;) {
+      try {
+        onPhase?.('load');
+        this.lease = await this.loadRecognizer(resolved);
+        noteModelLoaded(resolved.dir);
+        break;
+      } catch (err) {
+        if (!(err instanceof ModelDidNotLoad)) throw err;
+        tried.add(resolved.dir);
+        if (!(err instanceof WordListNotUsable)) {
+          noteModelDidNotLoad(resolved.dir);
+          getModelController(resolved.row).noteDamaged('the files did not load'); // or too little memory: reading them tells
+        }
+        onPhase?.('check');
+        // The debug override names one directory; there is no next one.
+        const next = process.env.FLOWMIC_SHERPA_MODEL_DIR ? null
+          : await resolveReadyModelForLanguage(this.cfg.language, process.env, {}, tried);
+        log.warn('sherpa-local: a downloaded model did not load', {
+          model_id: resolved.row.model_id, next: next?.row.model_id ?? '(none)', at: errorPlace(err),
+        });
+        if (next === null) throw err;
+        resolved = next;
+      }
+    }
     this.activeRow = resolved.row;
-    return this.loadRecognizer(resolved.row, resolved.dir);
+    if (pin) pin.current = resolved; // after the load: a model that would not open pins nothing
+    return this.lease.recognizer;
+  }
+
+  /** The recording's first model stays for its later legs (06 §3.1 ④) while it
+   *  is in memory or its files are intact. */
+  private async canStillOpen(model: ResolvedModel): Promise<boolean> {
+    return RECOGNIZERS.has(this.recognizerKey(model)) || getModelController(model.row).isReady();
   }
 
   /**
@@ -394,7 +425,8 @@ export class SherpaLocalEngine extends EventEmitter implements SttEngine {
    *     measure/smoke scripts depend on: that directory holds exactly one
    *     model, named by `FLOWMIC_SHERPA_MODEL_ID` (default: the SenseVoice
    *     row, which is what every pre-LM-CAT script staged there).
-   *   · otherwise the §6 ladder over the catalog (selection → ready rows).
+   *   · otherwise the ladder (the user's pick → the language's row in
+   *     model-language-choice.ts), first ready model wins.
    *   · otherwise the unattended pair: `FLOWMIC_SHERPA_AUTO_DOWNLOAD=1`
    *     **and** `FLOWMIC_SHERPA_MODEL_ID` naming a row that claims the
    *     language — only the named row is fetched (LM-CAT §7: the env flag
@@ -425,7 +457,7 @@ export class SherpaLocalEngine extends EventEmitter implements SttEngine {
     if (ready) return ready;
     if (autoDownload) {
       const named = catalogModelById(env.FLOWMIC_SHERPA_MODEL_ID ?? '');
-      if (named && isLoadableThisPhase(named) && sherpaModelCanRecognize(this.cfg.language, named)) {
+      if (named && !isPreviewModel(named) && worksHere(named) && sherpaModelCanRecognize(this.cfg.language, named)) {
         const dir = resolveModelDir(named.model_id, env);
         await ensureSherpaModel(dir, { autoDownload: true, model: named });
         return { row: named, dir };
@@ -441,38 +473,35 @@ export class SherpaLocalEngine extends EventEmitter implements SttEngine {
     throw new SherpaModelNotReadyError(resolveModelDir('')); // '' ⇒ the models root itself
   }
 
-  private loadRecognizer(row: CatalogModel, modelDir: string): Promise<OfflineRecognizer> {
-    const numThreads = threadsFromEnv();
+  /** One loaded model = one key: its directory, the thread count and, for the
+   *  kinds that need it, the language. */
+  private recognizerKey({ row, dir }: ResolvedModel): string {
     // Whisper/Canary embed the language in the model config itself, so those
     // kinds key the cache per language too — a French session must not reuse
     // the recognizer a German one built (loader-config.ts says why).
     const langFacet = loaderConfigEmbedsLanguage(row) ? baseLang(this.cfg.language) : '';
-    const cacheKey = `${modelDir}::${numThreads}::${langFacet}`;
-    // NR-49 (owner ruling 2026-09-16 §1): this used to call
-    // `noteRecognizerLoaded(row.model_id)` so model-in-use.ts could refuse to
-    // delete any pack this process had loaded. That hold is gone — its
-    // mechanism was measured false on 2026-09-15 and the owner ruled the pack
-    // deletable — so the call went with it rather than staying as bookkeeping
-    // nothing reads. What did NOT change is this cache: a delete cannot free
-    // a recognizer (the addon exposes no destructor, pinned by
-    // test/sherpa-addon-surface.test.ts), and it does not need to — a deleted
-    // pack fails the controller's readiness check, so the ladder never asks
-    // for it again and this entry is simply unreachable.
-    const cached = RECOGNIZER_CACHE.get(cacheKey);
-    if (cached) return cached;
-    const sherpa = nodeRequire(SHERPA_SPECIFIER) as SherpaModule;
-    const pending = constructRecognizer(sherpa, {
-      featConfig: { sampleRate: SAMPLE_RATE, featureDim: 80 },
-      // The ONE writer of loader configs (LM-CAT §5) — the senseVoice-only
-      // inline this replaces lives on only as that switch's senseVoice arm.
-      modelConfig: offlineModelConfigFor(row, modelDir, this.cfg.language, numThreads),
+    return `${dir}::${threadsFromEnv()}::${langFacet}`;
+  }
+
+  private loadRecognizer(resolved: ResolvedModel): Promise<RecognizerLease<OfflineRecognizer>> {
+    // Deleting a pack does not have to free anything here: a deleted pack fails
+    // the controller's readiness check, so the next recording never asks for it
+    // and this entry goes when another model loads.
+    return RECOGNIZERS.acquire(this.recognizerKey(resolved), async () => {
+      const addon = this.loadAddon(); // missing altogether: no other model helps
+      if (!(await wordListUsable(resolved))) throw new WordListNotUsable(`the word list of ${resolved.row.model_id} is not usable`);
+      const files = getModelController(resolved.row);
+      files.loadBegins();
+      const built = constructRecognizer(addon, {
+        featConfig: { sampleRate: SAMPLE_RATE, featureDim: 80 },
+        // The ONE writer of loader configs (LM-CAT §5) — the senseVoice-only
+        // inline this replaces lives on only as that switch's senseVoice arm.
+        modelConfig: offlineModelConfigFor(resolved.row, resolved.dir, this.cfg.language, threadsFromEnv()),
+      });
+      return built.then((r) => { files.loadEnded(); return r; }, (err: unknown) => {
+        throw new ModelDidNotLoad(err instanceof Error ? err.message : String(err), { cause: err });
+      });
     });
-    RECOGNIZER_CACHE.set(cacheKey, pending);
-    pending.catch(() => {
-      // Only if it is still OURS — a later attempt may already have replaced it.
-      if (RECOGNIZER_CACHE.get(cacheKey) === pending) RECOGNIZER_CACHE.delete(cacheKey);
-    });
-    return pending;
   }
 
   /** One offline decode of one PCM span, on the JS thread. THROWS — each caller
@@ -512,10 +541,35 @@ export class SherpaLocalEngine extends EventEmitter implements SttEngine {
     if (!rec) throw new Error('recognizer not loaded');
     const stream = rec.createStream();
     stream.acceptWaveform({ sampleRate: SAMPLE_RATE, samples: pcmS16leToFloat32(pcm) });
-    if (typeof rec.decodeAsync === 'function') await rec.decodeAsync(stream);
+    if (typeof rec.decodeAsync === 'function') await duringNativeWork(() => rec.decodeAsync!(stream));
     else rec.decode(stream);
     const result = rec.getResult(stream);
     return typeof result.text === 'string' ? result.text : '';
+  }
+
+  /** All of it, in pieces when the pack writes down only the start of a long one. */
+  private async decodeWhole(pcm: Buffer): Promise<string> {
+    const pieces = decodePieces(pcm, this.maxDecodeAudioMs);
+    if (pieces.length === 1) return this.decodeSpanAsync(pcm);
+    const texts: string[] = [];
+    let atMs = 0;
+    for (const [i, piece] of pieces.entries()) {
+      if (this._state !== 'open') break; // closed meanwhile: the caller drops the result
+      // A silent piece inside a recording with speech passes the check of the
+      // whole, and a model writes words for silence (SILENCE_PEAK_ABS_FLOOR).
+      const pieceMs = piece.length / PCM_BYTES_PER_MS;
+      const peak = pieceMs < SHORTEST_SILENT_PIECE_MS ? SILENCE_PEAK_ABS_FLOOR : utterancePeakAbs(piece);
+      const rise = peak < SILENCE_PEAK_ABS_FLOOR ? speechRise(piece) : SPEECH_RISE;
+      if (rise >= SPEECH_RISE) texts.push(await this.decodeSpanAsync(piece));
+      else {
+        log.info('sherpa-local silence gate: a piece of the recording left out', {
+          piece: i + 1, pieces: pieces.length, at_ms: Math.round(atMs), piece_ms: Math.round(pieceMs), peak_abs: peak, rise: Math.round(rise * 100) / 100,
+        });
+      }
+      this.piecesDecoded += 1;
+      atMs += pieceMs;
+    }
+    return joinPieces(texts);
   }
 
   push(chunk: Buffer): void {
@@ -525,6 +579,7 @@ export class SherpaLocalEngine extends EventEmitter implements SttEngine {
     if (chunk.length === 0) return;
     this.chunks.push(chunk);
     this.byteLength += chunk.length;
+    if (this.stream !== null) { this.stream.push(chunk); return; }
     // LM-CAT §5: the live preview is a QUASI-streaming behaviour of the
     // SenseVoice pack (cheap tail re-decodes). For a plain-offline row
     // (whisper / transducer / nemo / canary) a tail decode costs a full
@@ -542,17 +597,7 @@ export class SherpaLocalEngine extends EventEmitter implements SttEngine {
     // preview outcome — including a throw that got past the decoder — can cost
     // the user audio.
     const text = this.preview.push(chunk);
-    if (text === null) return;
-    const ev: InterimResult = {
-      kind: 'interim',
-      text,
-      // 1, matching this engine's `final`: SenseVoice reports no per-span
-      // confidence, and inventing a lower number for a preview would be a
-      // measurement nobody made.
-      confidence: 1,
-      language: this.cfg.language,
-    };
-    this.emit('interim', ev);
+    if (text !== null) this.emitPreview(text);
   }
 
   flush(): Promise<void> {
@@ -565,6 +610,9 @@ export class SherpaLocalEngine extends EventEmitter implements SttEngine {
   }
 
   private async flushOnce(): Promise<void> {
+    // First, whatever else happens: the processor is the transcript's now, and
+    // no preview may arrive after its final.
+    this.endStreamPreview();
     if (this._state !== 'open' || this.byteLength === 0 || !this.rec) return;
     // 🔴 REQ-12-05 — ONE line per utterance saying what the previews actually
     // cost on THIS machine. Written before the terminal decode so it lands even
@@ -615,7 +663,7 @@ export class SherpaLocalEngine extends EventEmitter implements SttEngine {
         // orchestrator-level pin is `nr50-local-flush-cap.test.ts`.
         this.finalDecodeInFlight = true;
         try {
-          text = await this.decodeSpanAsync(pcm);
+          text = await this.decodeWhole(pcm);
         } finally {
           this.finalDecodeInFlight = false;
         }
@@ -662,8 +710,8 @@ export class SherpaLocalEngine extends EventEmitter implements SttEngine {
   }
 
   close(): Promise<void> {
-    // Detach from the (cached, hot) recognizer — do not free it (kept warm for
-    // the next utterance). Clear the buffer only.
+    // Give back the lease on the cached recognizer: it stays warm for the next
+    // utterance unless another model has loaded since. Clear the buffer.
     //
     // 🔴 NR-45 (2026-09-15, measured on dev-pc-b against the installed
     // sherpa-onnx-node@1.13.4): 「do not free it」 is no longer a choice this
@@ -680,7 +728,13 @@ export class SherpaLocalEngine extends EventEmitter implements SttEngine {
     // `test/sherpa-addon-surface.test.ts`, which turns red the day upstream
     // adds one; re-measurable with
     // `scripts/drills/local-engine-lifecycle-probe.mjs --surface`.
+    // LANG-MATCH (2026-12-28): still no free to call, but dropping the last
+    // reference and collecting does release it — sherpa/recognizer-cache.ts.
+    this.endStreamPreview();
+    this.stream = null;
     this.rec = null;
+    this.lease?.release();
+    this.lease = null;
     this.activeRow = null;
     this.chunks = [];
     this.byteLength = 0;
@@ -693,4 +747,12 @@ export class SherpaLocalEngine extends EventEmitter implements SttEngine {
     this._state = next;
     this.emit('state', next);
   }
+}
+
+/** Load what a recording in `language` would open, final model and preview pack,
+ *  and leave it warm (06 §3.1 ⑧). Rejects like open() does. `deps`: tests. */
+export async function warmLocalEngine(language: string, deps: SherpaLocalDeps = {}): Promise<void> {
+  const engine = new SherpaLocalEngine({ id: 'sherpa-local', language, sample_rate: SAMPLE_RATE }, { ...deps, byItself: true });
+  await engine.open();
+  await engine.close();
 }

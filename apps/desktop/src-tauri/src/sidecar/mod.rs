@@ -16,6 +16,7 @@ pub mod io;
 /// file-size cap). Re-exported back through `io::*` so no caller's path
 /// changes; not meant to be reached directly as `sidecar::lan_probe::*`.
 pub(in crate::sidecar) mod lan_probe;
+mod child_end;
 pub mod job;
 #[cfg(unix)]
 pub mod parent_death;
@@ -27,6 +28,8 @@ pub mod network;
 pub mod node_runtime;
 #[cfg(all(test, target_os = "linux"))]
 mod linux_runtime_tests;
+#[cfg(test)]
+mod second_start_tests;
 /// Which TCP port the local server is on, and `FLOWMIC_SIDECAR_PORT` — the named
 /// way to move it. Its own module because a silent fallback to the fixed port is
 /// what puts two copies on one port, and `portclear` below is what happens next.

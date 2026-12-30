@@ -25,10 +25,17 @@
 import { CLOSED_CLASS_ADDED } from './stt-polish-guard-terms';
 
 export type LemmaCategory = 'negation' | 'modal' | 'quantifier' | 'time';
-export interface LemmaClass { key: string; cat: LemmaCategory; re: RegExp }
+/** `re` says what counts; `count`, where there is one, is the same number without reading
+ *  the same spaces or the same long word again from every place in it. */
+export interface LemmaClass { key: string; cat: LemmaCategory; re: RegExp; count?: (text: string) => number }
 
 const B = (src: string): string => `(?<![\\p{L}\\p{N}_])(?:${src})(?![\\p{L}\\p{N}_])`;
 const word = (key: string, cat: LemmaCategory, src: string): LemmaClass => ({ key, cat, re: new RegExp(B(src), 'giu') });
+/** `re` counted with the word itself asked for first, then what stands before it. */
+const wordFirst = (words: string, source: string): ((text: string) => number) => {
+  const re = new RegExp(`(?=(?:${words}))(?:${source})`, 'giu');
+  return (text) => text.match(re)?.length ?? 0;
+};
 const sub = (key: string, cat: LemmaCategory, src: string): LemmaClass => ({ key, cat, re: new RegExp(src, 'gu') });
 
 // ML-1 review F1: a modal is keyed by lemma, mood AND person / number:
@@ -49,8 +56,45 @@ function modal(key: string, persons: Readonly<Record<string, readonly string[]>>
     let src = `${B(forms.join('|'))}${after}`;
     if (fr && t.split('|').includes('3sg')) src = `(?<!${ON})${src}`;
     if (fr && t.split('|').includes('1pl') && third.length > 0) src = `${src}|(?<=${ON})${B(third.join('|'))}${after}`;
-    return { key: `${key}:${t}`, cat: 'modal' as const, re: new RegExp(src, 'giu') };
+    return { key: `${key}:${t}`, cat: 'modal' as const, re: new RegExp(src, 'giu'), ...(fr ? { count: wordFirst([...forms, ...third].join('|'), src) } : {}) };
   });
+}
+
+const PERSONNE = /(?<!(?:^|[^\p{L}])(?:une|la|cette|chaque|des|les|en|seule|bonne|autre|quelle)\s+)(?<![\p{L}\p{N}_])personne(?![\p{L}\p{N}_])/giu;
+
+/** How often the `re` of fr:ne-plus matches. Every n' of "n'n'n'…" can begin a
+ *  match, and each would read the rest of that word: where a word and the
+ *  spaces after it end is read once. */
+function countNePlus(text: string): number {
+  const ne = /(?<![\p{L}])n(?:e\s+|['’])/giu;
+  const plus = /plus(?![\p{L}])/iuy;
+  const next = /[\p{L}'’-]+(\s+)?/uy;
+  let word = { from: 0, to: 0, end: -1 };
+  /** The place after the word that begins or goes on at `at` and its spaces, or -1. */
+  const after = (at: number): number => {
+    if (at < word.from || at >= word.to) {
+      next.lastIndex = at;
+      const m = next.exec(text);
+      if (m === null) return -1;
+      const to = at + m[0].length - (m[1]?.length ?? 0);
+      word = { from: at, to, end: m[1] === undefined ? -1 : at + m[0].length };
+    }
+    return word.end;
+  };
+  let n = 0;
+  for (let m = ne.exec(text); m !== null; m = ne.exec(text)) {
+    let at = m.index + m[0].length;
+    let found = -1;
+    for (let words = 0; words <= 2 && at >= 0; words++) {
+      plus.lastIndex = at;
+      const hit = plus.exec(text);
+      if (hit !== null) { found = at + hit[0].length; break; }
+      if (words < 2) at = after(at);
+    }
+    if (found >= 0) n += 1;
+    ne.lastIndex = found >= 0 ? found : m.index + 1;
+  }
+  return n;
 }
 
 const FR: readonly LemmaClass[] = [
@@ -58,9 +102,9 @@ const FR: readonly LemmaClass[] = [
   word('fr:aucun', 'negation', 'aucune?s?'), word('fr:sans', 'negation', 'sans'), word('fr:ni', 'negation', 'ni'),
   word('fr:guère', 'negation', 'guère'), word('fr:nulle-part', 'negation', 'nulle\\s+part'),
   // personne as "nobody", not "a person": no determiner right before it.
-  { key: 'fr:personne', cat: 'negation', re: /(?<!(?:^|[^\p{L}])(?:une|la|cette|chaque|des|les|en|seule|bonne|autre|quelle)\s+)(?<![\p{L}\p{N}_])personne(?![\p{L}\p{N}_])/giu },
+  { key: 'fr:personne', cat: 'negation', re: PERSONNE, count: wordFirst('personne', PERSONNE.source) },
   // ne … plus ("no longer"): plus within two words after ne / n'.
-  { key: 'fr:ne-plus', cat: 'negation', re: /(?<![\p{L}])n(?:e\s+|['’])(?:[\p{L}'’-]+\s+){0,2}?plus(?![\p{L}])/giu },
+  { key: 'fr:ne-plus', cat: 'negation', re: /(?<![\p{L}])n(?:e\s+|['’])(?:[\p{L}'’-]+\s+){0,2}?plus(?![\p{L}])/giu, count: countNePlus },
   ...modal('fr:devoir', { '1sg': ['dois', 'devais', 'devrai'], '2sg': ['dois', 'devais', 'devras'], '3sg': ['doit', 'devait', 'devra', 'dû'], '1pl': ['devons', 'devions', 'devrons'], '2pl': ['devez', 'deviez', 'devrez'], '3pl': ['doivent', 'devaient', 'devront'] }),
   ...modal('fr:devoir-cond', { '1sg': ['devrais'], '2sg': ['devrais'], '3sg': ['devrait'], '1pl': ['devrions'], '2pl': ['devriez'], '3pl': ['devraient'] }),
   ...modal('fr:pouvoir', { '1sg': ['peux', 'pouvais', 'pourrai'], '2sg': ['peux', 'pouvais', 'pourras'], '3sg': ['peut', 'pouvait', 'pourra'], '1pl': ['pouvons', 'pouvions', 'pourrons'], '2pl': ['pouvez', 'pouviez', 'pourrez'], '3pl': ['peuvent', 'pouvaient', 'pourront'] }),
@@ -186,7 +230,8 @@ export function isLemmaWord(w: string, lang: string): boolean {
 
 /** Count of `cls` in `text` (Russian folded). */
 export function lemmaCount(cls: LemmaClass, text: string): number {
-  return (foldYo(text).match(cls.re) ?? []).length;
+  const folded = foldYo(text);
+  return cls.count === undefined ? folded.match(cls.re)?.length ?? 0 : cls.count(folded);
 }
 
 /** The first lemma class whose count differs, or null. */

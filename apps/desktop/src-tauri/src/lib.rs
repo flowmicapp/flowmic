@@ -445,6 +445,7 @@ pub fn run() {
         ))
         .invoke_handler(tauri::generate_handler![
             shell::accessibility::accessibility_status,
+            shell::capsule_style::capsule_shows_by_itself,
             shell::accessibility::open_accessibility_settings,
             shell::settings_route::settings_update,
             shell::settings_route::settings_list,

@@ -321,6 +321,26 @@ class AiComposeDone extends AiComposeEvent {
   }
 }
 
+/// Which limit of the website trial refused a visitor without an account (book 04
+/// §3.4-b `trial_limit`; which rule is which value: book 22 §4.3).
+enum TrialLimit {
+  textTooLong('text_too_long'),
+  visitorSpent('visitor_spent'),
+  daySpent('day_spent');
+
+  const TrialLimit(this.wire);
+  final String wire;
+
+  /// Null for an absent value and for one this version does not know: the bare
+  /// code then keeps the sentence it has.
+  static TrialLimit? of(Object? wire) {
+    for (final TrialLimit v in values) {
+      if (v.wire == wire) return v;
+    }
+    return null;
+  }
+}
+
 /// Terminal failure. Both fields are NonEmpty on the wire. CLAUDE.md red line:
 /// an LLM failure is reported, never papered over with the original text — the
 /// consumer restores the pre-operation buffer AND says the run failed.
@@ -328,10 +348,14 @@ class AiComposeError extends AiComposeEvent {
   const AiComposeError({
     required this.code,
     required this.message,
+    this.trialLimit,
     String? requestId,
   }) : super(requestId);
   final String code;
   final String message;
+
+  /// Only from a relay that sends it, and only for a visitor of the website trial.
+  final TrialLimit? trialLimit;
 
   static AiComposeError? tryFromJson(Map<String, Object?> j) {
     final Object? code = j['code'];
@@ -340,6 +364,7 @@ class AiComposeError extends AiComposeEvent {
     return AiComposeError(
       code: code,
       message: msg is String ? msg : '',
+      trialLimit: TrialLimit.of(j['trial_limit']),
       requestId: _echo(j),
     );
   }

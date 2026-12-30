@@ -19,7 +19,7 @@
 
 import type { FinalResult } from './engines/base';
 import type { AudioSession } from './audio/session';
-import type { EngineSessionReconnectLadder } from './engine-session';
+import type { DialUnderWay, EngineSessionReconnectLadder } from './engine-session';
 import type { EngineIdleHangup } from './engine-idle-hangup';
 import type { SoftSegmentCadence } from './segment-boundary';
 import type { SegmentPauseAccount } from './segment-pause';
@@ -36,6 +36,9 @@ import { logCutIfFlushed, type LastFlushFacts } from './cut-log';
 import { dropTerminalDash, type OpenSeamCarry } from './seam-artifact';
 import { PCM_BYTES_PER_MS } from './tuning-env';
 import { errorPlace } from '../obs/no-text';
+import { chooseClosingRoute, closingRouteFailed, owesClosingDial, replayForReconnect, type FailoverHost, type FailoverState } from './orchestrator-failover';
+import type { StallWatch } from './stall-watch';
+import { stallUnsaid, STALL_UNSAID_ERROR } from './orchestrator-stall';
 
 /**
  * Everything the terminal family needs off the orchestrator — the same
@@ -64,6 +67,9 @@ export interface TerminalHost {
   closingDialError: Error | null;
   terminalErrorSpoken: boolean;
   readonly segmentNotTranscribedDeclared: boolean;
+  /** card NR-443 — voice lost in the MIDDLE of the recording (`heard-audio.ts` `noteEvicted`); a long recording's phone owes it by itself. */
+  readonly heard: { readonly voiceLost: boolean };
+  readonly continuous: boolean;
   currentSegmentIdx: number;
   startInput: StartInput | null;
   readonly cadence: SoftSegmentCadence;
@@ -82,7 +88,7 @@ export interface TerminalHost {
   /** [atMs] — card RC4-S5: the row ends where the recording ended, not where its final left. */
   segmentDurationMs(atMs?: number): number;
   flushAndEmitFinal(isSegment: boolean, durationMs: number): Promise<boolean>;
-  closeEngine(): Promise<void>;
+  closeEngine(leg?: unknown): Promise<void>;
   /** card HANGUP-2 — what the ladder's rung does (`attemptReconnect`, engine-session.ts), run by {@link settleOwedVoice}. */
   spawnEngine(): Promise<void>;
   /** Returns the bytes the replay handed the leg (card RC-3b; RC6 reads it for the closing rung's `ready`). */
@@ -95,7 +101,21 @@ export interface TerminalHost {
   readonly lastEngineFedSeq: number;
   /** card RC4-S5 — a dead leg's unanswered floor (card RC-L, `orchestrator-core.ts`), for {@link unheardFromMs}. */
   readonly unansweredFloorSeq: number | null;
+  /** card STT-FAILOVER — a second route being dialled when the recording ends is waited for, like a rollover. */
+  readonly failoverState: FailoverState;
+  /** card NR-448 — how long the release waited, and whether a leg was dialled for it (`orchestrator-stall.ts`). */
+  readonly stallWatch: StallWatch | undefined;
+  readonly spawnGeneration: number;
+  readonly engineOpening: boolean;
 }
+
+/** card NR-448 — a dial already under way counts as this release's own: a second one after it could outlast the phone's 15 s. */
+function noteReleased(host: TerminalHost, endedAtMs: number, byPerson: boolean): void {
+  host.stallWatch?.released(endedAtMs, host.spawnGeneration - (host.engineOpening ? 1 : 0), byPerson);
+}
+
+/** The same object, as `orchestrator-failover.ts` sees it. */
+function asFailoverHost(host: TerminalHost): FailoverHost { return host as unknown as FailoverHost; }
 
 /**
  * 🔴 card HANGUP-2 — the release came while words were owed a replay AND the
@@ -123,22 +143,43 @@ export interface TerminalHost {
  * book 15 §6 G-23 records what an undeclared client gets.
  */
 function owesClosingRung(host: TerminalHost, rungPending: boolean): boolean {
-  return rungPending && host.engine === null && host.unheardVoice && !host.terminated;
+  // card STT-FAILOVER: with a second route configured the dial is owed although no rung was waiting (the doc's reason
+  // against it is time, and there both dials are capped at 3 s).
+  return (rungPending || owesClosingDial(asFailoverHost(host))) && host.engine === null && host.unheardVoice && !host.terminated;
 }
 
-/** Guarded by {@link owesClosingRung} at both call sites, and the guard is SYNCHRONOUS on
+/** card NR-443 — how long the release waits for a dial that was already under way (book 06 §4.2). Not the dial's own cap:
+ *  a connection that is dialled and never answers would keep the person waiting for up to 5 s. One that needs longer
+ *  than this loses its last words, and the loss is said. */
+export const DIAL_UNDER_WAY_WAIT_MS = 2_000;
+
+/** card NR-443 — a rung was DIALLING when the recording ended (not waiting: that is {@link owesClosingRung}), and words
+ *  are owed. That dial is the last one, so it is waited for. It used to be left alone: the closing flush went to a leg
+ *  that was not open, the words were reported lost, and the service answered a tenth of a second later. Asked only for
+ *  a client that is told about losses, and waited for no longer than {@link DIAL_UNDER_WAY_WAIT_MS}.
+ *  card NR-448 — and for everybody when it was us who ended the silent connection (`stallUnsaid`). */
+function dialUnderWay(host: TerminalHost): DialUnderWay | null {
+  if (!(host.segmentNotTranscribedDeclared || stallUnsaid(host)) || !host.unheardVoice || host.terminated) return null;
+  const dial = host.ladder.takeDialUnderWay();
+  return dial && (dial.attempt.leg === null || dial.attempt.leg === host.engine) ? dial : null;
+}
+
+/** Guarded by {@link owesClosingRung} or {@link dialUnderWay} at both call sites, and the guard is SYNCHRONOUS on
  *  purpose: an unconditional `await` here would cost the common release one microtask turn,
  *  which is the exact 10-red timeout `stopRecording`'s load-bearing `if` already documents. */
-async function settleOwedVoice(host: TerminalHost): Promise<void> {
+async function settleOwedVoice(host: TerminalHost, underWay: DialUnderWay | null = null): Promise<void> {
+  if (!underWay) chooseClosingRoute(asFailoverHost(host));
   try {
-    await raceSpawnTimeout(host.spawnEngine(), host.engineSpawnTimeoutMs, host._setTimeout, host._clearTimeout);
+    const [opened, capMs] = underWay ? [underWay.opened, DIAL_UNDER_WAY_WAIT_MS] : [host.spawnEngine(), host.engineSpawnTimeoutMs];
+    await raceSpawnTimeout(opened, capMs, host._setTimeout, host._clearTimeout);
   } catch (err) {
     console.error('[SttEngineOrchestrator] closing rung failed — the owed words are lost (G-23):', errorPlace(err));
-    recordClosingDialFailure(host, err); // card HANGUP-3
+    if (underWay && underWay.attempt.leg !== null) await host.closeEngine(underWay.attempt.leg); // timed out: half open
+    recordClosingDialFailure(host, closingRouteFailed(asFailoverHost(host), err)); // card HANGUP-3
     return;
   }
   if (host.terminated) { await host.closeEngine(); return; }
-  const replayedBytes = host.replayBufferTail(false, true);
+  const replayedBytes = replayForReconnect(asFailoverHost(host), true);
   host.idle.clear(); // the leg's birth armed a hang-up countdown; nothing may hang up a leg the closing flush owns
   // 🔴 card RC6 — this IS the rung the release cancelled, run once: it ends a reconnect, so it says so exactly as the
   // ladder's rung does (`engine-session.ts attemptReconnect`: `ready` + what the replay handed the new leg). The
@@ -188,6 +229,7 @@ export async function stopRecording(host: TerminalHost): Promise<void> {
   if (host.terminated || host.terminalizing) return host.terminalWork;
   host.terminalizing = true;
   const endedAtMs = host.now(); // card RC4-S5 — see {@link terminalRowMs}
+  noteReleased(host, endedAtMs, true);
   host.cadence.clear();
   host.idle.clear();
   const rungPending = host.ladder.hasPendingReconnect(); // card HANGUP-2 — read before the line below erases it
@@ -214,8 +256,10 @@ export async function stopRecording(host: TerminalHost): Promise<void> {
   // and NOT ONE assertion failure, because the flush timer was armed at a fake
   // time nobody would ever advance past.
   if (host.idle.isBusy) await host.idle.settle();
+  if (host.failoverState.work) await host.failoverState.work; // card STT-FAILOVER — ditto
+  const underWay = dialUnderWay(host); if (underWay) await settleOwedVoice(host, underWay);
   if (owesClosingRung(host, rungPending)) await settleOwedVoice(host); // card HANGUP-2 — the `if` is load-bearing, as above
-  if (!host.engine) { emitNoEngineTerminalFinal(host, endedAtMs); host.terminated = true; return; }
+  if (!host.engine) { host.stallWatch?.closed(host.now()); emitNoEngineTerminalFinal(host, endedAtMs); host.terminated = true; return; }
   feedVadClosureSilence(host.engine, host.now());
   const sinceMs = host.now(), head = { kind: 'stop' as const, reason: null, segment_idx: host.currentSegmentIdx, boundary_seq: host.lastEngineFedSeq, replayed_ms: null }; // card RC-6
   // The terminal flush is issued even when the rollover's flush had just timed
@@ -225,6 +269,7 @@ export async function stopRecording(host: TerminalHost): Promise<void> {
   // is late-bound (flush-final.ts), so a terminal flush that also times out
   // still settles on every word the rollover's flush had confirmed.
   await host.flushAndEmitFinal(false, terminalRowMs(host, endedAtMs));
+  host.stallWatch?.closed(host.now());
   logCutIfFlushed(head, host.lastFlush, sinceMs); // card RC-6
   await host.closeEngine();
   host.terminated = true;
@@ -258,10 +303,13 @@ export async function stopRecording(host: TerminalHost): Promise<void> {
 export async function handleAutoStop(host: TerminalHost, reason: 'hard_limit'): Promise<void> {
   host.emit('auto-stopped', { reason, limit_origin: host.session.limitOrigin });
   const endedAtMs = host.now(); // card RC4-S5 — see {@link terminalRowMs}
+  noteReleased(host, endedAtMs, false);
   const rungPending = host.ladder.hasPendingReconnect(); // card HANGUP-2 — see stopRecording
   host.cadence.clear(); host.idle.clear(); host.ladder.clearReconnectTimer();
   if (host.rolloverWork) { try { await host.rolloverWork; } catch { /* terminal path handles cleanup */ } }
   if (host.idle.isBusy) await host.idle.settle(); // card RT-2, and the `if` is load-bearing — see stop()
+  if (host.failoverState.work) await host.failoverState.work; // card STT-FAILOVER — ditto
+  const underWay = dialUnderWay(host); if (underWay) await settleOwedVoice(host, underWay);
   if (owesClosingRung(host, rungPending)) await settleOwedVoice(host); // card HANGUP-2 — the `if` is load-bearing, as above
   if (!host.engine) { emitNoEngineTerminalFinal(host, endedAtMs); host.terminated = true; return; }
   const sinceMs = host.now(), head = { kind: 'stop' as const, reason: null, segment_idx: host.currentSegmentIdx, boundary_seq: host.lastEngineFedSeq, replayed_ms: null }; // card RC-6
@@ -307,9 +355,10 @@ export function emitTerminalFinal(host: TerminalHost, r: Pick<FinalResult, 'text
   if (unheard) { host.engineErrorEmitted = true; host.emit('error', unheard); }
   // card HANGUP-3 — captured words the closing path could not deliver are SAID, before the final (same order,
   // same reason), and only to a client that declared it can render the code (owed-voice-verdict.ts).
-  const owed = unheard ? null : owedVoiceLostError(host.unheardVoice, host.terminalErrorSpoken, host.closingDialError, host.segmentNotTranscribedDeclared,
+  const owed = unheard ? null : owedVoiceLostError(host.unheardVoice || (host.heard.voiceLost && !host.continuous), host.terminalErrorSpoken, host.closingDialError, host.segmentNotTranscribedDeclared,
     host.unheardVoice ? unheardFromMs(host.session.replayTail(Number.POSITIVE_INFINITY), Math.min(host.lastEngineFedSeq, host.unansweredFloorSeq ?? Number.POSITIVE_INFINITY)) : null); // card RC4-S5
-  if (owed) { host.engineErrorEmitted = true; host.terminalErrorSpoken = true; host.emit('error', owed); }
+  if (!owed && !unheard && stallUnsaid(host)) { host.engineErrorEmitted = true; host.terminalErrorSpoken = true; host.emit('error', STALL_UNSAID_ERROR); return false; } // card NR-448: as RC-2 ends, no text
+  if (owed) { host.engineErrorEmitted = true; host.terminalErrorSpoken = true; host.emit('error', r.text === '' ? owed : { ...owed, sentence_follows: true }); } // card NR-478
   const emptyReason = emptyFinalCause(r.text, host.voiceBytesCaptured, host.engineErrorEmitted, host.sessionProducedText);
   // card CR-12-D — the terminal final closes the LAST segment, so it carries
   // that segment's pause exactly as a soft-segment final carries its own. A

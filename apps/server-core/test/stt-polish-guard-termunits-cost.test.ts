@@ -10,7 +10,7 @@ import { composeDictionary, DICTIONARY_PACKS } from '@flowmic/protocol';
 import { checkMeaningPreserved, diffWork, type GuardOpts } from '../src/stt/stt-polish-guard';
 import { checkMeaningPreserved as mainCheck } from '../src/stt/main-guard/stt-polish-guard';
 import { TERM_UNITS_MAX_TEXT } from '../src/stt/stt-polish-guard-termunits';
-import { fastestOf } from './helpers/timing';
+import { cpuMs, fastestOf } from './helpers/timing';
 
 const NUMS = ['twenty two', 'one hundred and five', 'three', 'forty nine', 'seven', '2026', 'sixteen', 'two thousand'];
 const TERMS = ['FlowMic', 'Kubernetes', 'Todoist', 'iPhone 16', 'Node 22', 'Claude Code', 'Apple Pay', 'Windows 11', 'OneDrive', 'Rockstore'];
@@ -114,7 +114,7 @@ describe('the term pass is bounded by the length of the text', () => {
       const raw = `use ${prefix}zaak in my line.`;
       const pol = `use ${prefix}qaa in my line.`;
       expect(pol.length).toBeLessThanOrEqual(25);
-      const t0 = performance.now();
+      const t0 = cpuMs();
       const res = checkMeaningPreserved(raw, pol, {
         strength: 'strict',
         language: 'en',
@@ -122,7 +122,7 @@ describe('the term pass is bounded by the length of the text', () => {
         declaredTerms: acct.terms,
         declaredForms: acct.forms,
       });
-      const dt = performance.now() - t0;
+      const dt = cpuMs() - t0;
       expect(res).toEqual(expect.objectContaining({ ok: true }));
       return dt;
     }, prefixes.length);

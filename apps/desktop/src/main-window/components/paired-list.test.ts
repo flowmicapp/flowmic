@@ -265,6 +265,44 @@ describe('an unreachable channel renders as "state unknown", never as an error o
   });
 });
 
+// ── the local service is starting, or did not start (07 §5) ──────────────────
+describe('nobody could ask the local service', () => {
+  const render = (props: { rows?: PresenceMobile[]; localStarting: boolean }): Promise<string> =>
+    renderToString(createSSRApp(PairedList, {
+      view: { rows: props.rows ?? [], unlisted: ['lan'] } satisfies PairedPresenceView,
+      reload: () => Promise.resolve(),
+      localStarting: props.localStarting,
+    }));
+
+  it('while it starts the card is still reading; it does not say that there is no phone', async () => {
+    const html = await render({ localStarting: true });
+    expect(html).toContain(S.dev_paired_loading);
+    expect(html).not.toContain(S.dev_paired_empty);
+    expect(html).not.toContain('chan-note');
+  });
+
+  it('when it did not start, the line says that it cannot be asked, and nothing else', async () => {
+    const html = await render({ localStarting: false });
+    expect(html).toContain(S.dev_paired_unlisted.split('{ch}')[1]!.slice(0, 8));
+    expect(html).not.toContain(S.dev_paired_empty);
+    expect(html).not.toContain(S.dev_paired_loading);
+  });
+
+  it('phones of the other channel stay on the page meanwhile, without a note', async () => {
+    const html = await render({ rows: [{ ...LAN_ROW, channel: 'cloud' }], localStarting: true });
+    expect(html).toContain('LAN 手机');
+    expect(html).not.toContain(S.dev_paired_loading);
+    expect(html).not.toContain('chan-note');
+  });
+
+  it('a page that could ask everybody and found nobody still says so', async () => {
+    const html = await renderToString(createSSRApp(PairedList, {
+      view: { rows: [], unlisted: [] } satisfies PairedPresenceView, reload: () => Promise.resolve(),
+    }));
+    expect(html).toContain(S.dev_paired_empty);
+  });
+});
+
 // ── owner 2026-08-02 screenshot: "there's a stray dot in front of the unpair row" ──────────────────
 describe('no stray list marker on the handset group row', () => {
   const SRC = readFileSync(fileURLToPath(new URL('./PairedList.vue', import.meta.url)), 'utf8');

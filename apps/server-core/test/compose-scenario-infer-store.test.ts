@@ -609,6 +609,15 @@ describe('M6 — the off-band inference round trip is metered', () => {
     expect(h.metered).toEqual([]);
   });
 
+  // Book 22 §4.6 (2026-12-28): the call failed after the provider had taken the request.
+  it('🔴 an error that brings figures is metered with them, once', async () => {
+    const h = harness({ answers: () => [{ kind: 'error', code: 'LLM_TIMEOUT', message: 'cut off', usage: { tokens_in: 31, tokens_out: 2 } }] });
+    grantConsent(h.db, 'local');
+    h.store.resolve({ userId: U, cfg: LOCAL_CFG, byok: false, processName: 'obsidian' });
+    await flush();
+    expect(h.metered).toEqual([{ userId: U, tokensIn: 31, tokensOut: 2, isByok: false }]);
+  });
+
   it('a `done` the provider gave NO usage for records NOTHING (absent ≠ 0)', async () => {
     // A recorded 0 would read as 「this call ran free」, which is a different claim
     // from 「we do not know what it cost」 — one value answering two questions.

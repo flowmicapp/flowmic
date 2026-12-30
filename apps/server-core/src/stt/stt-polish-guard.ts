@@ -20,6 +20,8 @@
 // `polishFinalText` (stt-polish.ts) must honour before ever letting a polished
 // string replace the raw final. Split out to respect the file-size cap.
 
+import { firstAround, kept } from './stt-guard-look-back';
+import { editOps, OP_DEL, OP_EQ, OP_SUB } from './stt-char-diff';
 import { DEFAULT_POLISH_STRENGTH, type PolishStrength } from '@flowmic/protocol';
 import {
   CLOSED_CLASS_CATEGORIES,
@@ -47,6 +49,8 @@ import {
   NO_TERM_UNITS, stripUnitTerms, TERM_UNITS_MAX_TEXT, TERM_UNITS_TOO_LONG, termMatches, termView,
   validUnitCopies, type TermUnit,
 } from './stt-polish-guard-termunits';
+import { dropsAmountCharacter } from './stt-polish-guard-amount';
+import { turnedMeaning } from './stt-polish-guard-opposites';
 import type { GuardOpts } from './stt-polish-guard-opts';
 
 export {
@@ -217,10 +221,11 @@ function diffSpans(a: string, b: string): DiffSpans {
   return { ...r, polStarts, spans };
 }
 
-/** Cells of the Levenshtein table filled so far: the cost test counts work, not time. */
+/** Pairs of characters the full Levenshtein tables would have had so far (stt-char-diff.ts fills
+ *  no table; the cost test of the term units still counts in these, not in time). */
 export const diffWork = { cells: 0 };
 
-/** Classic Levenshtein DP with backtrace, operating on Unicode codepoints
+/** Levenshtein distance with backtrace (stt-char-diff.ts), operating on Unicode codepoints
  *  (not UTF-16 code units) so CJK / astral characters diff correctly.
  *  Returns both the scalar edit distance (§3.1 bullet 1) and the
  *  contiguous changed regions ("hunks", fed into `openClassTokenDelta`
@@ -247,37 +252,18 @@ export function diffChars(a: string, b: string, onHunk?: (h: DiffHunk, rawStart:
   diffWork.cells += (n + 1) * (m + 1);
   if (n === 0 && m === 0) return { distance: 0, hunks: [] };
 
-  const w = m + 1;
-  const dp = new Int32Array((n + 1) * w);
-  for (let i = 0; i <= n; i++) dp[i * w] = i;
-  for (let j = 0; j <= m; j++) dp[j] = j;
-  for (let i = 1; i <= n; i++) {
-    const ai = A[pre + i - 1]!;
-    const row = i * w;
-    const prev = row - w;
-    for (let j = 1; j <= m; j++) {
-      if (ai === B[pre + j - 1]) dp[row + j] = dp[prev + j - 1]!;
-      else dp[row + j] = 1 + Math.min(dp[prev + j - 1]!, dp[prev + j]!, dp[row + j - 1]!);
-    }
-  }
-
   type Op = { op: 'eq' | 'sub' | 'del' | 'ins'; a?: string; b?: string };
   const ops: Op[] = [];
-  let i = n;
-  let j = m;
-  while (i > 0 || j > 0) {
-    const cur = dp[i * w + j]!;
-    if (i > 0 && j > 0 && A[pre + i - 1] === B[pre + j - 1] && cur === dp[(i - 1) * w + j - 1]) {
-      ops.push({ op: 'eq', a: A[pre + i - 1], b: B[pre + j - 1] }); i -= 1; j -= 1;
-    } else if (i > 0 && j > 0 && cur === dp[(i - 1) * w + j - 1]! + 1) {
-      ops.push({ op: 'sub', a: A[pre + i - 1], b: B[pre + j - 1] }); i -= 1; j -= 1;
-    } else if (i > 0 && cur === dp[(i - 1) * w + j]! + 1) {
-      ops.push({ op: 'del', a: A[pre + i - 1] }); i -= 1;
-    } else {
-      ops.push({ op: 'ins', b: B[pre + j - 1] }); j -= 1;
-    }
+  let distance = 0;
+  let i = pre;
+  let j = pre;
+  for (const op of editOps(A, B, pre, n, m)) {
+    if (op !== OP_EQ) distance += 1;
+    if (op === OP_EQ) ops.push({ op: 'eq', a: A[i++], b: B[j++] });
+    else if (op === OP_SUB) ops.push({ op: 'sub', a: A[i++], b: B[j++] });
+    else if (op === OP_DEL) ops.push({ op: 'del', a: A[i++] });
+    else ops.push({ op: 'ins', b: B[j++] });
   }
-  ops.reverse();
 
   const hunks: DiffHunk[] = [];
   let curRaw = '';
@@ -302,7 +288,7 @@ export function diffChars(a: string, b: string, onHunk?: (h: DiffHunk, rawStart:
   }
   if (inHunk) { hunks.push({ rawText: curRaw, polText: curPol }); onHunk?.(hunks[hunks.length - 1]!, rawStart, polStart); }
 
-  return { distance: dp[n * w + m]!, hunks };
+  return { distance, hunks };
 }
 
 /**
@@ -490,6 +476,17 @@ function lemmaDriftNonExempt(raw: string, pol: string, lang: string | undefined)
 }
 
 export function checkMeaningPreserved(rawText: string, polishedText: string, opts: GuardOpts = {}): GuardResult {
+  const verdict = judgeAsWritten(rawText, polishedText, opts);
+  if (!verdict.ok) return verdict;
+  // Asked for every client after everything else accepted; both only ever refuse.
+  // NR-435: 发票金额 may not become 发票金. A self-correction may drop what it corrects.
+  const change = verdict.selfCorrection !== true && dropsAmountCharacter(rawText, polishedText)
+    ? 'amount' : turnedMeaning(rawText, polishedText, opts.language);
+  return change === null ? verdict
+    : { ok: false, reason: `closed-class-drift:${change}`, ...(verdict.metrics ? { metrics: verdict.metrics } : {}) };
+}
+
+function judgeAsWritten(rawText: string, polishedText: string, opts: GuardOpts): GuardResult {
   if (rawText === polishedText) return { ok: true };
   const safeOpts: GuardOpts = opts.declaredTerms !== undefined || opts.declaredForms !== undefined
     ? {
@@ -662,17 +659,15 @@ function checkReading(
   const numberAllowance = lang === undefined ? 0 : Math.min(spelled(false), spelled(true));
   const editBound = Math.max(bounds.editFloor, bounds.editRatio * rawLen) + allowance + numberAllowance + dictation.chars;
 
-  const spans = introducedTermSpans(rawText, tv.view, tv.tokenTerms);
+  const spanAround = firstAround(introducedTermSpans(rawText, tv.view, tv.tokenTerms));
   const termsUsed = new Set<number>();
+  const stripped = kept(stripClosedClassAndPunct); // the same comma may have come in a thousand times
   let openClassDelta = termUnits.units.length;
   viewDiff.hunks.forEach((h, k) => {
     const start = viewDiff.polStarts[k] ?? -1;
-    const span = spans.findIndex(([s, e]) => start >= s && start + h.polText.length <= e);
+    const span = spanAround(start, start + h.polText.length);
     if (span >= 0) { termsUsed.add(span); return; }
-    openClassDelta += openClassTokenDelta(
-      stripClosedClassAndPunct(h.rawText),
-      stripClosedClassAndPunct(h.polText),
-    );
+    openClassDelta += openClassTokenDelta(stripped(h.rawText), stripped(h.polText));
   });
   openClassDelta += termsUsed.size;
   const words = (m: boolean): number => Math.max(0, numberWordCount(rawNum, lang, m) - numberWordCount(viewNum, lang, m));

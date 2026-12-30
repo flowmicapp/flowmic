@@ -41,6 +41,7 @@ import {
   startModelPolling,
   type ModelTransport,
 } from './model-client';
+import { withVerdicts } from './model-verdict-test-support';
 
 const BASE = 'http://127.0.0.1:34567';
 /** The pack every single-pack fixture is about. */
@@ -114,7 +115,7 @@ function body(
   topOver: Record<string, unknown> = {},
 ): Record<string, unknown> {
   const legacy = snap(legacyOver);
-  return {
+  return withVerdicts({
     ...legacy,
     catalog: [catEntry(PACK)],
     models: [legacy],
@@ -124,7 +125,7 @@ function body(
     busy_model_id: legacy.state === 'downloading' ? legacy.model_id : null,
     in_use_model_ids: [],
     ...topOver,
-  };
+  });
 }
 
 describe('model status reads', () => {
@@ -247,6 +248,40 @@ describe('model status reads', () => {
     const t = transport(() => body({ state: 'ready' }));
     await refreshModelStatus(t);
     expect(t.calls.map((c) => c.url)).toEqual([`${BASE}${MODEL_STATUS_PATH}`]);
+  });
+
+  it('🔴 waits as long as a slow first answer takes, and only asks once meanwhile', async () => {
+    const limits: number[] = [];
+    const spy = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => { limits.push(ms); return new AbortController().signal; });
+    try {
+      const calls: string[] = [];
+      let answer!: (r: unknown) => void;
+      const t: ModelTransport = {
+        baseUrl: async () => BASE,
+        fetch: ((url: string) => { calls.push(String(url)); return new Promise((r) => { answer = r; }); }) as unknown as typeof globalThis.fetch,
+      };
+      const asks = [refreshModelStatus(t), refreshModelStatus(t), refreshModelStatus(t)];
+      await vi.waitFor(() => expect(calls).toHaveLength(1));
+      // The first answer of a service that reads 2 GB of packs took over 20 s.
+      expect(limits.every((ms) => ms >= 60_000), String(limits)).toBe(true);
+      expect(modelStore.reach).toBe('unknown'); // 「starting up」, not 「does not answer」
+      answer({ status: 200, json: async () => body({ state: 'ready' }) });
+      await Promise.all(asks);
+      expect([modelStore.reach, calls.length]).toEqual(['ok', 1]);
+      await refreshModelStatus(transport(() => body({ state: 'absent' }))); // and the next one asks again
+      expect(modelStore.snapshot?.state).toBe('absent');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('a service that came back is asked itself, not awaited through the old question', async () => {
+    const never: ModelTransport = { baseUrl: async () => BASE, fetch: (() => new Promise(() => {})) as unknown as typeof globalThis.fetch };
+    void refreshModelStatus(never);
+    const t = transport(() => body({ state: 'ready' }));
+    onSidecarPhaseForModel('healthy', t);
+    await vi.waitFor(() => expect(modelStore.reach).toBe('ok'));
+    expect(t.calls).toHaveLength(1);
   });
 
   it('🔴 every request is a SIMPLE one — no header may sneak a CORS preflight back in', async () => {
@@ -455,18 +490,82 @@ describe('the actions', () => {
     expect(modelStore.reach).toBe('ok');
   });
 
-  it('🔴 a refused action is SAID, and does not become a verdict about the service', async () => {
-    await refreshModelStatus(transport(() => body({ state: 'absent' })));
-    expect(modelStore.reach).toBe('ok');
+  /** The press goes wrong as `press` says; a status read answers `reads` (last one repeats). */
+  function rough(press: { error: unknown } | { status: number; body: unknown }, reads: unknown[]): ModelTransport & { calls: Call[] } {
+    const calls: Call[] = [];
+    let n = 0;
+    return {
+      calls,
+      baseUrl: async () => BASE,
+      fetch: (async (url: string, init?: { method?: string }) => {
+        calls.push({ url: String(url), method: init?.method ?? 'GET' });
+        if (init?.method === 'POST') {
+          if ('error' in press) throw press.error;
+          return { status: press.status, json: async () => press.body } as unknown as Response;
+        }
+        const answer = reads[Math.min(n, reads.length - 1)];
+        n += 1;
+        if (answer instanceof Error) throw answer;
+        return { status: 200, json: async () => answer } as unknown as Response;
+      }) as unknown as typeof globalThis.fetch,
+    };
+  }
+  const timedOut = { error: new DOMException('signal timed out', 'TimeoutError') };
 
-    await startModelDownload(PACK, undefined, transport(() => new Error('EBUSY: another download is running')));
-    // Said: a pressed button that did nothing is indistinguishable from one
-    // that worked.
-    expect(modelStore.actionError).toContain('EBUSY');
-    // NOT a reachability verdict: 「this request was refused」 and 「the service
-    // is not answering」 are two facts, and only the poll may answer the second.
+  it('🔴 no answer in time is not 「no」: the status is asked again, and it says the download runs', async () => {
+    await refreshModelStatus(transport(() => body({ state: 'absent', bytes_done: 0 })));
+    const t = rough(timedOut, [body({ state: 'downloading', bytes_done: 7 })]);
+    await startModelDownload(PACK, 'en', t);
+    expect(t.calls.map((c) => c.method)).toEqual(['POST', 'GET']);
+    expect(modelStore.snapshot?.state).toBe('downloading');
+    expect([modelStore.nothingHappened, modelStore.actionError]).toEqual([false, null]);
+  });
+
+  it('🔴 no answer in time and nothing to see yet: still never 「nothing was started」', async () => {
+    await refreshModelStatus(transport(() => body({ state: 'absent' })));
+    await startModelDownload(PACK, 'en', rough(timedOut, [body({ state: 'absent' })]));
+    expect(modelStore.nothingHappened).toBe(false);
+    expect(modelStore.actionError).toContain('timed out'); // the fold has the reason
     expect(modelStore.reach).toBe('ok');
+  });
+
+  it('the connection broke and the status shows no change: that one IS said', async () => {
+    await refreshModelStatus(transport(() => body({ state: 'absent' })));
+    await startModelDownload(PACK, 'en', rough({ error: new TypeError('Failed to fetch') }, [body({ state: 'absent' })]));
+    expect([modelStore.nothingHappened, modelStore.actionError]).toEqual([true, 'Failed to fetch']);
+    expect(modelStore.reach).toBe('ok');
+  });
+
+  it('the connection broke and the service is gone: that is what is said, and no claim about the press', async () => {
+    await refreshModelStatus(transport(() => body({ state: 'absent' })));
+    await startModelDownload(PACK, 'en', rough({ error: new TypeError('Failed to fetch') }, [new TypeError('Failed to fetch')]));
+    expect([modelStore.nothingHappened, modelStore.reach]).toEqual([false, 'unreachable']);
     expect(modelStore.busy).toBe('');
+  });
+
+  it('🔴 a delete that broke halfway is not 「nothing was started」, and keeps its reason', async () => {
+    await refreshModelStatus(transport(() => body({ state: 'ready', disk_bytes: 4096 })));
+    const broke = { status: 500, body: { ok: false, error: 'MODEL_DELETE_FAILED', message: 'EBUSY' } };
+    await deleteModel(PACK, rough(broke, [body({ state: 'partial', disk_bytes: 96 })]));
+    expect([modelStore.nothingHappened, modelStore.actionError]).toEqual([false, 'MODEL_DELETE_FAILED: EBUSY']);
+    expect(modelStore.snapshot?.state).toBe('partial');
+    // Control: broke before the first file, so the same answer IS nothing.
+    await deleteModel(PACK, rough(broke, [body({ state: 'partial', disk_bytes: 96 })]));
+    expect(modelStore.nothingHappened).toBe(true);
+  });
+
+  it('🔴 an answer to a question from before the press does not undo what the press changed', async () => {
+    let answerOld!: (r: unknown) => void;
+    const slow: ModelTransport = {
+      baseUrl: async () => BASE,
+      fetch: (() => new Promise((r) => { answerOld = r; })) as unknown as typeof globalThis.fetch,
+    };
+    const old = refreshModelStatus(slow);
+    await Promise.resolve();
+    await startModelDownload(PACK, 'en', transport(() => body({ state: 'downloading', bytes_done: 5 })));
+    answerOld({ status: 200, json: async () => body({ state: 'absent' }) });
+    await old;
+    expect(modelStore.snapshot?.state).toBe('downloading');
   });
 
   it('🔴 a NAMED refusal ({ok:false,error,message}) lands in actionError with both halves, reach untouched', async () => {
@@ -481,6 +580,7 @@ describe('the actions', () => {
     })));
     expect(modelStore.actionError).toContain('MODEL_ROOT_BUSY');
     expect(modelStore.actionError).toContain('a download is running');
+    expect(modelStore.nothingHappened).toBe(true);
     expect(modelStore.reach).toBe('ok');
     // The refusal carries no status, so the one we had stays — a said-no must
     // not blank the screen either.
@@ -588,6 +688,36 @@ describe('the poller', () => {
     stop();
     await vi.advanceTimersByTimeAsync(POLL_IDLE_MS * 3);
     expect(calls.length).toBe(4);
+  });
+});
+
+describe('a press while the poll still waits for a slow service', () => {
+  beforeEach(() => { vi.useFakeTimers(); resetModelStoreForTest(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('🔴 the numbers move at once, and there is still one loop', async () => {
+    let gets = 0;
+    let answerFirst!: (r: unknown) => void;
+    const t: ModelTransport = {
+      baseUrl: async () => BASE,
+      fetch: ((_url: string, init?: { method?: string }) => {
+        const answer = { status: 200, json: async () => body({ state: 'downloading', bytes_done: 10 + gets }) };
+        if (init?.method === 'POST') return Promise.resolve(answer);
+        gets += 1;
+        return gets === 1 ? new Promise((r) => { answerFirst = r; }) : Promise.resolve(answer);
+      }) as unknown as typeof globalThis.fetch,
+    };
+    const stop = startModelPolling(t);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(gets).toBe(1); // it waits, and nobody asks a second time
+    await startModelDownload(PACK, 'en', t);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(gets).toBe(2);
+    answerFirst({ status: 200, json: async () => body({ state: 'absent' }) });
+    await vi.advanceTimersByTimeAsync(3 * POLL_FAST_MS);
+    expect(gets).toBe(5);
+    expect(modelStore.snapshot?.state).toBe('downloading');
+    stop();
   });
 });
 

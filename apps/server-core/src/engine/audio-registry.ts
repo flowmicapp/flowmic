@@ -65,6 +65,9 @@ interface InternalEntry extends AudioSessionEntry {
   graceTimer: ReturnType<typeof setTimeout> | null;
   /** Deferred work owed to the PC if the mobile never comes back (presence). */
   onExpire: Array<() => void>;
+  /** NR-360 — tells the computer this recording was thrown away. See
+   *  [[AudioSessionRegistry.dispose]] for when it runs. */
+  onDiscarded: (() => void) | null;
 }
 
 export interface AudioSessionRegistryOptions {
@@ -77,6 +80,11 @@ export interface AudioSessionRegistryOptions {
 
 export class AudioSessionRegistry {
   private readonly entries = new Map<string, InternalEntry>();
+  /** NR-360 — per room, the recording its computer was last told about and has
+   *  not been told the end of. One computer shows ONE recording whichever phone
+   *  it comes from, so a phone whose window runs out may not close what another
+   *  phone has started since: `audio:stop` carries no recording id. */
+  private readonly shown = new Map<string, InternalEntry>();
   private readonly setT: typeof setTimeout;
   private readonly clearT: typeof clearTimeout;
   readonly graceMs: number;
@@ -126,9 +134,16 @@ export class AudioSessionRegistry {
   /** Install a fresh session for `key`. A surviving same-key session is disposed
    *  first: a new audio:start IS a new utterance (never two engines on one
    *  pairing), and a pending grace is cancelled because the phone is provably
-   *  back — its deferred pc:mobile-left must NOT fire. */
-  put(init: { key: string; roomUuid: string; pairingId: string; socket: Socket; fannedOut: boolean }): AudioSessionEntry {
-    this.dispose(init.key);
+   *  back — its deferred pc:mobile-left must NOT fire.
+   *
+   *  NR-360: `shown` moves to the new recording BEFORE the old one goes. When the
+   *  computer has just been sent this start, the old recording is no longer what
+   *  it shows and its end is not announced; when it has not (`delivery:'none'`),
+   *  the computer still shows the old one, and that one is announced as gone. */
+  put(init: {
+    key: string; roomUuid: string; pairingId: string; socket: Socket; fannedOut: boolean;
+    onDiscarded?: () => void;
+  }): AudioSessionEntry {
     const entry: InternalEntry = {
       key: init.key,
       roomUuid: init.roomUuid,
@@ -139,7 +154,10 @@ export class AudioSessionRegistry {
       fannedOut: init.fannedOut,
       graceTimer: null,
       onExpire: [],
+      onDiscarded: init.onDiscarded ?? null,
     };
+    if (init.fannedOut) this.shown.set(init.roomUuid, entry);
+    this.dispose(init.key);
     this.entries.set(init.key, entry);
     return entry;
   }
@@ -164,20 +182,36 @@ export class AudioSessionRegistry {
     if (!entry) return null;
     this.cancelGrace(entry);
     this.entries.delete(key);
+    this.forgetShown(entry); // the caller mirrors the stop itself
     return entry;
   }
 
   /** Tear the session down for good: engine disposed, timer cleared, entry gone.
    *  Any deferred expiry callback is DROPPED, not run (dispose is the "the phone
-   *  is back / superseded" path; the expiry path calls its callbacks itself). */
-  dispose(key: string): void {
+   *  is back / superseded" path; the expiry path calls its callbacks itself).
+   *
+   *  🔴 NR-360 — and the computer hears it. No stop ever arrived on any path that
+   *  ends here, so until this the computer went on showing a recording that no
+   *  longer existed. It is told only when ALL of these hold: its start was sent
+   *  there and it is still the recording that computer shows (`shown` answers
+   *  both), and it had not already ended by itself (`settled`). Book 15 §3.2 is the contract.
+   *
+   *  `announce: false` is for shutdown only. */
+  dispose(key: string, announce = true): void {
     const entry = this.entries.get(key);
     if (!entry) return;
     this.cancelGrace(entry);
     this.entries.delete(key);
+    // Read before the teardown: disposing settles.
+    const lost = announce && this.shown.get(entry.roomUuid) === entry && entry.orchestrator?.settled !== true;
+    this.forgetShown(entry);
     entry.socket = null;
-    entry.orchestrator?.dispose();
-    entry.orchestrator = null;
+    try {
+      entry.orchestrator?.dispose();
+    } finally {
+      entry.orchestrator = null;
+      if (lost) entry.onDiscarded?.();
+    }
   }
 
   /**
@@ -206,7 +240,7 @@ export class AudioSessionRegistry {
       entry = {
         key, roomUuid, pairingId, socket: null,
         orchestrator: null, paused: false, fannedOut: false,
-        graceTimer: null, onExpire: [],
+        graceTimer: null, onExpire: [], onDiscarded: null,
       };
       this.entries.set(key, entry);
     }
@@ -252,7 +286,11 @@ export class AudioSessionRegistry {
    *  expiry callbacks are dropped: the server is going down, it does not get to
    *  narrate presence on the way out. */
   stopAll(): void {
-    for (const key of [...this.entries.keys()]) this.dispose(key);
+    for (const key of [...this.entries.keys()]) this.dispose(key, false);
+  }
+
+  private forgetShown(entry: InternalEntry): void {
+    if (this.shown.get(entry.roomUuid) === entry) this.shown.delete(entry.roomUuid);
   }
 
   private cancelGrace(entry: InternalEntry): void {

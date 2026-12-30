@@ -1,7 +1,7 @@
 // LM-CAT phase A/B/C acceptance (task file §8):
 //   ① every spoken language has at least one osi/cc-by offline-or-quasi row;
 //   ② SenseVoice stays, labelled funasr-model (never "open source");
-//   ③ streaming rows refuse loading with a named reason;
+//   ③ a preview pack is never the model that writes the transcript;
 //   ⑤ SHERPA_REPO is a derived alias, not a second registry;
 //   §6 the resolution ladder; the selection store; the movable models root.
 //
@@ -13,20 +13,20 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  baseLang, CATALOG_SPOKEN_LANGS, catalogCanServe, catalogModelById,
-  catalogRowsForLanguage, isLoadableThisPhase, MODEL_CATALOG,
+  baseLang, CATALOG_SPOKEN_LANGS, catalogModelById, downloadBytesOf, isPreviewModel, MODEL_CATALOG,
   SENSE_VOICE_MODEL_ID, sherpaModelCanRecognize,
 } from '../src/stt/sherpa/model-catalog';
 import {
-  CatalogRoleMissingError, offlineModelConfigFor, StreamingLoaderUnsupportedError,
+  CatalogRoleMissingError, offlineModelConfigFor, PreviewModelAsFinalError, previewRecognizerConfigFor,
 } from '../src/stt/sherpa/loader-config';
 import {
-  SHERPA_MODEL_FILES, SHERPA_REPO, configuredModelsRoot, defaultModelsRoot,
+  SHERPA_MODEL_FILES, SHERPA_REPO, configuredModelsRoot, defaultModelsRoot, modelsRootPointerPath,
   resolveModelDir, resolveModelsRoot, setModelsRoot,
 } from '../src/stt/sherpa/model-manifest';
 import { readModelSelection, writeModelSelection } from '../src/stt/sherpa/model-selection';
-import { candidateRowsForLanguage, resolveReadyModelForLanguage } from '../src/stt/sherpa/model-resolve';
+import { candidateRowsForLanguage, localEngineCanServe, resolveReadyModelForLanguage } from '../src/stt/sherpa/model-resolve';
 import { resetSherpaModelControllers } from '../src/stt/sherpa/model-downloader';
+import { onPlatform } from './helpers/platform';
 
 afterEach(() => resetSherpaModelControllers());
 
@@ -53,8 +53,8 @@ describe('catalog coverage (task §8 acceptance ①)', () => {
 
   it('🔴 every spoken language has ≥1 osi/cc-by row that is offline or quasi (downloadable this phase)', () => {
     for (const lang of CATALOG_SPOKEN_LANGS) {
-      const usable = catalogRowsForLanguage(lang).filter(
-        (m) => isLoadableThisPhase(m) &&
+      const usable = MODEL_CATALOG.filter(
+        (m) => m.spoken.includes(lang) && !isPreviewModel(m) &&
           (m.license_class === 'osi' || m.license_class === 'cc-by') &&
           (m.streaming === 'offline' || m.streaming === 'quasi'),
       );
@@ -108,7 +108,7 @@ describe('catalog coverage (task §8 acceptance ①)', () => {
   });
 
   it('every downloadable row has files with roles enough to build its loader config', () => {
-    for (const m of MODEL_CATALOG.filter(isLoadableThisPhase)) {
+    for (const m of MODEL_CATALOG.filter((m) => !isPreviewModel(m))) {
       // Building the config for a fake dir exercises every required role.
       const cfg = offlineModelConfigFor(m, 'X:/fake', 'en', 2);
       expect(cfg['tokens']).toBeDefined();
@@ -116,37 +116,68 @@ describe('catalog coverage (task §8 acceptance ①)', () => {
   });
 });
 
-// ── ③ streaming refuses, by name ─────────────────────────────────────────────
+// ── ③ a preview pack never becomes the model that writes the transcript ─────
 
-describe('streaming rows refuse this phase (task §8 acceptance ③)', () => {
-  const streamingRows = MODEL_CATALOG.filter((m) => m.streaming === 'streaming');
+describe('preview packs (06 §3.1 ⑧)', () => {
+  const previews = MODEL_CATALOG.filter(isPreviewModel);
 
-  it('the catalog DOES list a streaming row (fr) — existence is the point', () => {
-    expect(streamingRows.length).toBeGreaterThanOrEqual(1);
-    expect(streamingRows.some((m) => m.spoken.includes('fr'))).toBe(true);
+  it('there are three, and each is complete enough to download and to open', () => {
+    expect(previews.map((m) => m.model_id)).toHaveLength(3);
+    for (const m of previews) {
+      const cfg = previewRecognizerConfigFor(m, 'X:/fake') as { modelConfig: Record<string, unknown>; enableEndpoint: unknown };
+      expect(cfg.modelConfig['numThreads'], m.model_id).toBe(1);
+      expect(cfg.modelConfig['tokens'], m.model_id).toBe(join('X:/fake', 'tokens.txt'));
+      expect(Object.keys(cfg.modelConfig['transducer'] as object).sort()).toEqual(['decoder', 'encoder', 'joiner']);
+      expect(downloadBytesOf(m), m.model_id).toBeGreaterThan(0);
+    }
   });
 
-  it('🔴 loading one throws the NAMED refusal, not a generic failure', () => {
-    for (const m of streamingRows) {
+  it('🔴 opening one as the final model is refused by name', () => {
+    for (const m of previews) {
       let thrown: unknown;
-      try { offlineModelConfigFor(m, 'X:/fake', 'fr', 2); } catch (e) { thrown = e; }
-      expect(thrown).toBeInstanceOf(StreamingLoaderUnsupportedError);
-      expect((thrown as Error).message).toContain('streaming');
+      try { offlineModelConfigFor(m, 'X:/fake', m.spoken[0]!, 2); } catch (e) { thrown = e; }
+      expect(thrown).toBeInstanceOf(PreviewModelAsFinalError);
       expect((thrown as Error).message).toContain(m.model_id);
     }
   });
 
-  it('streaming rows are not loadable-this-phase and never resolvable', () => {
-    for (const m of streamingRows) expect(isLoadableThisPhase(m)).toBe(false);
-    const env = tempEnv();
-    // fr candidates must not contain the streaming row even though it is the
-    // only fr-dedicated pack.
-    for (const c of candidateRowsForLanguage('fr', {})) {
-      expect(c.streaming).not.toBe('streaming');
+  it('🔴 no language reaches one, not even by a stored pick, nor with no language named', () => {
+    for (const m of previews) {
+      for (const lang of ['auto', '*', ...m.spoken]) {
+        const pick = { [lang]: m.model_id, zh: m.model_id };
+        const ids = candidateRowsForLanguage(lang, pick).map((r) => r.model_id);
+        expect(ids.length, 'the probe must see the others').toBeGreaterThan(0);
+        expect(ids, `${m.model_id} for ${lang}`).not.toContain(m.model_id);
+      }
     }
-    void env;
   });
 
+  it('🔴 one cannot be stored as a pick, and an older stored one is ignored', () => {
+    const env = tempEnv();
+    const id = previews[0]!.model_id;
+    expect(() => writeModelSelection('zh', id, env)).toThrow();
+    writeModelSelection('zh', SENSE_VOICE_MODEL_ID, env);
+    const file = join(modelsRootPointerPath(env), '..', 'stt-model-selection.json');
+    writeFileSync(file, readFileSync(file, 'utf8').replaceAll(SENSE_VOICE_MODEL_ID, id));
+    expect(readFileSync(file, 'utf8')).toContain(id);
+    expect(readModelSelection(env)).toEqual({});
+  });
+});
+
+describe('what a download costs', () => {
+  it('the archive where that is the only source, the files everywhere else', () => {
+    for (const m of MODEL_CATALOG) {
+      const files = m.files.reduce((n, f) => n + (f.size ?? Number.NaN), 0);
+      if (m.sources.length > 0) expect(downloadBytesOf(m), m.model_id).toBe(files);
+      else {
+        expect(m.tarball?.size, `${m.model_id}: archive-only, so its size is what the user pays`).toBeGreaterThan(1_000_000);
+        expect(downloadBytesOf(m)).toBe(m.tarball!.size);
+      }
+    }
+  });
+});
+
+describe('a catalog row with a mistake in it', () => {
   it('a row missing a required role blames the catalog, not the download', () => {
     const sv = catalogModelById(SENSE_VOICE_MODEL_ID)!;
     const broken = { ...sv, files: sv.files.filter((f) => f.role !== 'tokens') };
@@ -159,7 +190,7 @@ describe('streaming rows refuse this phase (task §8 acceptance ③)', () => {
 
 // ── per-model language question + factory gate ───────────────────────────────
 
-describe('sherpaModelCanRecognize / catalogCanServe', () => {
+describe('sherpaModelCanRecognize / localEngineCanServe', () => {
   it('asks the row (fr: whisper yes, SenseVoice no) — the §8-④ reverse control lives in stt-routing.test.ts', () => {
     const turbo = catalogModelById('sherpa-onnx-whisper-turbo')!;
     const sv = catalogModelById(SENSE_VOICE_MODEL_ID)!;
@@ -169,10 +200,10 @@ describe('sherpaModelCanRecognize / catalogCanServe', () => {
     expect(sherpaModelCanRecognize('*', sv)).toBe(true); // wildcard passes
   });
 
-  it('catalogCanServe: all eight keys yes; an unclaimed language no', () => {
-    for (const lang of CATALOG_SPOKEN_LANGS) expect(catalogCanServe(lang), lang).toBe(true);
-    expect(catalogCanServe('it')).toBe(false);
-    expect(catalogCanServe('auto')).toBe(true);
+  it('localEngineCanServe: all eight keys yes; an unclaimed language no', () => {
+    for (const lang of CATALOG_SPOKEN_LANGS) expect(localEngineCanServe(lang), lang).toBe(true);
+    expect(localEngineCanServe('it')).toBe(false);
+    expect(localEngineCanServe('auto')).toBe(true);
   });
 
   it('baseLang strips exactly one region suffix', () => {
@@ -267,6 +298,7 @@ function stageSyn(env: NodeJS.ProcessEnv, row: CatalogModel): void {
 }
 
 describe('resolveReadyModelForLanguage — the §6 ladder (synthetic rows via the seam)', () => {
+  onPlatform('linux'); // it reads the real catalogue too, and there every pack works
   const REC = T({ model_id: 'syn-ko-recommended', tier: 'recommended' });
   const MULTI = T({ model_id: 'syn-multi', tier: 'multilingual', spoken: ['ko', 'fr', 'zh'], loader: 'whisper' });
   const LITE = T({ model_id: 'syn-ko-lite', tier: 'lite' });

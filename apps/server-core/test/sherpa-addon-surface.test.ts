@@ -15,6 +15,12 @@
 // ⇒ a 「release」 code path would be a promise the dependency cannot keep, so
 // none was written. This case is what will tell us the day that changes.
 //
+// ⚠️ LANG-MATCH (2026-12-28): the paragraph above is about an EXPLICIT free and
+// that is still so. What it does not say is that dropping the last reference and
+// letting the garbage collector run does release the native memory (measured on
+// Linux; figures in 06 §3.1 ⑤). `sherpa/recognizer-cache.ts` does that, so there
+// is no longer a cache for the life of the process.
+//
 // ── NR-46: `decodeAsync` EXISTS ─────────────────────────────────────────────
 // The other card's whole question is whether to move decoding off the JS
 // thread the way NR-38 moved construction. That option is only on the table

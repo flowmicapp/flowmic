@@ -607,12 +607,6 @@
       "name": "cloud_usage_minutes_exempt"
     },
     {
-      "key": "cloud_usage_context",
-      "shard": "cloud",
-      "kind": "string",
-      "name": "cloud_usage_context"
-    },
-    {
       "key": "cloud_usage_reset",
       "shard": "cloud",
       "kind": "string",
@@ -1277,6 +1271,18 @@
       "shard": "settings",
       "kind": "string",
       "name": "set_prefs_hint"
+    },
+    {
+      "key": "set_prefs_capsule_autohide",
+      "shard": "settings",
+      "kind": "string",
+      "name": "set_prefs_capsule_autohide"
+    },
+    {
+      "key": "set_prefs_capsule_autohide_hint",
+      "shard": "settings",
+      "kind": "string",
+      "name": "set_prefs_capsule_autohide_hint"
     },
     {
       "key": "set_prefs_capsule_reset",
@@ -1999,6 +2005,18 @@
       "name": "st_delivered"
     },
     {
+      "key": "st_sent_other",
+      "shard": "timeline",
+      "kind": "string",
+      "name": "st_sent_other"
+    },
+    {
+      "key": "st_sent_other_tip",
+      "shard": "timeline",
+      "kind": "string",
+      "name": "st_sent_other_tip"
+    },
+    {
       "key": "st_cached",
       "shard": "timeline",
       "kind": "string",
@@ -2095,6 +2113,13 @@
       "kind": "string",
       "name": "cap_delivered",
       "sameAs": "st_delivered"
+    },
+    {
+      "key": "cap_sent_other",
+      "shard": "capsule",
+      "kind": "string",
+      "name": "cap_sent_other",
+      "sameAs": "st_sent_other"
     },
     {
       "key": "cap_delivering",
@@ -4087,6 +4112,12 @@
       "name": "model_failed_next"
     },
     {
+      "key": "model_failed_disk_full",
+      "shard": "model",
+      "kind": "string",
+      "name": "model_failed_disk_full"
+    },
+    {
       "key": "model_notice_title",
       "shard": "model",
       "kind": "string",
@@ -4225,12 +4256,6 @@
       "name": "model_stream_quasi"
     },
     {
-      "key": "model_stream_streaming",
-      "shard": "model",
-      "kind": "string",
-      "name": "model_stream_streaming"
-    },
-    {
       "key": "model_use",
       "shard": "model",
       "kind": "string",
@@ -4303,6 +4328,12 @@
       "name": "model_no_packs"
     },
     {
+      "key": "model_offer_keep",
+      "shard": "model",
+      "kind": "string",
+      "name": "model_offer_keep"
+    },
+    {
       "key": "model_storage_title",
       "shard": "model",
       "kind": "string",
@@ -4352,6 +4383,44 @@
       "name": "modelResumedFrom",
       "params": [
         "size"
+      ]
+    },
+    {
+      "key": "settingsMsg.modelOfferMissing",
+      "shard": "settings",
+      "kind": "fn",
+      "name": "modelOfferMissing",
+      "params": [
+        "lang",
+        "size"
+      ]
+    },
+    {
+      "key": "settingsMsg.modelOfferBetter",
+      "shard": "settings",
+      "kind": "fn",
+      "name": "modelOfferBetter",
+      "params": [
+        "lang",
+        "size"
+      ]
+    },
+    {
+      "key": "settingsMsg.modelOfferBetterReady",
+      "shard": "settings",
+      "kind": "fn",
+      "name": "modelOfferBetterReady",
+      "params": [
+        "lang"
+      ]
+    },
+    {
+      "key": "settingsMsg.modelOfferNone",
+      "shard": "settings",
+      "kind": "fn",
+      "name": "modelOfferNone",
+      "params": [
+        "lang"
       ]
     },
     {

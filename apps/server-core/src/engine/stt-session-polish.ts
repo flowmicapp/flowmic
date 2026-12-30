@@ -44,7 +44,7 @@
 // thunk (`stt-session-refine.ts` `RefineContext`). The `polishDelivery()`
 // accessor also stays: it holds the literal the census reads.
 
-import { observedPolishFinalText } from '../obs/terminal-polish-timing'; import { polishWireSignalFor, type PolishSkipReason, type PolishWireSignal } from '../stt/stt-polish'; import { observePolishSignal } from '../stt/llm-reject-latch';
+import { observedPolishFinalText } from '../obs/terminal-polish-timing'; import { polishWireSignalFor, type PolishSkipReason, type PolishWireSignal } from '../stt/stt-polish'; import { observePolishSignal } from '../stt/llm-reject-latch'; import { TOO_LONG } from '../stt/polish-limits';
 import { keepOpenEnd } from '../stt/seam-artifact'; // card SEAM-2
 import { log } from '../log';
 import { errorPlace } from '../obs/no-text';
@@ -167,7 +167,7 @@ export async function runPolishedFinal(
     if (signal.polish === 'applied') text = keepOpenEnd(pureText, text, openEnd, base.language);
     // NR-130: the desktop's `capability.llm.rejected` fact (stt/llm-reject-latch.ts).
     try {
-      observePolishSignal(ctx.userId, polish.llm.cfg, signal);
+      if (result.reason !== TOO_LONG) observePolishSignal(ctx.userId, polish.llm.cfg, signal); // never sent ⇒ says nothing about the model
     } catch (err) {
       safeLog('warn', 'stt.polish reject latch failed', { error: errorPlace(err) });
     }

@@ -235,6 +235,7 @@ extension _RecoveryLegAttempt on RecoveryJournalLeg {
         identity,
         variant.sourceLang,
         accountChanges,
+        onWords: () => _noteWordsOnRows(j, commit: true),
       );
       // Closed ONLY when no session carried words: see
       // `ArticleScribe.endReplay` for why a cursor closed after a live session

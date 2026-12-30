@@ -16,6 +16,15 @@
 
 export const LATCH_WATCHDOG_MS = 6000;
 
+/** An engine status that says the open utterance is still being worked on: while a
+ *  local model loads (`loading`) or writes the recording down (`ready`) the service
+ *  repeats it every 5 s and sends nothing else, and either can take a minute. The lock
+ *  on the target window keeps the same rule (speak_liveness.rs `engine_at_work`); both
+ *  are checked against verify/fixtures/engine-status-sign-of-life.json. */
+export function engineAtWork(status: string): boolean {
+  return status === 'loading' || status === 'ready';
+}
+
 export class SpeakingWatchdog {
   private armed = false;
   private lastSignal = 0;
@@ -28,7 +37,8 @@ export class SpeakingWatchdog {
     this.lastSignal = now;
   }
 
-  /** A sustaining signal (stt:interim / stt:final / stt:level) — refresh the
+  /** A sustaining signal (stt:interim / stt:final / stt:level, or an engine status
+   *  that [[engineAtWork]] accepts) — refresh the
    *  deadline while the latch is armed. A level heartbeat keeps the latch alive
    *  well past 6 s from start, exactly as long as audio keeps flowing. */
   signal(now: number): void {

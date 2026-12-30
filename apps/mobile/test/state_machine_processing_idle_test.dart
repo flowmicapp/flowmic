@@ -137,4 +137,33 @@ void main() {
       async.flushMicrotasks();
     });
   });
+
+  // 06 §3.1 ⑧ — the computer's own model can need more than a minute to write a
+  // long wait down; the relay repeats `ready` every 5 s meanwhile
+  // (server-core `stt/decode-beat.ts`).
+  test('a model at work that says `ready` every 5 s is waited for; a hung one is not', () {
+    fakeAsync((FakeAsync async) {
+      final FakeSocketTransport t = FakeSocketTransport();
+      final PttSession s = newTestSession(transport: t);
+      final List<SttStall> stalls = <SttStall>[];
+      s.fsm.sttStalled.listen(stalls.add);
+      t.pushStatus(SocketStatus.connected);
+      async.flushMicrotasks();
+      s.fsm.onPttDown();
+      s.fsm.onPttUp();
+      for (int i = 0; i < 18; i++) {
+        async.elapse(const Duration(seconds: 5));
+        t.pushIncoming(FlowMicEvents.sttEngineStatus,
+            <String, Object?>{'status': 'ready', 'provider': 'sherpa-local'});
+        async.flushMicrotasks();
+      }
+      expect(s.fsm.session, SessionState.processing, reason: '90 s after the release');
+      expect(stalls, isEmpty);
+      async.elapse(const Duration(seconds: 16));
+      expect(stalls.single.reason, SttStallReason.timeout,
+          reason: 'the relay stopped saying it');
+      s.dispose();
+      async.flushMicrotasks();
+    });
+  });
 }

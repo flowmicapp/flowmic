@@ -542,10 +542,7 @@ export class ScenarioInferenceStore {
     // were spent whatever we then did with the text. Billing records cost, not
     // verdicts (the polish pass pinned the same rule). Absent usage = the
     // provider did not say, and an absent number is never recorded as a zero.
-    const usage =
-      outcome.kind === 'ok' || outcome.kind === 'unknown' || outcome.kind === 'rejected'
-        ? outcome.usage
-        : undefined;
+    const usage = outcome.kind === 'blocked' ? undefined : outcome.usage;
     if (usage) this.deps.recordUsage(userId, usage.tokensIn, usage.tokensOut, byok, principal);
 
     if (this.fingerprints.get(userId) !== fp) {

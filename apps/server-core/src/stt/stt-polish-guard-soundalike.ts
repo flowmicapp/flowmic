@@ -60,12 +60,19 @@ function fold(word: string, lang: string): string {
   return s.normalize('NFD').replace(/\p{M}/gu, '').replace(/[^a-z]/gu, '');
 }
 
+/** `word` without the silent letters a French word ends in, never fewer than its first two. */
+function withoutSilentEnd(word: string): string {
+  let n = word.length;
+  while (n > 2 && 'stdxzp'.includes(word[n - 1]!)) n -= 1;
+  return word.slice(0, n);
+}
+
 function spell(s: string, lang: string): string {
   switch (lang) {
     case 'fr':
       return s.replace(/ph/gu, 'f').replace(/(?:sc|s)?ch/gu, 'X').replace(/sh/gu, 'X').replace(/qu/gu, 'k')
         .replace(/g(?=[eiy])/gu, 'j').replace(/gu(?=[eiy])/gu, 'g').replace(/c(?=[eiy])/gu, 's').replace(/c/gu, 'k').replace(/x/gu, 'ks')
-        .replace(/h/gu, '').replace(/(?<=..)[stdxzp]+$/u, '');
+        .replace(/h/gu, '');
     case 'de':
       return s.replace(/t?sch/gu, 'X').replace(/ch/gu, 'X').replace(/ck/gu, 'k').replace(/ph/gu, 'f')
         .replace(/qu/gu, 'kv').replace(/th/gu, 't').replace(/dt/gu, 't').replace(/v/gu, 'f').replace(/w/gu, 'v')
@@ -84,7 +91,8 @@ function spell(s: string, lang: string): string {
 /** The consonant skeleton of `word` under `lang`'s spelling rules; `devoice` reads a
  *  final b/d/g as p/t/k (German and Spanish only). */
 export function soundKey(word: string, lang: string, devoice = false): string {
-  const s = spell(fold(word, lang), lang);
+  const spelled = spell(fold(word, lang), lang);
+  const s = lang === 'fr' ? withoutSilentEnd(spelled) : spelled;
   if (s.length === 0) return '';
   const head = s[0]!;
   const tail = s.slice(1).replace(/[aeiouy]/gu, '');
@@ -103,7 +111,8 @@ const VOWEL_EQUIV: Readonly<Record<string, readonly string[]>> = {
 export function vowelNuclei(word: string, lang: string): string[] {
   let s = fold(word, lang).replace(/qu/gu, 'k');
   if (lang === 'en') s = s.replace(/gh/gu, '').replace(/(?<=[^aeiouy])e$/u, '');
-  if (lang === 'fr') s = s.replace(/gu(?=[eiy])/gu, 'g').replace(/(?<=..)[stdxzp]+$/u, '').replace(/(?<=[^aeiouy])e$/u, '');
+  if (lang === 'fr') s = s.replace(/gu(?=[eiy])/gu, 'g');
+  if (lang === 'fr') s = withoutSilentEnd(s).replace(/(?<=[^aeiouy])e$/u, '');
   if (lang === 'es') s = s.replace(/gu(?=[ei])/gu, 'g');
   return s.match(/[aeiouy]+/gu) ?? [];
 }
@@ -125,6 +134,8 @@ const POLAR_HEADS: ReadonlySet<string> = new Set([
   'ver|vor', 'ein|aus', 'auf|ab', 'an|ab', 'h|f', 'at|de', 'ac|de', 'in|e', 'e|im', 'em|imm', 'maj|min',
   'zu|auf', 'an|aus',
 ].flatMap((p) => { const [x, y] = p.split('|'); return [`${x}|${y}`, `${y}|${x}`]; }));
+/** No prefix in POLAR_HEADS is longer, so a longer rest cannot be in it. */
+const POLAR_HEAD_MAX = Math.max(...[...POLAR_HEADS].map((p) => p.indexOf('|')));
 const NEGATING_PREFIXES: ReadonlySet<string> = new Set([
   'un', 'in', 'im', 'il', 'ir', 'dis', 'non', 'de', 'des', 'mis', 'anti', 'miss', 'ent', 'mal', 'me', 'i',
 ]);
@@ -143,7 +154,7 @@ export function polarPair(a0: string, b0: string): boolean {
   while (k < a.length && k < b.length && a[a.length - 1 - k] === b[b.length - 1 - k]) k += 1;
   // Every split of the shared ending, not only the longest: ascend / descend
   // share "scend", but the prefixes are as | des.
-  for (let j = 3; j <= k; j++) if (POLAR_HEADS.has(`${a.slice(0, a.length - j)}|${b.slice(0, b.length - j)}`)) return true;
+  for (let j = Math.max(3, a.length - POLAR_HEAD_MAX, b.length - POLAR_HEAD_MAX); j <= k; j++) if (POLAR_HEADS.has(`${a.slice(0, a.length - j)}|${b.slice(0, b.length - j)}`)) return true;
   const ha = a.slice(0, a.length - k);
   const hb = b.slice(0, b.length - k);
   if (k >= 4 && (ha === '' || hb === '') && NEGATING_PREFIXES.has(ha || hb)) return true;
@@ -204,13 +215,15 @@ export function contentSoundAlike(
     const nameLike = parts.length === 1 || parts.every((p) => p.title);
     if (dropped.title && nameLike && parts[0]!.title
       && !(lang === 'de' && plural(dropped.text) && plural(last))) return false;
-    if (plural(dropped.text) !== plural(last)) return false;
-    if (polarPair(fold(dropped.text, lang), fold(words.join(''), lang))) return false;
+    // The sound first: nearly every word is turned away here, and the questions
+    // after it read the word that was dropped again.
     const spoken = words.slice(0, -1).join('') + stem(last);
     // Devoicing runs one way: the recogniser writes the voiceless sound it
     // heard (Blocks), the word meant may be spelled voiced (Blogs); a voiced
     // spelling turned voiceless (Bugs -> Bucks) is not a repair.
-    const key = soundKey(spoken, lang);
-    return (key === want || soundKey(spoken, lang, true) === want) && vowelsAgree(stem(dropped.text), spoken, lang);
+    if (soundKey(spoken, lang) !== want && soundKey(spoken, lang, true) !== want) return false;
+    if (plural(dropped.text) !== plural(last)) return false;
+    if (polarPair(fold(dropped.text, lang), fold(words.join(''), lang))) return false;
+    return vowelsAgree(stem(dropped.text), spoken, lang);
   });
 }

@@ -86,7 +86,9 @@ import { FORWARD_LEDGER_PRUNE_INTERVAL_MS, type ForwardLedger } from './node/for
 import { RECOVERY_PRUNE_INTERVAL_MS } from './db/schema-recovery';
 import { startAnonCleanupSweeper, anonCleanupApplyFromEnv, type AnonCleanupSweeper } from './db/anon-cleanup';
 import type { NodeRole } from './node/node-config';
+import { startFreeUsageAlert, type FreeUsageAlert } from './billing/free-usage-alert';
 import { log } from './log';
+import { timerWork } from './error-handling';
 import { errorPlace } from './obs/no-text';
 
 
@@ -154,6 +156,10 @@ export interface BackgroundSweeps {
    *  reason `recoveryPrune` is not: the table exists on every deployment. Its
    *  DELETE, unlike its existence, IS conditional — see db/anon-cleanup.ts. */
   anonCleanup: AnonCleanupSweeper;
+  /** 2026-12-28 — the line about the free accounts' minutes and tokens sent. ⚠️ ABSENT where there is
+   *  nothing to add up: a relay on a person's own computer, or one that keeps no
+   *  per-event usage. */
+  freeUsageAlert?: FreeUsageAlert;
 }
 
 /** The handle a sweep gets on a replica: nothing was scheduled, and the object
@@ -166,7 +172,10 @@ export function startBackgroundSweeps(w: SweepWiring): BackgroundSweeps {
   // ── NR-67 — THE ONE PLACE THE REPLICA GATE IS DECIDED (see the file header) ─
   // Everything below takes its timer from these two, including the two sweeps
   // that arm a raw interval rather than going through a `startXxxSweeper`.
-  const baseSetI = w.setIntervalFn ?? ((fn: () => void, ms: number): unknown => setInterval(fn, ms));
+  const schedule = w.setIntervalFn ?? ((fn: () => void, ms: number): unknown => setInterval(fn, ms));
+  // NR-477 — one place for all of them: a sweep that throws is logged and runs again, it
+  // does not end the process (three of them read or wrote outside their own catch).
+  const baseSetI = (fn: () => void, ms: number): unknown => schedule(timerWork('background sweep', fn), ms);
   const baseClearI = w.clearIntervalFn
     ?? ((h: unknown): void => clearInterval(h as ReturnType<typeof setInterval>));
   const armed = w.nodeRole !== 'replica';
@@ -178,7 +187,7 @@ export function startBackgroundSweeps(w: SweepWiring): BackgroundSweeps {
     // this is asking about ONE of them.
     log.info('replica: background sweeps not scheduled', {
       node_role: w.nodeRole,
-      not_scheduled: ['retention', 'growthReaper', 'recoveryPrune', 'anonCleanup', 'serviceRefunds'],
+      not_scheduled: ['retention', 'growthReaper', 'recoveryPrune', 'anonCleanup', 'serviceRefunds', 'freeUsageAlert'],
       reason: 'every sweep here writes, and this node’s database is replaced by the next writer pull',
     });
   }
@@ -319,8 +328,25 @@ export function startBackgroundSweeps(w: SweepWiring): BackgroundSweeps {
     clearIntervalFn,
   });
 
+  // owner 2026-12-28 — counted from the per-event rows, because `usage_records` is kept by
+  // each account's own cycle and cannot answer for a calendar month. Without those rows it
+  // cannot be counted at all, and the log says so instead of staying silent.
+  const freeUsageAlert = config.mode === 'saas' && config.usageEventsEnabled
+    ? startFreeUsageAlert({
+        events: db.usageEvents,
+        isFree: (userId) => billing.resolvePlanReadOnly(userId).plan === 'free',
+        trialPayerUserId: config.demoPayerUserId,
+        ...(now ? { nowMs: now } : {}),
+        setIntervalFn, clearIntervalFn,
+      })
+    : undefined;
+  if (config.mode === 'saas' && !config.usageEventsEnabled) {
+    log.info('free usage: not added up, there is no per-event usage to add', { env: 'FLOWMIC_USAGE_EVENTS_ENABLED' });
+  }
+
   return {
     retention, growthReaper, recoveryPrune, anonCleanup,
+    ...(freeUsageAlert === undefined ? {} : { freeUsageAlert }),
     ...(serviceRefunds === undefined ? {} : { serviceRefunds }),
     ...(forwardLedgerPrune === undefined ? {} : { forwardLedgerPrune }),
   };

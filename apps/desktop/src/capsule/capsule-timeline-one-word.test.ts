@@ -60,6 +60,7 @@ const localeData = (code: string): Record<string, unknown> =>
 const SAME_SOURCE_PAIRS = [
   ['cap_injected', 'st_injected'],
   ['cap_delivered', 'st_delivered'],
+  ['cap_sent_other', 'st_sent_other'],
   ['cap_cached', 'st_cached'],
   ['cap_inject_failed', 'st_failed'],
 ] as const;

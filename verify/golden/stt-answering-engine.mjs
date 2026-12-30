@@ -34,12 +34,15 @@ export const ANSWERED_TEXT = 'golden transcript';
 const failing = new Set();
 /** Transcription requests received, per id — a case's proof that its engine was actually asked. */
 const requests = new Map();
+/** The last upload received, per id: the multipart body with the WAV file in it. */
+const uploads = new Map();
 
 const ROUTE = /^\/k\/([^/]+)\/v1\/audio\/transcriptions$/;
 
 const engine = await new Promise((resolve) => {
   const srv = createServer((req, res) => {
-    req.on('data', () => {});
+    const parts = [];
+    req.on('data', (d) => { parts.push(d); });
     req.on('end', () => {
       const m = req.method === 'POST' ? ROUTE.exec(req.url ?? '') : null;
       if (!m) {
@@ -49,6 +52,7 @@ const engine = await new Promise((resolve) => {
       }
       const id = decodeURIComponent(m[1]);
       requests.set(id, (requests.get(id) ?? 0) + 1);
+      uploads.set(id, Buffer.concat(parts));
       if (failing.has(id)) {
         res.writeHead(503, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ error: 'golden engine told to fail' }));
@@ -78,4 +82,13 @@ export function setEngineFailing(id, on) {
 /** How many transcription requests [id]'s engine has received. */
 export function engineRequests(id) {
   return requests.get(id) ?? 0;
+}
+
+/** The sound of [id]'s last upload: the samples of its 16-bit WAV file. */
+export function lastSoundHeard(id) {
+  const body = uploads.get(id) ?? Buffer.alloc(0);
+  const at = body.indexOf('data', Math.max(0, body.indexOf('WAVE')));
+  if (at < 0) return new Int16Array(0);
+  const pcm = body.subarray(at + 8, at + 8 + body.readUInt32LE(at + 4));
+  return Int16Array.from({ length: pcm.length >> 1 }, (_, i) => pcm.readInt16LE(i * 2));
 }

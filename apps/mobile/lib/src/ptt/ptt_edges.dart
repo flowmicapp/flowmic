@@ -44,6 +44,73 @@ String? polishWhenForAudioStart({
 }
 
 extension PttSessionEdges on PttSession {
+  /// The two callbacks the wire side needs from this session, bound once at the
+  /// end of the constructor.
+  void _bindWireHooks() {
+    _bindDiscardFence();
+    reconnect.onReplayed = _onRingReplayed;
+  }
+
+  bool _emitReleaseStop() {
+    if (!_safeEmit(FlowMicEvents.audioStop, const <String, Object?>{})) {
+      return false;
+    }
+    articles.attempts.noteLiveAudioSent();
+    timings.active?.mark(UtteranceMark.stopEmit);
+    return true;
+  }
+
+  /// NR-479 / NR-480 — the link is back, the relay has let us in and the sound it
+  /// missed has been re-sent: NOW the utterance may be closed.
+  ///
+  /// 🔴 THERE IS NO 「A STOP IS OWED」 FLAG, AND THERE MUST NOT BE ONE. PROCESSING of
+  /// a live press IS that fact: it begins at the release and ends with the final, a
+  /// cancel, the 15 s net or the 3 s drop grace — each of which also ends the need
+  /// for a stop. A flag would need its own clearing on all of those paths, and its
+  /// own clock.
+  ///
+  /// It therefore also repeats a stop that did leave before the drop was noticed.
+  /// That one may have died with the socket, and for a session that is already
+  /// closing a second `audio:stop` finds nothing (server-core
+  /// `engine/audio-registry.ts` `detach` answers null).
+  void _onRingReplayed() {
+    if (transport.currentStatus != SocketStatus.connected) return;
+    if (openSessionIsRecovery || fsm.session != SessionState.processing) return;
+    // No answer in 5 s is not a no: the relay may have let us in all the same, and
+    // a stop would close the recording without the sound the replay gate has just
+    // refused to send. The next ask (`HoldOutRetry`) brings both. (A press still
+    // held when the 5 s are over is re-sent from the ring even so, so a release
+    // after that needs no waiting.)
+    if (!_rejoinAccepted) return;
+    if (_emitReleaseStop()) {
+      diag('reconnect.closing_stop', const <String, Object?>{'discard': false});
+    }
+  }
+
+  /// NR-480 — the ack has just said that the relay still holds a recording of this
+  /// phone's, and this phone has none: a swipe-up whose `discard` went into a dead
+  /// socket, a release whose 3 s were over before the line was back, an app closed
+  /// in mid-press and opened again. Nothing else will ever end it, and the computer
+  /// goes on showing it. Said before anything is re-sent, and the watermark goes
+  /// with it, so that the replay gate sees no session.
+  ///
+  /// 🔴 NEVER A RECORDING THAT IS SOMEBODY'S. A press is on the wire only after
+  /// `fsm.onPttDown`, in the same turn ([pttDown]), so an idle session here means
+  /// that a next press has not been sent yet and will come BEHIND this frame. A
+  /// recovery pass ends its own. A long recording outlives the 3 s, but the accept
+  /// path has already made it `recording` again ([_onContinuousLinkBack]); asking
+  /// the microphone as well is a second lock, and no path is known that needs it.
+  void _closeForgottenAfterDrop() {
+    if (openSessionIsRecovery || fsm.session != SessionState.idle) return;
+    final RecorderState mic = audio.currentState;
+    if (mic == RecorderState.recording || mic == RecorderState.paused) return;
+    if (_reconnectAckAudioSeq == null) return;
+    _reconnectAckAudioSeq = null;
+    if (_safeEmit(FlowMicEvents.audioStop, const <String, Object?>{'discard': true})) {
+      diag('reconnect.closing_stop', const <String, Object?>{'discard': true});
+    }
+  }
+
   Future<bool> pttDown({
     FlowMode mode = FlowMode.realtime,
     String sourceLang = 'zh',
@@ -62,6 +129,7 @@ extension PttSessionEdges on PttSession {
     // Follow-up (MAIN 2026-09-24): a recovery attempt on the wire is not a
     // reason to refuse live speech — it yields below (ptt_backfill.dart).
     if (!sessionAcceptsPttDown(fsm.session) && !recoveryHoldsWire) return false;
+    _askedMidPress = false;
     // card U2 ① — the permission gate runs BEFORE capture, so the FIRST OS dialog
     // is never cold-fired in mid-gesture (the audit's finding): the request is
     // born on the rendered rationale surface, not under the user's thumb. A
@@ -121,6 +189,7 @@ extension PttSessionEdges on PttSession {
         mode: mode.name,
         sourceLang: sourceLang,
         prefs: prefs,
+        delivery: delivery.name,
       ),
       channel: serverChannel.value,
       pcMachineUid: pcMachineUid,
@@ -190,7 +259,8 @@ extension PttSessionEdges on PttSession {
     // Codex rc3 ④ — remembered with its recording, so its late final can find
     // it after the next press has begun.
     if (live != null) {
-      articles.attempts.noteLiveAttempt(live.attemptId, articles.liveArticleId);
+      articles.attempts.noteLiveAttempt(live.attemptId, articles.liveArticleId,
+          forComputer: delivery != Delivery.none);
     }
     articles.attempts.noteLiveStartSent();
     transport.emit(
@@ -254,10 +324,9 @@ extension PttSessionEdges on PttSession {
     final CapturedChunk? residual = audio.takeResidualChunk();
     if (residual != null) _emitChunk(residual); // braces collapsed: line budget
     _stopHeartbeat();
-    if (_safeEmit(FlowMicEvents.audioStop, const <String, Object?>{})) {
-      articles.attempts.noteLiveAudioSent();
-      timings.active?.mark(UtteranceMark.stopEmit);
-    } else {
+    // NR-479 — sound is still missing at the relay: the stop waits for it
+    // ([_onRingReplayed]). Its own wait is the PROCESSING entered just below.
+    if (reconnect.rejoinPending || !_emitReleaseStop()) {
       articles.attempts.releaseDiscardFence();
     }
     fsm.onPttUp(netAtLeast: net);

@@ -94,23 +94,45 @@ class DiagLog {
 void diag(String event, [Map<String, Object?> fields = const <String, Object?>{}]) =>
     DiagLog.instance.note(event, fields);
 
+/// An error that only wraps another one; [diagFault] names both.
+abstract interface class DiagWrapped {
+  Object get cause;
+}
+
 /// What the trail may say about a failure: the KIND of [error] and the number or
-/// fixed code its platform gave it, e.g. `SqfliteDatabaseException(13)`.
+/// fixed code its platform gave it, e.g. `SqfliteDatabaseException(13)`. An
+/// [Error] is a fault of our own code and has no number; it says where instead,
+/// e.g. `StateError@src/session/<file>.dart:<line>`.
 ///
 /// 🔴 Never its message. sqflite puts the values of the refused row into the
 /// text of the exception (the first 50 characters of each, so the opening of
 /// what the user said), and file, socket and platform exceptions quote names
 /// and addresses.
 String diagFault(Object error) {
+  if (error is DiagWrapped) {
+    return '${error.runtimeType}(${diagFault(error.cause)})';
+  }
   final Object? code = switch (error) {
     DatabaseException() => _resultCode(error),
     FileSystemException() => error.osError?.errorCode,
     SocketException() => error.osError?.errorCode,
+    // HandshakeException and CertificateException are both of this kind.
+    TlsException() => error.osError?.errorCode,
     PlatformException() =>
       RegExp(r'^[A-Za-z0-9_.\-]{1,64}$').hasMatch(error.code) ? error.code : null,
     _ => null,
   };
-  return code == null ? '${error.runtimeType}' : '${error.runtimeType}($code)';
+  if (code != null) return '${error.runtimeType}($code)';
+  final String? at = error is Error ? _ownLine(error.stackTrace) : null;
+  return at == null ? '${error.runtimeType}' : '${error.runtimeType}@$at';
+}
+
+/// The first place in [stack] that is this app's own code: file and line.
+String? _ownLine(StackTrace? stack) {
+  final Match? m = RegExp(
+    r'package:flowmic/([\w./-]+\.dart):(\d+)',
+  ).firstMatch('${stack ?? ''}');
+  return m == null ? null : '${m[1]}:${m[2]}';
 }
 
 /// sqflite may PARSE the code out of the message: keep it only when it can be a

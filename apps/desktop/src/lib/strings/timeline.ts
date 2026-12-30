@@ -201,6 +201,10 @@ export const TIMELINE_KEYS = [
    *  rendered as "confirmed" (R11). Never a segment-① word: this end speaks injection only
    *  (docs/rebuild/15 §2.0), so it is "input sent" and never "delivered". */
   'st_delivered',
+  /** NR-424: the window shows another computer (RustDesk, a VNC viewer): the text was handed
+   *  over, and what became of it over there cannot be seen from here. */
+  'st_sent_other',
+  'st_sent_other_tip',
   'st_cached',
   /** 🔴 owner 2026-08-07 DELETED the word "injection failed" (verbatim: don't show
    *  "injection failed", don't make the user think an error occurred — much of the

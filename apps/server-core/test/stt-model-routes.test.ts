@@ -51,7 +51,12 @@ import {
 import { SherpaModelController, resetSherpaModelControllers } from '../src/stt/sherpa/model-downloader';
 import { SENSE_VOICE_MODEL_ID } from '../src/stt/sherpa/model-catalog';
 import type { ModelFile } from '../src/stt/sherpa/model-manifest';
-import { readModelSelection } from '../src/stt/sherpa/model-selection';
+import { readModelSelection, writeModelSelection } from '../src/stt/sherpa/model-selection';
+import { noteLocalSpokenLanguage, resetLocalSpokenLanguage } from '../src/stt/sherpa/last-spoken';
+import { createServer } from 'node:http';
+import { onPlatform } from './helpers/platform';
+
+onPlatform('linux'); // a system on which every pack works; the Mac cases are in model-on-a-mac.test.ts
 
 afterEach(() => {
   resetSherpaModelControllers();
@@ -234,7 +239,7 @@ describe('GET /api/stt/model/status', () => {
     expect(Object.keys(out.body).sort()).toEqual([
       'busy_model_id', 'bytes_done', 'bytes_total', 'catalog', 'current_file',
       'dir', 'disk_bytes', 'error', 'files_done', 'files_total',
-      'in_use_model_ids', 'model_id', 'models', 'models_root',
+      'in_use_model_ids', 'language_models', 'last_spoken_lang', 'model_id', 'models', 'models_root',
       'rate_bytes_per_sec', 'resumed_from_bytes', 'selected_by_lang', 'source',
       'spoken_langs', 'state',
     ]);
@@ -316,18 +321,27 @@ describe('POST /api/stt/model/download and /cancel', () => {
     expect(out.body['error']).toBe('MODEL_UNKNOWN');
   });
 
-  // LM-CAT §5/§8-③: the streaming row EXISTS in the catalog and refuses BOTH
-  // doors by name this phase. Uses the production controllerFor (no seam), so
-  // the refusal proven here is the shipped one — the throw happens before any
-  // network or filesystem work.
-  it('🔴 a streaming pack refuses download with a named reason (phase D not shipped)', async () => {
-    const h = handlerFor({});
-    const out = await call(h, 'POST', STT_MODEL_DOWNLOAD_PATH, LOOPBACK, {}, {
-      model_id: 'sherpa-onnx-streaming-zipformer-fr-2023-04-14',
-    }).done;
+  // 06 §3.1 ⑧: a preview pack downloads like any other and is chosen for nothing.
+  it('a preview pack can be downloaded, but not "for a language"', async () => {
+    const PREVIEW = { model_id: 'sherpa-onnx-streaming-zipformer-fr-2023-04-14' };
+    const c = readyController();
+    const start = vi.spyOn(c, 'start');
+    const h = handlerFor({ controller: c });
+    const named = await call(h, 'POST', STT_MODEL_DOWNLOAD_PATH, LOOPBACK, {}, { ...PREVIEW, lang: 'fr' }).done;
+    expect(named.status).toBe(400);
+    expect(named.body['error']).toBe('MODEL_LANG_MISMATCH');
+    expect(start, 'refused before anything was fetched').not.toHaveBeenCalled();
+    const plain = await call(h, 'POST', STT_MODEL_DOWNLOAD_PATH, LOOPBACK, {}, PREVIEW).done;
+    expect(plain.status).toBe(200);
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(plain.body['selected_by_lang']).toEqual({});
+  });
+
+  it('a row without files is refused by name', async () => {
+    const c = new SherpaModelController(mkdtempSync(join(tmpdir(), 'flowmic-route-empty-')), { files: [] });
+    const out = await call(handlerFor({ controller: c }), 'POST', STT_MODEL_DOWNLOAD_PATH, LOOPBACK, {}, SV).done;
     expect(out.status).toBe(409);
-    expect(out.body['error']).toBe('MODEL_STREAMING_UNSUPPORTED');
-    expect(String(out.body['message'])).toMatch(/streaming/i);
+    expect(out.body['error']).toBe('MODEL_NOT_DOWNLOADABLE');
   });
 
   // LM-CAT §7: machine-wide single flight — one pack at a time, and the
@@ -389,7 +403,7 @@ describe('POST /api/stt/model/download and /cancel', () => {
       const c = new SherpaModelController(dir, {
         files: FILES,
         sources: [{ name: 'nowhere', base: 'http://127.0.0.1:1' }],
-        tarballUrl: 'http://127.0.0.1:1/a.tar.bz2',
+        archive: { url: 'http://127.0.0.1:1/a.tar.bz2', root: 'a' },
       });
       const h = handlerFor({ controller: c });
       const out = await call(h, 'POST', STT_MODEL_DOWNLOAD_PATH, LOOPBACK, {}, SV).done;
@@ -399,6 +413,122 @@ describe('POST /api/stt/model/download and /cancel', () => {
       if (saved === undefined) delete process.env['FLOWMIC_SHERPA_AUTO_DOWNLOAD'];
       else process.env['FLOWMIC_SHERPA_AUTO_DOWNLOAD'] = saved;
     }
+  });
+});
+
+// ── which model a language uses, and when that changes (06 §3.1 ③) ───────────
+
+describe('a pick takes effect when the model is there, not when the button is pressed', () => {
+  const ZIP = 'sherpa-onnx-zipformer-zh-en-2023-11-22';
+  // Suggested for Chinese on every computer, however little memory it has.
+  const X_ASR = 'sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03';
+  const freshEnv = (): NodeJS.ProcessEnv => {
+    const dir = mkdtempSync(join(tmpdir(), 'flowmic-route-pick-'));
+    return { APPDATA: dir, XDG_DATA_HOME: dir } as NodeJS.ProcessEnv;
+  };
+  /** A controller whose one file comes from `base`. */
+  const fetching = (base: string): SherpaModelController => new SherpaModelController(
+    mkdtempSync(join(tmpdir(), 'flowmic-route-fetch-')),
+    { files: FILES, sources: [{ name: 'fixture', base }], archive: { url: 'http://127.0.0.1:1/a.tar.bz2', root: 'a' } },
+  );
+  const settled = async (c: SherpaModelController): Promise<void> => {
+    for (let i = 0; i < 400 && c.busy; i += 1) await new Promise((r) => setTimeout(r, 10));
+    expect(c.busy).toBe(false);
+  };
+  const serve = async (body: Buffer | null): Promise<{ base: string; close: () => void }> => {
+    const s = createServer((_req, res) => {
+      if (body !== null) res.end(body); // null: never answers, so the download stays in flight
+    });
+    await new Promise<void>((r) => s.listen(0, '127.0.0.1', () => r()));
+    return {
+      base: `http://127.0.0.1:${(s.address() as { port: number }).port}`,
+      close: () => { s.closeAllConnections(); s.close(); },
+    };
+  };
+
+  it('a failed download leaves the earlier pick exactly as it was', async () => {
+    const env = freshEnv();
+    writeModelSelection('zh', ZIP, env);
+    const c = fetching('http://127.0.0.1:1');
+    const out = await call(handlerFor({ controller: c, env }), 'POST', STT_MODEL_DOWNLOAD_PATH, LOOPBACK, {}, { ...SV, lang: 'zh' }).done;
+    expect((out.body['selected_by_lang'] as Record<string, string>)['zh'], 'while it downloads').toBe(ZIP);
+    await settled(c);
+    expect((await c.snapshot()).state).toBe('failed');
+    expect(readModelSelection(env)['zh']).toBe(ZIP);
+  });
+
+  it('so does a cancelled one', async () => {
+    const env = freshEnv();
+    writeModelSelection('zh', ZIP, env);
+    const s = await serve(null);
+    try {
+      const c = fetching(s.base);
+      const h = handlerFor({ controller: c, env });
+      await call(h, 'POST', STT_MODEL_DOWNLOAD_PATH, LOOPBACK, {}, { ...SV, lang: 'zh' }).done;
+      expect(c.busy, 'control: there was something to cancel').toBe(true);
+      await call(h, 'POST', STT_MODEL_CANCEL_PATH, LOOPBACK, {}, SV).done;
+      await settled(c);
+      expect(readModelSelection(env)['zh']).toBe(ZIP);
+    } finally { s.close(); }
+  });
+
+  it('a finished one records it, and no answer can say "ready" before that', async () => {
+    const env = freshEnv();
+    writeModelSelection('zh', ZIP, env);
+    const s = await serve(MODEL_BODY);
+    try {
+      const c = fetching(s.base);
+      const h = handlerFor({ controller: c, env });
+      await call(h, 'POST', STT_MODEL_DOWNLOAD_PATH, LOOPBACK, {}, { ...SV, lang: 'zh' }).done;
+      let body: Record<string, unknown> = {};
+      const until = Date.now() + 15_000;
+      while (Date.now() < until && body['state'] !== 'ready') {
+        body = (await call(h, 'GET', STT_MODEL_STATUS_PATH, LOOPBACK).done).body;
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      expect(body['state']).toBe('ready');
+      expect((body['selected_by_lang'] as Record<string, string>)['zh']).toBe(SENSE_VOICE_MODEL_ID);
+    } finally { s.close(); }
+  }, 20_000);
+
+  it('accepting our suggestion goes back to automatic instead of pinning it', async () => {
+    const env = freshEnv();
+    writeModelSelection('zh', ZIP, env);
+    writeModelSelection('en', ZIP, env);
+    const c = readyController();
+    await c.snapshot();
+    const out = await call(handlerFor({ controller: c, env }), 'POST', STT_MODEL_DOWNLOAD_PATH, LOOPBACK, {}, { model_id: X_ASR, lang: 'zh', recommended: true }).done;
+    expect(out.status).toBe(200);
+    expect(readModelSelection(env), 'only this language').toEqual({ en: ZIP });
+  });
+
+  it('"our suggestion" has to be the one we suggest, for a named language', async () => {
+    const env = freshEnv();
+    writeModelSelection('zh', SENSE_VOICE_MODEL_ID, env);
+    const c = readyController();
+    const start = vi.spyOn(c, 'start');
+    const h = handlerFor({ controller: c, env });
+    for (const body of [{ model_id: ZIP, lang: 'zh', recommended: true }, { ...SV, recommended: true }]) {
+      const out = await call(h, 'POST', STT_MODEL_DOWNLOAD_PATH, LOOPBACK, {}, body).done;
+      expect(out.status).toBe(400);
+      expect(out.body['error']).toBe('MODEL_LANG_MISMATCH');
+    }
+    expect(start).not.toHaveBeenCalled();
+    expect(readModelSelection(env)).toEqual({ zh: SENSE_VOICE_MODEL_ID });
+  });
+
+  it('the status answer carries the verdict per language and the language just spoken', async () => {
+    resetLocalSpokenLanguage();
+    const h = handlerFor({ controller: readyController() });
+    const quiet = (await call(h, 'GET', STT_MODEL_STATUS_PATH, LOOPBACK).done).body;
+    expect(quiet['last_spoken_lang']).toBeNull();
+    noteLocalSpokenLanguage('fr-FR');
+    const body = (await call(h, 'GET', STT_MODEL_STATUS_PATH, LOOPBACK).done).body;
+    expect(body['last_spoken_lang']).toBe('fr');
+    const verdicts = body['language_models'] as Record<string, { recommended: string; opens: string | null }>;
+    expect(Object.keys(verdicts).sort()).toEqual(['*', 'de', 'en', 'es', 'fr', 'ja', 'ko', 'ru', 'zh']);
+    expect(verdicts['zh']).toEqual({ recommended: X_ASR, opens: null, worth_replacing: false });
+    resetLocalSpokenLanguage();
   });
 });
 

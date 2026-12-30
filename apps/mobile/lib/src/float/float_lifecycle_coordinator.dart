@@ -71,6 +71,7 @@ class FloatLifecycleCoordinator {
 
   Future<void> onAppBackground() {
     _appInBackground = true;
+    _boundSurface?.onAppHidden();
     return _reconcile();
   }
 

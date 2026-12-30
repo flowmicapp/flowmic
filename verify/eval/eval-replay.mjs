@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { judgeCase } from './judges/index.mjs';
 import { ROOT } from './eval-paths.mjs';
 import { loadProductionPrompts } from './eval-prod-bundle.mjs';
+import { stripJsComments } from '../lint/_util.mjs';
 
 // ---------------------------------------------------------------------------
 // replay — the `merge` suite, run for real against the production accumulators
@@ -21,7 +22,8 @@ import { loadProductionPrompts } from './eval-prod-bundle.mjs';
  * (anti-facade #4 — a comment asserting behaviour elsewhere must be checkable):
  *   interim : orchestrator-core.ts  onlineDraft = mergeOnlineDraft(onlineDraft, e.text)
  *   final   : orchestrator-core.ts  offlineAccum = mergeOverlap(offlineAccum, e.text); onlineDraft = ''
- *   terminal: orchestrator-core.ts:375  getOfflineText = () => foldConfirmedWithDraft(this.offlineAccum, this.onlineDraft)
+ *   terminal: orchestrator-core.ts  getOfflineText = () => this.heardText(), and heardText() returns
+ *             foldConfirmedWithDraft(this.offlineAccum, this.onlineDraft, this.legFacts.draftJoin)
  *
  * That last line is the one under test. raceFlushFinal (flush-final.ts:104-109)
  * resolves with exactly this string on every non-timeout path, so it IS the
@@ -86,18 +88,42 @@ function simulateAccumulators(frames, prod) {
  * ledger. What it does catch is the cheap, likely regression: someone
  * "simplifying" the two folds back into one.
  */
-function checkProductionWiring() {
+function checkProductionWiring(source) {
   const p = join(ROOT, 'apps/server-core/src/stt/orchestrator-core.ts');
-  if (!existsSync(p)) return ['orchestrator-core.ts not found — cannot verify the fold is wired'];
-  const src = readFileSync(p, 'utf8');
-  const problems = [];
-  const call = /getOfflineText:\s*\(\)\s*=>\s*(\w+)\(/.exec(src);
-  if (!call) {
-    problems.push('could not find the getOfflineText fold in orchestrator-core.ts — the terminal transcript is built somewhere this gate no longer watches');
-  } else if (call[1] !== 'foldConfirmedWithDraft') {
-    problems.push(`the terminal transcript is folded by ${call[1]}(), not foldConfirmedWithDraft() — confirmed speech can be discarded again (orchestrator-core.ts)`);
+  if (source === undefined && !existsSync(p)) return ['orchestrator-core.ts not found — cannot verify the fold is wired'];
+  // Without the comments: a sentence that quotes the right call is not a call.
+  const src = stripJsComments(source ?? readFileSync(p, 'utf8'));
+  const sites = [...src.matchAll(/getOfflineText:\s*\(\)\s*=>\s*(?:this\.)?(\w+)\(/g)];
+  if (sites.length === 0) {
+    return ['could not find the getOfflineText fold in orchestrator-core.ts — the terminal transcript is built somewhere this gate no longer watches'];
   }
-  return problems;
+  return sites.flatMap((site) => foldProblems(src, src.slice(site.index + site[0].indexOf('=>') + 2)));
+}
+
+/** What the terminal transcript has to be, spelled as production spells it. */
+const PRODUCTION_FOLD = /^foldConfirmedWithDraft\(\s*this\.offlineAccum,\s*this\.onlineDraft,\s*this\.legFacts\.draftJoin,?\s*\)/;
+
+/**
+ * `expr` is the text right after `getOfflineText: () =>`. The fold stands there
+ * itself, or one method of the same class returns it (`heardText()`, since
+ * NR-478). That method is followed ONE step, and its whole body has to be the
+ * return of the fold: a branch in front of it could return something else.
+ */
+function foldProblems(src, expr) {
+  const text = expr.trimStart();
+  const here = PRODUCTION_FOLD.exec(text);
+  if (here && /^\s*[,}]/.test(text.slice(here[0].length))) return [];
+  const direct = /^(?:this\.)?(\w+)\(/.exec(text)[0];
+  const wrong = (what) => [`the terminal transcript is folded by ${what}, not foldConfirmedWithDraft(offlineAccum, onlineDraft, draftJoin) — confirmed speech can be discarded again (orchestrator-core.ts)`];
+  const method = /^this\.(\w+)\(\s*\)\s*[,}]/.exec(text)?.[1];
+  if (method === undefined) return wrong(`${direct}…)`);
+  const bodies = [...src.matchAll(new RegExp(`^\\s*(?:private |protected |public )?${method}\\(\\s*\\)(?::\\s*[\\w| ]+)?\\s*\\{\\s*`, 'gm'))];
+  if (bodies.length !== 1) return [`getOfflineText calls this.${method}(), and this gate found ${bodies.length} bodies of it in orchestrator-core.ts, not one — it cannot say how the terminal transcript is folded`];
+  const body = src.slice(bodies[0].index + bodies[0][0].length);
+  const returned = /^return\s+/.exec(body);
+  const fold = returned && PRODUCTION_FOLD.exec(body.slice(returned[0].length));
+  if (!fold || !/^\s*;?\s*\}/.test(body.slice(returned[0].length + fold[0].length))) return wrong(`this.${method}() { ${body.split('\n')[0].trim().slice(0, 80)}`);
+  return [];
 }
 
 async function replay(loaded) {

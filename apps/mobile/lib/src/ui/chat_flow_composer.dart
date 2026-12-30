@@ -117,133 +117,35 @@ Future<bool> _pttDownRouted(
 
 // ── Row 1 · mode segmented control + policy chip (PA-1 / SUP-3) ────────────
 /// Contract §5-1 row 1: `[mode segments][translate chip]…[policy chip]`,
-/// wrapping allowed.
+/// wrapping allowed. How it is laid out — one line while every word fits
+/// whole, the target and the policy on a second line when they do not — is
+/// [ModePolicyRow]'s; this function only hands it the page's state.
 ///
-/// ⚠️ The Wrap described next is HISTORY: 0.2.65 replaced it with a Row, and
-/// 2026-09-30 with a measured choice of three arrangements (the 🔴 block in the
-/// body). The paragraph is kept because the two-children reasoning still holds.
-///
-/// ── Why a Wrap and what the two children are ────────────────────────────────
-/// `WrapAlignment.spaceBetween` with exactly TWO children gives the mock's
-/// layout for free when one run fits (segments hard left, chip hard right) and
-/// degrades to the contract's rule when it does not: the chip takes its own
-/// run instead of squeezing the segments. ⚠️ On its own run the chip lands
-/// LEFT-aligned (a Wrap cannot right-align a lone run child) — a deliberate,
-/// named deviation from the EN stress mock's right-aligned wrap, recorded in
-/// the return report rather than bought with a custom RenderObject.
-///
-/// The segments + translate chip travel as ONE wrap child so spaceBetween
-/// cannot float the translate chip into the middle of the row — it belongs
-/// beside the mode it modifies (GA-01 / D4).
-///
-/// ⚠️ The [IntrinsicWidth] that used to wrap [ModeSegmentedControl] is GONE
-/// (WP8 VF-2). It existed for one reason, stated verbatim here: the control was
-/// three `Expanded` segments built for a stretched Row, so inside a Wrap it had
-/// no intrinsic size of its own and had to be told to take 3 × its widest
-/// segment. The mock's segments are CONTENT-sized (`.sgi` carries no flex), so
-/// the control now measures itself and the wrapper became a no-op pass — and a
-/// no-op that still names a reason is the kind of comment this repo keeps
-/// getting caught by. The [Flexible] STAYS: it is what lets the segments be
-/// SQUEEZED (their own ellipsis takes over) when a run is genuinely too narrow
-/// — e.g. EN + translate at 320dp — instead of overflowing the row.
+/// ⚠️ The arrangements this replaced (0.2.65's Row, and 2026-09-30's three-way
+/// choice that dropped the policy chip's word and still squeezed the mode words
+/// under Translate) are in `git log -S kSendPolicyChipCompactWidth`.
 Widget _modePolicyRowRouted(
   _ChatFlowPageState s,
   AppStrings strings,
   PttVisual visual,
 ) {
-  final Widget segmentsGroup = Row(
-    mainAxisSize: MainAxisSize.min,
-    children: <Widget>[
-      Flexible(
-        child: ModeSegmentedControl(
-          mode: s.controller.mode,
-          strings: strings,
-          onSelect: (FlowMode m) => _onModeSelectedRouted(s, m),
-        ),
-      ),
-      if (s.controller.mode == FlowMode.translate) ...<Widget>[
-        const SizedBox(width: 8),
-        TranslateTargetChip(
-          target: s.controller.translateTarget,
-          strings: strings,
-          enabled: !s.controller.isProcessingUtterance,
-          onTap: s.controller.setTranslateTarget,
-        ),
-      ],
-    ],
-  );
-  Widget chip({required bool compact}) => SendPolicyFlashChip(
-    policy: s.controller.sendPolicy,
+  final Widget row = ModePolicyRow(
+    mode: s.controller.mode,
     strings: strings,
-    // A-11: record-only ⇒ the neutral face. Read off the SAME `visual`
-    // the band and PttBar get, not off `destination.isRecordOnly` again —
-    // 「现在是哪张脸」("which face is it right now") has one author
-    // (SUP-4's whole point).
-    muted: visual == PttVisual.noted,
-    compact: compact,
-    onToggle: s.controller.toggleSendPolicy,
-  );
-  // 🔴 THE MODE WORDS WIN THE ROW, THE CHIP GIVES WAY (2026-09-30, measured on
-  // a 360dp phone): 0.2.65 made this a Row so the chip would never wrap, and
-  // the Row lays its non-flex chip out FIRST — so in EN the chip took its full
-  // width and the segments were squeezed to 「Re… / Tra… / Or…」. The row now
-  // bills both sides with the widgets' own measurements and picks the first
-  // arrangement in which every mode word paints in full:
-  //   ① segments + full chip on one line;
-  //   ② segments + the chip's glyph-only face on one line (0.2.65's 「one
-  //      line」 still holds; the chip's word is what gives);
-  //   ③ segments alone on the line, the full chip on its own line under them,
-  //      right-aligned — only when even the glyph-only chip does not fit.
-  // The segments' own ellipsis is left as the last resort for a run that is
-  // too narrow for the segments ALONE. compose_row_one_fit_test.dart pins the
-  // rendered result for every UI locale at 360dp × every rung of the app's own
-  // text-size ladder, and prints which arrangement each one landed in.
-  // ⚠️ The chip is billed for the WIDER of its two words
-  // (`SendPolicyChip.naturalWidth`), so a tap on it cannot change the
-  // arrangement under the finger.
-  final Widget row = LayoutBuilder(
-    builder: (BuildContext context, BoxConstraints constraints) {
-      const double gap = 8;
-      double segments = ModeSegmentedControl.naturalWidth(
-        context,
-        strings,
-        s.controller.mode,
-      );
-      if (s.controller.mode == FlowMode.translate) {
-        segments += gap +
-            TranslateTargetChip.naturalWidth(
-              context,
-              strings,
-              s.controller.translateTarget,
-            );
-      }
-      // One dp of slack: a float-rounding under-bill must not be able to tip
-      // a word into its ellipsis.
-      final double room = constraints.maxWidth - 1;
-      final double full = SendPolicyChip.naturalWidth(context, strings);
-      if (segments + gap + full > room &&
-          segments + gap + kSendPolicyChipCompactWidth > room) {
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            segmentsGroup,
-            const SizedBox(height: kDockRowGap),
-            Align(
-              alignment: Alignment.centerRight,
-              child: chip(compact: false),
-            ),
-          ],
-        );
-      }
-      return Row(
-        children: <Widget>[
-          Expanded(child: segmentsGroup),
-          const SizedBox(width: gap),
-          chip(compact: segments + gap + full > room),
-        ],
-      );
-    },
+    onSelectMode: (FlowMode m) => _onModeSelectedRouted(s, m),
+    target: s.controller.translateTarget,
+    targetEnabled: !s.controller.isProcessingUtterance,
+    onPickTarget: s.controller.setTranslateTarget,
+    policyChip: SendPolicyFlashChip(
+      policy: s.controller.sendPolicy,
+      strings: strings,
+      // A-11: record-only ⇒ the neutral face. Read off the SAME `visual`
+      // the band and PttBar get, not off `destination.isRecordOnly` again —
+      // 「现在是哪张脸」("which face is it right now") has one author
+      // (SUP-4's whole point).
+      muted: visual == PttVisual.noted,
+      onToggle: s.controller.toggleSendPolicy,
+    ),
   );
   // Card LLM-NOTICE (owner 2026-08-25 D1): translate / organize need a language
   // model on the PC. The mode STAYS selectable (owner: no silent disable, no
@@ -702,9 +604,8 @@ Widget _dockPhoneRouted(
       // any of them; the translate-target chip still only sprouts in place
       // when in translate mode (GA-01 / D4). The policy chip moved here from row 2 (SUP-3) and
       // is now the ONLY strategy toggle (SUP-2 killed the send button and
-      // its hidden long-press). Contract §5-1: a Wrap, so an EN/JA chip
-      // never squeezes the segments — when the run is too narrow the chip
-      // drops to its own line instead of starving the mode words.
+      // its hidden long-press). Contract §5-1: the mode words are never
+      // squeezed — `mode_policy_row.dart` gives the row a second line first.
       if (idleRows) ...<Widget>[
           // 🔴 WP8 VF-2 DELETED THE A8 DIM ON THIS ROW, AGAINST THE MOCK, AND
           // THE REASON IS HONESTY RATHER THAN TASTE.

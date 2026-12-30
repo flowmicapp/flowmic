@@ -28,7 +28,7 @@ class ScriptedLeg extends EventEmitter implements SttEngine {
   readonly finalsOnlyAtFlush?: true;
   private _state: EngineState = 'closed';
   private heard = false;
-  constructor(private readonly flushText: string, closesAtFlush: boolean) {
+  constructor(private readonly flushText: string, closesAtFlush: boolean, private readonly stopDoubted = false) {
     super();
     this.id = closesAtFlush ? 'soniox' : 'custom-openai-compatible';
     if (closesAtFlush) this.finalsOnlyAtFlush = true;
@@ -37,19 +37,19 @@ class ScriptedLeg extends EventEmitter implements SttEngine {
   async open(): Promise<void> { this._state = 'open'; }
   // The draft never carries the mark: Soniox writes it only in its answer to the end-of-stream (RCA §1.1 c).
   push(): void { this.heard = true; this.emit('interim', { kind: 'interim', text: this.flushText.replace(/[—….]+$/u, ''), confidence: 0.5, language: 'en' }); }
-  async flush(): Promise<void> { if (this.heard) this.emit('final', { kind: 'final', text: this.flushText, confidence: 0.9, language: 'en', duration_ms: 0 }); }
+  async flush(): Promise<void> { if (this.heard) this.emit('final', { kind: 'final', text: this.flushText, confidence: 0.9, language: 'en', duration_ms: 0, ...(this.stopDoubted ? { closing_stop_doubted: true } : {}) }); }
   async close(): Promise<void> { this._state = 'closed'; }
 }
 
 interface Final { text: string; is_segment: boolean; seam_from?: number }
 
 /** Speak, pause ≥600 ms, … — one row per pause after the 1 s cadence; the last leg is closed by stop(). */
-async function press(texts: readonly string[], closesAtFlush: boolean, plan: readonly (readonly [number, boolean])[], o: { softSegmentMs?: number; continuous?: boolean; seamRepair?: false } = {}): Promise<Final[]> {
+async function press(texts: readonly string[], closesAtFlush: boolean, plan: readonly (readonly [number, boolean])[], o: { softSegmentMs?: number; continuous?: boolean; seamRepair?: false; stopDoubted?: readonly boolean[] } = {}): Promise<Final[]> {
   const clock = new FakeClock(T0);
   const session = new AudioSession({ now: clock.nowFn, setTimeoutFn: clock.setTimeout, clearTimeoutFn: clock.clearTimeout, hardLimitMs: 3_600_000 });
   session.start();
   let voiced = true; let legs = 0;
-  const orch = new SttEngineOrchestrator(session, () => new ScriptedLeg(texts[Math.min(legs++, texts.length - 1)]!, closesAtFlush), {
+  const orch = new SttEngineOrchestrator(session, () => { const i = Math.min(legs++, texts.length - 1); return new ScriptedLeg(texts[i]!, closesAtFlush, o.stopDoubted?.[i]); }, {
     now: clock.nowFn, setTimeoutFn: clock.setTimeout, clearTimeoutFn: clock.clearTimeout,
     softSegmentMs: o.softSegmentMs ?? 1_000, softSegmentGraceMs: 600_000, shouldFeedEngine: (): boolean => voiced, idleHangupMs: 3_000,
     ...(o.continuous === true ? { continuous: true } : {}),
@@ -85,6 +85,15 @@ describe('card SEAM-2 — pause cuts on an engine that closes its final at end-o
     expect(f.map((x) => x.seam_from)).toEqual([undefined, 0, 1]);
   });
 
+  // Card V6-SEAM — stt-rt-v6 writes a full stop where v5 wrote the dash; the adapter flags the one the vendor
+  // doubts. REVERSE CONTROL (SAW RED): `r.closing_stop_doubted` no longer handed to `cutRow` in orchestrator-flush.ts ⇒ red.
+  it('🔴 the full stop the vendor doubts goes at a pause cut; a sure one, and the terminal final, keep theirs', async () => {
+    const f = await press(['the meeting is on the 12th, at.', 'The usual time.', 'She said it is.'], true, TWO_PAUSES, { stopDoubted: [true, false, true] });
+    expect(f.map((x) => x.is_segment), 'POSITIVE CONTROL: two pause rows and the terminal final').toEqual([true, true, false]);
+    expect(f.map((x) => x.text)).toEqual(['the meeting is on the 12th, at', 'The usual time.', 'She said it is.']);
+    expect(f.map((x) => x.seam_from)).toEqual([undefined, 0, undefined]);
+  });
+
   // Re-review R1 — every silence cut of a long recording is today's text, the word-gap arm included.
   // REVERSE CONTROL (SAW RED, card SEAM-2): the `host.continuous ?` branch removed from orchestrator-flush.ts ⇒ red.
   // Review F2: the terminal final too ("Und dann—" stays), and F1: each cut still logs seam_open.
@@ -99,6 +108,17 @@ describe('card SEAM-2 — pause cuts on an engine that closes its final at end-o
       expect(f.map((x) => x.text)).toEqual(['y entonces—', '¿Qué hacemos?—', 'Und dann—']);
       expect(f.map((x) => x.seam_from)).toEqual([undefined, undefined, undefined]);
       expect(cuts.filter((c) => c.kind === 'segment').map((c) => c.seam_open)).toEqual([true, true]);
+    });
+
+  // Card V6-SEAM — the same two exemptions for a doubted full stop. REVERSE CONTROL (SAW RED): `r.closing_stop_doubted`
+  // no longer handed to `untouchedRow` in orchestrator-flush.ts ⇒ the seam_open row red.
+  it.each([['a long recording', { continuous: true }], ['a recovery leg', { seamRepair: false as const }]] as const)(
+    '🔴 %s: a doubted full stop stays; the cut is logged open', async (_name, o) => {
+      const cuts: Record<string, unknown>[] = [];
+      vi.spyOn(log, 'info').mockImplementation((msg: string, fields?: Record<string, unknown>) => { if (msg === STT_CUT_EVENT) cuts.push(fields ?? {}); });
+      const f = await press(['the meeting is on the 12th, at.', 'The usual time.', 'Thanks.'], true, TWO_PAUSES, { ...o, stopDoubted: [true, false, false] });
+      expect(f.map((x) => x.text)).toEqual(['the meeting is on the 12th, at.', 'The usual time.', 'Thanks.']);
+      expect(cuts.filter((c) => c.kind === 'segment').map((c) => c.seam_open)).toEqual([true, false]);
     });
 
   // review C1 — the shipped joiners space rows only after ASCII: a strip that left 「мы」 would glue 「мыПотом」.
@@ -175,6 +195,16 @@ describe('card SEAM-2 — pause cuts on an engine that closes its final at end-o
     expect(hangup?.reason, 'POSITIVE CONTROL: the hang-up ended a row').toBe('pause');
     expect(f).toEqual([{ text: 'and in the afternoon we—', is_segment: true }, { text: 'The boat leaves at noon', is_segment: false }]); // no seam_from either
     expect(hangup?.seam_open).toBe(true);
+  });
+
+  // Card V6-SEAM. REVERSE CONTROL (SAW RED): `result.closing_stop_doubted` no longer handed to `seamOpenLogField` in
+  // orchestrator-rollover.ts ⇒ red.
+  it('RC-E with a doubted full stop: the text stays, the `stt.cut` line says open', async () => {
+    const cuts: Record<string, unknown>[] = [];
+    vi.spyOn(log, 'info').mockImplementation((msg: string, fields?: Record<string, unknown>) => { if (msg === STT_CUT_EVENT) cuts.push(fields ?? {}); });
+    const f = await press(['the meeting is on the 12th, at.', 'The usual time'], true, [[55, true], [20, false], [4, true]], { softSegmentMs: 600_000, continuous: true, stopDoubted: [true, false] });
+    expect(f).toEqual([{ text: 'the meeting is on the 12th, at.', is_segment: true }, { text: 'The usual time', is_segment: false }]);
+    expect(cuts.find((c) => c.kind === 'hangup')?.seam_open).toBe(true);
   });
 
   it('🔴 the hang-up leg seam stays SEAM-1\'s: a banked leg is joined by joinAtLegSeam, no head lower-casing', async () => {

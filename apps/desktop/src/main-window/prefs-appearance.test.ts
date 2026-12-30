@@ -10,7 +10,7 @@
 // switch, then render again: if the template reads reactive S / getLocale()
 // at render time, the second render must come out in the new language. The
 // interaction wiring (@change → setLocale / setThemeMode →
-// notifyPrefsChanged broadcast) is anchored for existence with a
+// sharePref broadcast) is anchored for existence with a
 // literal-anchor guard (same culture as mode-badge.test.ts); the behaviour
 // itself is covered by the lib-layer cases in locale.test.ts / theme.test.ts.
 
@@ -103,7 +103,8 @@ describe('PrefsAppearance (component-level, V2-07.8a self-check ⑦-①)', () =>
     expect(src).toContain('@change="onTheme"');
     expect(src).toContain('setLocale(v as UiLocale)');
     expect(src).toContain('setThemeMode(v as ThemeMode)');
-    expect(src).toContain('notifyPrefsChanged()');
+    expect(src).toContain('sharePref(LOCALE_KEY, v)');
+    expect(src).toContain('sharePref(THEME_KEY, v)');
     // No save button (red line) — only scan the template; the header comment's
     // own discussion of "no save button" does not count.
     const tpl = src.match(/<template>([\s\S]*?)<\/template>/)?.[1] ?? '';

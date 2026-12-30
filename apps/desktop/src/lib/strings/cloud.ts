@@ -86,28 +86,6 @@ export const CLOUD_KEYS = [
   // card has nowhere that explains why this number isn't the free tier's 20.
   'cloud_usage_minutes',
   'cloud_usage_minutes_exempt',
-  // ── the RIGHT end of the quota gauge (owner 2026-08-27) ────────────────
-  // docs/decisions/2026-08-27-owner-quota-gauge-and-token-caps.md: 「从左到右
-  // ＝语音分钟数，从右到左＝token（上下文）」. The token meter has been on the
-  // wire since `/api/cloud/summary` existed and the desktop simply never
-  // parsed it, so the card could only ever answer half of 「how much of my
-  // plan have I used」.
-  //
-  // 🔴 It says 「context」 and not 「tokens」 on purpose. A token is our unit,
-  // not the user's; what they can act on is 「how much of the text I send is
-  // being read as background」. The number is in MILLIONS with at most one
-  // decimal (`formatTokensM`) because the tiers are 1M/10M/50M and a raw
-  // seven- or eight-digit count on a 12px line is unreadable.
-  //
-  // ⚠️ The M is part of the TRANSLATED string, not appended in code: a
-  // language that abbreviates the unit differently has to be able to say so,
-  // and a suffix concatenated in TS would be one more place a locale cannot
-  // reach (the shape 0.2.53 shipped a bare identifier through).
-  // ⚠️ There is deliberately NO `_exempt` twin of this entry. The exempt
-  // sentence 「· not billed」 is already carried once, by the minutes label at
-  // the other end of the same track; saying it twice on one gauge would be a
-  // second answer to a question already answered.
-  'cloud_usage_context',
   // ── when the allowance starts over (owner 2026-09-07) ─────────────────────
   //
   // 🔴 THE GAUGE ANSWERS HALF A QUESTION WITHOUT THESE. 「17 / 20 min」 says

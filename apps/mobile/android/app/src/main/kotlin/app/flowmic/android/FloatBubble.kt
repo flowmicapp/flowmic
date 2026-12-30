@@ -150,8 +150,19 @@ object FloatBubble {
                 "overlayGranted" to Settings.canDrawOverlays(ctx),
                 "notificationsGranted" to areNotificationsGranted(ctx),
                 "running" to FloatBubbleService.isRunning(),
+                "packageSource" to packageSource(ctx),
             ),
         )
+    }
+
+    /** Where Android recorded this copy came from; 0 when it cannot say. */
+    private fun packageSource(context: Context): Int {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return 0
+        return try {
+            context.packageManager.getInstallSourceInfo(context.packageName).packageSource
+        } catch (_: Throwable) {
+            0
+        }
     }
 
     private fun areNotificationsGranted(context: Context): Boolean {

@@ -70,6 +70,7 @@ part 'timeline_store_article_rows.dart';
 // together.
 part 'timeline_store_edit_family.dart';
 part 'timeline_store_external_writes.dart';
+part 'timeline_store_load.dart';
 
 /// V2-06a-1 — the seam that answers「这条是对谁说的」("who this entry was
 /// spoken to") at the moment a row is born.
@@ -270,29 +271,10 @@ class TimelineStore extends ChangeNotifier {
   bool get loadingMore => _loadingMore;
 
   /// The first page. Replaces the previous `loadAll()`.
-  Future<void> load() async {
-    final List<TimelineEntry> loaded = await _persistence.loadPage(
-      limit: pageSize,
-    );
-    final Set<String> loadedIds = loaded.map((row) => row.id).toSet();
-    final List<String> missing = _entries.where((row) => !loadedIds.contains(row.id))
-        .map((row) => row.id).toList();
-    diag('timeline.replace_from_storage', <String, Object?>{
-      'previous_rows': _entries.length, 'loaded_rows': loaded.length,
-      'missing_rows': missing.length,
-      if (missing.isNotEmpty) 'missing_ids': boundedDiagnosticIds(missing),
-    });
-    _entries
-      ..clear()
-      ..addAll(loaded.where((TimelineEntry e) => !e.deleted));
-    writeFailures.clearEntries();
-    // Short page ⇒ that was everything. Judged on the RAW page length, not on
-    // the filtered result: a page made entirely of soft-deleted rows still means
-    // there is more above it.
-    _hasMore = loaded.length >= pageSize;
-    _sort();
-    notifyListeners();
-  }
+  Future<void> load() => _loadFirstPage(this);
+
+  /// `notifyListeners` is `@protected`; the seam for the `part` above.
+  void _announceLoad() => notifyListeners();
 
   /// One page older than the oldest row held. Idempotent while in flight — the
   /// scroll listener fires repeatedly near the top and must not stack requests.
@@ -426,6 +408,7 @@ class TimelineStore extends ChangeNotifier {
     // late `stt:refined` can name this row. Null for every non-speech caller.
     String? utteranceId,
     String? retranscribedFrom, // NR-137
+    bool keptUnsent = false, // NR-362
     // Callers that have finished composition say so explicitly. Unspecified
     // readiness is conservative and never dispatches unfinished content.
     bool mcpContentReady = false,
@@ -455,6 +438,7 @@ class TimelineStore extends ChangeNotifier {
       pauseBeforeMs: pauseBeforeMs,
       utteranceId: utteranceId,
       retranscribedFrom: retranscribedFrom,
+      keptUnsent: keptUnsent,
       // V2-06a-1: snapshot 「这条是对谁说的」("who this entry was spoken to") at
       // BIRTH, not at delivery. Doing it
       // here is what makes noted rows (「留在手机」("kept on the phone"), which

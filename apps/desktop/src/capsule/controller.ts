@@ -13,9 +13,10 @@
 
 import { reactive } from 'vue';
 import { speakingElapsedMs } from './session-stats';
-import { CAPSULE_WIDTH, CapsuleMorph, type Morph } from '../lib/capsule-morph';
+import { learnCapsuleShowsByItself, readCapsuleAutoHide } from '../lib/capsule-autohide';
+import { CAPSULE_WIDTH, CapsuleMorph, JUST_INJECTED_MS, SENT_OTHER_MS, type Morph } from '../lib/capsule-morph';
 import { CapsuleVisibility } from '../lib/capsule-visibility';
-import { SpeakingWatchdog } from '../lib/speaking-watchdog';
+import { engineAtWork, SpeakingWatchdog } from '../lib/speaking-watchdog';
 import {
   CH,
   appendForensic,
@@ -29,6 +30,8 @@ import {
   type SidecarStatus,
 } from '../lib/bridge';
 import type { PairedMobile } from '../lib/paired-mobiles';
+import { onPrefsChanged } from '../lib/prefs-sync';
+import { localKv } from '../lib/storage';
 import { asCloudStatus, EMPTY_CLOUD_STATUS, type CloudStatus } from '../lib/channel';
 import { nextFocusTarget } from '../lib/focus-target';
 import { INJECT_FAIL_REASON, S } from '../lib/strings';
@@ -150,7 +153,7 @@ function publishUtteranceView(): void {
 function onAudioStart(p: unknown): void {
   const now = Date.now();
   morph.onSpeakingStart();
-  vis.onAudioStart(now);
+  vis.onAudioStart(now, str(pick(p, 'mode')));
   watchdog.start(now);
   // `mode` decides whether a soft-segment final settles a row on the phone
   // and therefore leaves this view — the SAME predicate, read off the SAME
@@ -167,6 +170,7 @@ function onAudioStart(p: unknown): void {
   state.locked = true;
   speakStart = now;
   utteranceHadAudio = true;
+  showWithoutWaiting();
   // 卡 D-a — the `device_label` read that used to live here is GONE. It was a dead
   // branch defended by a false comment (see deriveSessionTitle): `AudioStartSchema`
   // (packages/protocol/src/protocol-schemas-audio.ts) declares no such key, zod strips
@@ -181,7 +185,7 @@ function onAudioStart(p: unknown): void {
   // this branch to it: it arrives at the END of an utterance, so it could not title a
   // capsule that is already up, and the two answer different questions.
 }
-function onAudioStop(_p: unknown): void {
+function onAudioStop(p: unknown): void {
   // NR-96-C: the activity ended, so its reconnect claim did too (book 15 §2.7 law 3's
   // fourth edge) — the cell goes blank. A give-up that lands after release still
   // arrives as `failed`, which onEngineStatus shows on its own.
@@ -190,6 +194,27 @@ function onAudioStop(_p: unknown): void {
   // lock is retained until an inject resolves (mirrors the Rust SPEAKING-lock
   // ruling), and audio:stop is NOT a watchdog heartbeat — if the final never
   // arrives, the 6 s silence from the last real signal must still trip it.
+  if (pick(p, 'discard') === true) closeDiscardedUtterance();
+  else vis.onRelease();
+}
+
+/** NR-360 — `audio:stop {discard:true}`: this recording is void and no final will
+ *  follow (the phone slid up to cancel, or the relay dropped a recording that never
+ *  got its stop; book 07 §3). So there is nothing to wait for: the speaking form
+ *  closes now. It says neither "injected" nor "failed", because neither happened —
+ *  and a transcript the phone recovers later still arrives as its own
+ *  inject:request and settles through onInjectResult as usual.
+ *
+ *  With nobody speaking this moves nothing on screen: a verdict flash keeps its own
+ *  clock in the morph, and the latch, the × gate and the lock are already closed. */
+function closeDiscardedUtterance(): void {
+  // Its clock goes too: the later delivery must not be measured against it.
+  utteranceHadAudio = false;
+  watchdog.stop();
+  morph.onSpeakingEnd();
+  vis.onDiscarded(Date.now());
+  state.locked = false;
+  appendForensic('capsule', 'recording discarded (audio:stop discard) → speaking closed, nothing injected');
 }
 
 /** 卡 F1 — the phone went to background (`audio:pause`, S→PC via
@@ -217,7 +242,8 @@ function onAudioPause(_p: unknown): void {
  *  returns to whatever the visibility FSM says it should be — not forced visible;
  *  see CapsuleVisibility.onPhoneResumed. */
 function onAudioResume(_p: unknown): void {
-  vis.onPhoneResumed();
+  vis.onPhoneResumed(Date.now());
+  showWithoutWaiting();
   appendForensic('capsule', 'audio:resume → capsule restored (phone foregrounded)');
 }
 
@@ -251,19 +277,21 @@ function onInterim(p: unknown): void {
   utteranceView.onInterim(num(pick(p, 'segment_idx')), str(pick(p, 'text')));
   publishUtteranceView();
   watchdog.signal(now);
+  vis.onInterim(str(pick(p, 'text')), now);
+  showWithoutWaiting();
 }
 function onFinal(p: unknown): void {
   // `is_segment` is what tells a mid-hold boundary from the one that closes the
   // utterance; reading only `text` (what this did before) is what made segment 0
   // vanish when segment 1 closed.
-  utteranceView.onFinal(
-    num(pick(p, 'segment_idx')),
-    str(pick(p, 'text')),
-    pick(p, 'is_segment') === true,
-  );
+  const text = str(pick(p, 'text'));
+  const isSegment = pick(p, 'is_segment') === true;
+  utteranceView.onFinal(num(pick(p, 'segment_idx')), text, isSegment);
   publishUtteranceView();
   state.segs += 1;
   watchdog.signal(Date.now());
+  vis.onFinal(text, isSegment, Date.now());
+  showWithoutWaiting();
 }
 function onLevel(p: unknown): void {
   const raw = num(pick(p, 'level', 'rms', 'value'));
@@ -279,7 +307,12 @@ export function onInjectResult(p: unknown): void {
     if (r.error === 'INJECT_SUBMISSION_UNCERTAIN') recent.status = 'cached';
   }
   watchdog.stop(); // latch closed normally by the remote inject:result
-  vis.onSettled(); // injected | cached | inject_failed are ALL settled (INV-4)
+  // injected | cached | inject_failed are ALL settled (INV-4)
+  const holdMs = r.to_other_computer === true ? SENT_OTHER_MS : JUST_INJECTED_MS;
+  // A picture answers no spoken sentence, and neither does an old text the PC holds back.
+  const spoken = r.entry_kind !== 'image' && r.error !== 'INJECT_DEFERRED_NOT_AUTOINJECTED';
+  const texts = recent ? [recent.text, recent.source ?? ''] : [];
+  vis.onResult({ ok: r.ok === true, texts: spoken ? texts : null, holdMs }, now);
   appendForensic('capsule', `settled ok=${r?.ok === true} mode=${r?.mode ?? '?'}`);
   state.locked = false;
   // Target only from THIS result. Never reuse a stale prior-success target — that
@@ -306,7 +339,7 @@ export function onInjectResult(p: unknown): void {
     || str(pick(r.focus_window, 'process_name'));
   if (r.ok) {
     // ── delivered → the truthful green "injected" (已注入) flash ──
-    morph.onInjected(now);
+    morph.onInjected(now, holdMs);
     state.injectFailed = null;
     if (resultTarget) state.target = resultTarget;
     state.injected = {
@@ -334,6 +367,7 @@ export function onInjectResult(p: unknown): void {
       // `=== 'editable'` and nothing looser: absent and 'unknown' and 'not_editable'
       // all mean we cannot claim confirmation (see the field's doc above).
       confirmed: r.focus_evidence === 'editable',
+      toOther: r.to_other_computer === true,
     };
     // V2-15: NO recent-line append here any more. The strip is driven by the
     // history wire (onHistoryItem below), whose rows carry content-status/original-text/
@@ -372,6 +406,7 @@ export function onInjectResult(p: unknown): void {
   // manual-text inject with no onAudioStart of its own) must not inherit "yes,
   // there was audio" from this utterance.
   utteranceHadAudio = false;
+  showWithoutWaiting(); // a failure can bring it back (07 §4)
 }
 // The two writers of `state.target` are exported (GA-25) so the ordering contract
 // between them — live focus vs. delivered truth — is unit-testable against the real
@@ -406,6 +441,8 @@ export function onEngineStatus(p: unknown): void {
     // NR-96-C: the count lives exactly as long as `reconnecting` does — every
     // other status is the ladder's success or give-up edge (book 15 §2.7 law 2).
     state.engineSilent = false;
+    // No effect once the latch is closed; the service itself ends a load after 60 s.
+    if (engineAtWork(status)) watchdog.signal(Date.now());
     if (status === 'reconnecting') {
       state.engineRetry = engineRetryFromFrame(p, Date.now());
     } else {
@@ -482,6 +519,7 @@ function onSidecarState(p: unknown): void {
  *  utterance settle does not retreat a tray-summoned capsule. */
 function onTraySummon(): void {
   vis.onTraySummon();
+  showWithoutWaiting();
   appendForensic('capsule', 'tray summon → persistent (FSM re-sync)');
 }
 
@@ -528,6 +566,22 @@ let lastVisible = false;
 const REASSERT_MS = 2000;
 let reassertAt = 0;
 
+/** A page that is not on screen may have its timers slowed down by the web view, and
+ *  since 2026-12-30 the capsule is off screen between sentences. So what brings it up
+ *  does not wait for the next 150 ms tick. */
+function showWithoutWaiting(): void {
+  if (vis.hidesByItself() && vis.visible && !lastVisible) tick();
+}
+
+/** The setting, read at start, and again whenever the settings page says it changed
+ *  (lib/prefs-sync.ts, the way language and theme arrive). */
+function applyAutoHide(): void {
+  const on = readCapsuleAutoHide(localKv);
+  if (on === vis.hidesByItself()) return;
+  vis.setAutoHide(on, Date.now());
+  appendForensic('capsule', `goes away once the text has landed: ${on ? 'on' : 'off'}`);
+}
+
 /** Local latch watchdog (07 §3) clear block — ONE author for tick() and the
  *  test. 6 s of no interim/final/level → force-clear the wedged "speaking"
  *  latch back to idle + forensic point; the normal path still closes the latch
@@ -544,7 +598,7 @@ let reassertAt = 0;
  *  which is what a settled utterance does. */
 function onLatchStarved(): void {
   morph.onSpeakingEnd();
-  vis.onSettled();
+  vis.onStarved(Date.now());
   state.locked = false;
   // Clear the GREY half only: a starved latch means no more frames are coming,
   // not that the segments the server already finalised were untrue.
@@ -602,6 +656,19 @@ export function fireTickForTest(): void {
 function tick(): void {
   const now = Date.now();
   if (watchdog.check(now)) onLatchStarved();
+  // A result stops the watchdog; while another sentence is still waited for it runs on.
+  if (vis.awaitsMore() && !watchdog.isArmed()) watchdog.start(now);
+  vis.onTick(now);
+  if (vis.hidesByItself() && lastVisible && !vis.visible) {
+    // Going away: hide first and leave the picture alone. The form changes at this very
+    // moment (the confirmation is over), and drawing the next one would show for a frame.
+    capsule.hide();
+    appendForensic('capsule', 'retreat to tray');
+    lastVisible = false;
+    state.visible = false;
+    state.speaking = vis.isSpeaking();
+    return;
+  }
   // NR-96-C — R3: the relay-fed count has a local deadline read off its own frame.
   if (state.engineRetry !== null && engineRetryExpired(state.engineRetry, now)) {
     blankStaleReconnect(); // the truth is unknown: the cell says nothing
@@ -668,6 +735,8 @@ export function dismiss(): void {
     return;
   }
   capsule.hide();
+  state.visible = false;
+  lastVisible = false; // or a press before the next tick would find no edge to show it on
   appendForensic('capsule', 'dismiss (× → tray, 3s suppress)');
 }
 export function toggleDiag(): void {
@@ -675,6 +744,9 @@ export function toggleDiag(): void {
 }
 
 export async function initCapsule(): Promise<void> {
+  await learnCapsuleShowsByItself();
+  await onPrefsChanged(applyAutoHide);
+  applyAutoHide(); // before the connection seed below, which may show the capsule
   await onChannel(CH.audioStart, onAudioStart);
   await onChannel(CH.audioStop, onAudioStop);
   // 卡 F1 — the phone's foreground/background edges. Registered right beside

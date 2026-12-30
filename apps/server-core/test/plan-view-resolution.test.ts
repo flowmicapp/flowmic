@@ -28,6 +28,7 @@ import { makeQuotaGuard } from '../src/billing/quota-guard';
 import {
   PLAN_LIMITS,
   PLAN_LIMIT_KEYS,
+  type PlanLimits,
   installPlanLimits,
   planLimits,
   resetPlanLimits,
@@ -122,7 +123,7 @@ describe('D1 §6.1 ② — a paddle subscription', () => {
       state: 'active',
       paddle_subscription_id: 'sub_test01',
     });
-    expect(makeBilling().getQuota(USER).stt.limit_min).toBe(3_000); // owner's max line
+    expect(makeBilling().getQuota(USER).stt.limit_min).toBe(3_600); // owner's max line
   });
 
   it('past current_period_end ⇒ plan falls to free but source STAYS paddle', () => {
@@ -434,10 +435,12 @@ describe('D1 §6.1-bis ① — permanent_free is an EXEMPTION, not a tier', () =
     // Named one at a time, NOT as one deep-equal: a deep-equal against a single
     // expected object passes for the wrong reason the day someone edits both
     // sides together, and it cannot say WHICH cell moved when it fails.
-    expect(limits.stt_minutes).toBe(3_000);
+    expect(limits.stt_minutes).toBe(3_600);
     // 2026-08-27: 100M → 15M (docs/decisions/2026-08-27-owner-quota-gauge-and-token-caps.md).
     // 2026-09-23: 15M → 50M (docs/decisions/2026-09-23-owner-nr89-nr90-unshelve-price-and-token-caps.md).
+    // 2026-12-28: max's ceiling for what is sent (docs/decisions/2026-12-28-owner-plan-minutes-and-token-ceilings.md).
     expect(limits.llm_tokens).toBe(50_000_000);
+    expect(limits.llm_tokens_in).toBe(900_000_000);
     expect(limits.pcs).toBe(10);
     // ⚠️ Infinity is max's OWN value here (pro and max are identical on `mobiles`
     // under 「the cloud sells convenience, never capability」). It is not a carve-out for the exemption —
@@ -453,14 +456,14 @@ describe('D1 §6.1-bis ① — permanent_free is an EXEMPTION, not a tier', () =
     // asserted SEPARATELY, in the same test, because they now say different
     // things. 「tier free」 + 「source permanent_free」 + 「capped at MAX」 are three
     // true sentences, and a test that checked only the first two would stay green
-    // on the day the ceiling silently went back to ∞ (or dropped to free's 20).
+    // on the day the ceiling silently went back to ∞ (or dropped to free's 120).
     const view = makeBilling().getPlan(USER);
     expect(view.plan).toBe('free');
     expect(view.source).toBe('permanent_free');
     expect(view.quota_exempt).toBe(true);
     // …and the label demonstrably did NOT produce the numbers: free's table is
     // a different set of numbers entirely, and nothing resolved through it.
-    expect(planLimits('free').stt_minutes).toBe(20);
+    expect(planLimits('free').stt_minutes).toBe(120);
     expect(planLimits('free').pcs).toBe(2);
   });
 
@@ -522,7 +525,7 @@ describe('D1 §6.1-bis ① — permanent_free is an EXEMPTION, not a tier', () =
     expect(planLimits('pro').continuous_minutes).toBe(30);
     expect(planLimits('max').continuous_minutes).toBe(30);
     // A single session may never exceed the monthly budget it spends from —
-    // free is the tier where the two are closest (10 min against 20 min/month),
+    // free is the tier where the two are closest (10 min against 120 min/month since 2026-12-28),
     // and it is the one that has to stay true if either number is re-cut.
     expect(planLimits('free').continuous_minutes)
       .toBeLessThanOrEqual(planLimits('free').stt_minutes);
@@ -542,7 +545,7 @@ describe('D1 §6.1-bis ① — permanent_free is an EXEMPTION, not a tier', () =
     expect(planLimits('max').pcs).toBe(99);
     // …and the exemption is untouched by it.
     const limits = makeBilling().effectiveLimits(USER);
-    expect(limits.stt_minutes).toBe(3_000);
+    expect(limits.stt_minutes).toBe(3_600);
     expect(limits.pcs).toBe(10);
   });
 
@@ -550,7 +553,7 @@ describe('D1 §6.1-bis ① — permanent_free is an EXEMPTION, not a tier', () =
     // Without this, the four assertions above could pass because effectiveLimits
     // returned ∞ for everybody.
     const limits = makeBilling().effectiveLimits(USER);
-    expect(limits.stt_minutes).toBe(20);
+    expect(limits.stt_minutes).toBe(120);
     expect(limits.pcs).toBe(2);
   });
 });
@@ -565,11 +568,11 @@ describe('D1 §6.1-bis — the exemption reaches the REAL QuotaGuard', () => {
   }
 
   it('🔴 an exempt user who burned the whole free line is NOT refused', () => {
-    // Free is 20 STT minutes (owner 2026-08-02). Burn all of them, then ask.
-    db.usage.increment(USER, makeBilling().usagePeriodKey(USER, NOW), { stt_minutes: 20 });
+    // Free is 120 STT minutes (owner 2026-12-28; 20 before). Burn all of them, then ask.
+    db.usage.increment(USER, makeBilling().usagePeriodKey(USER, NOW), { stt_minutes: 120 });
     db.users.setPermanentFree(USER, true);
     expect(() => guard(makeBilling()).ensureQuota(USER, 'stt')).not.toThrow();
-    // 2026-08-07: was `Infinity`. The exemption is now MAX's 3,000 min, so the
+    // 2026-08-07: was `Infinity`. The exemption is MAX's minutes (3,600 since 2026-12-28), so the
     // remaining budget is a NUMBER.
     //
     // 🔴 CORRECTED 2026-08-10 (fix-025, anti-façade ④). This comment used to end
@@ -590,15 +593,15 @@ describe('D1 §6.1-bis — the exemption reaches the REAL QuotaGuard', () => {
     // between and ends the recording when it is reached. Pinned by behaviour in
     // `test/quota-limit-origin.test.ts`, so this sentence has a test behind it
     // rather than a reader's trust.
-    expect(guard(makeBilling()).remainingSttMs(USER)).toBe((3_000 - 20) * 60_000);
+    expect(guard(makeBilling()).remainingSttMs(USER)).toBe((3_600 - 120) * 60_000);
   });
 
   // 🔴 THE POINT OF owner's 2026-08-07 RULING, asserted as behaviour and not as a
   // table lookup: the exempt account HAS a ceiling now, and the guard enforces it.
   // Before this the `Number.isFinite` short-circuit in ensureQuota made this
   // branch structurally unreachable for an exempt account.
-  it('🔴 an exempt user IS refused once MAX\'s 3,000 STT minutes are gone', () => {
-    db.usage.increment(USER, makeBilling().usagePeriodKey(USER, NOW), { stt_minutes: 3_000 });
+  it('🔴 an exempt user IS refused once MAX\'s 3,600 STT minutes are gone', () => {
+    db.usage.increment(USER, makeBilling().usagePeriodKey(USER, NOW), { stt_minutes: 3_600 });
     db.users.setPermanentFree(USER, true);
     let thrown: unknown;
     try {
@@ -618,7 +621,7 @@ describe('D1 §6.1-bis — the exemption reaches the REAL QuotaGuard', () => {
     expect(view.quota_exempt).toBe(true);
   });
 
-  it('🔴 an exempt user IS refused once MAX\'s 50M LLM tokens are gone', () => {
+  it('🔴 an exempt user IS refused once MAX\'s 50M written LLM tokens are gone', () => {
     // `_out`, not `_in`: since owner 2026-08-14 only OUTPUT tokens accrue against
     // the budget (see the pin test below). These fixtures used `llm_tokens_in`
     // until that ruling — under the old sum either column tripped the meter.
@@ -635,10 +638,10 @@ describe('D1 §6.1-bis — the exemption reaches the REAL QuotaGuard', () => {
     expect(() => guard(makeBilling()).ensureQuota(USER, 'llm')).not.toThrow();
   });
 
-  it('🔴 positive control: the SAME guard refuses a NON-exempt user at 20 minutes', () => {
+  it('🔴 positive control: the SAME guard refuses a NON-exempt user at 120 minutes', () => {
     // 「was not blocked」 must be shown to mean 「because of the exemption」 and not 「because the gate is broken」
     // (CLAUDE.md: a negative assertion must carry its own positive control).
-    db.usage.increment(USER, makeBilling().usagePeriodKey(USER, NOW), { stt_minutes: 20 });
+    db.usage.increment(USER, makeBilling().usagePeriodKey(USER, NOW), { stt_minutes: 120 });
     let thrown: unknown;
     try {
       guard(makeBilling()).ensureQuota(USER, 'stt');
@@ -656,16 +659,50 @@ describe('D1 §6.1-bis — the exemption reaches the REAL QuotaGuard', () => {
     expect(() => guard(makeBilling()).ensureQuota(USER, 'llm')).not.toThrow();
   });
 
-  it('🔴 owner 2026-08-14: INPUT tokens alone never consume the LLM budget', () => {
-    // 100M input tokens on a plain FREE account (limit 1M). Input is recorded as
-    // reference only (docs/decisions/2026-08-14-owner-llm-token-budget-output-
-    // only.md); the guard reads llm_tokens_out and must let this through.
-    db.usage.increment(USER, makeBilling().usagePeriodKey(USER, NOW), { llm_tokens_in: 100_000_000 });
+  it('🔴 INPUT tokens never consume the OUTPUT budget: more of them than may be written are let through', () => {
+    // Until 2026-12-28 this case put 100M input tokens on a FREE account and wanted
+    // them let through, input being a reference only (docs/decisions/2026-08-14-owner-
+    // llm-token-budget-output-only.md). Input has a ceiling of its own since then
+    // (docs/decisions/2026-12-28-owner-plan-minutes-and-token-ceilings.md); what stays
+    // true, and is pinned here, is that the two are never added up.
+    db.usage.increment(USER, makeBilling().usagePeriodKey(USER, NOW), { llm_tokens_in: 11_999_999 });
     expect(() => guard(makeBilling()).ensureQuota(USER, 'llm')).not.toThrow();
-    // Positive control on the SAME account: the free tier's 1M on the OUTPUT
-    // side trips — so the pass above is the ruling, not a dead meter.
+    // Positive control on the SAME account: free's 1M on the OUTPUT side trips,
+    // so the pass above is the rule, not a dead meter.
     db.usage.increment(USER, makeBilling().usagePeriodKey(USER, NOW), { llm_tokens_out: 1_000_000 });
     expect(() => guard(makeBilling()).ensureQuota(USER, 'llm')).toThrow(ServerError);
+  });
+
+  it('🔴 owner 2026-12-28: INPUT tokens have a ceiling of their own, free and exempt each at its own number', () => {
+    const sent = (n: number): void => { db.usage.increment(USER, makeBilling().usagePeriodKey(USER, NOW), { llm_tokens_in: n }); };
+    const ask = (): void => guard(makeBilling()).ensureQuota(USER, 'llm');
+    sent(30_000_000);
+    let thrown: unknown;
+    try { ask(); } catch (err) { thrown = err; }
+    expect(thrown).toMatchObject({ code: 'QUOTA_EXCEEDED', message: expect.stringContaining('llm input quota exceeded (used 30000000/30000000)') });
+    // The microphone is not affected by it.
+    expect(() => guard(makeBilling()).ensureQuota(USER, 'stt')).not.toThrow();
+    db.users.setPermanentFree(USER, true);
+    expect(ask).not.toThrow();
+    sent(870_000_000 - 1);
+    expect(ask).not.toThrow();
+    sent(1);
+    expect(ask).toThrow('llm input quota exceeded (used 900000000/900000000)');
+  });
+
+  it('a limit without an end, and a relay on a person\'s own computer, ask nothing of either token count', () => {
+    db.usage.increment(USER, makeBilling().usagePeriodKey(USER, NOW), { llm_tokens_in: 1e12, llm_tokens_out: 1e12 });
+    const lookup = (over: Partial<PlanLimits>) => ({
+      effectiveLimits: () => ({ ...planLimits('free'), ...over }), usagePeriodKey: () => makeBilling().usagePeriodKey(USER, NOW),
+    });
+    const ask = (over: Partial<PlanLimits>, mode: 'saas' | 'standalone' = 'saas') =>
+      () => makeQuotaGuard(db.usage, lookup(over), { mode, now: () => NOW }).ensureQuota(USER, 'llm');
+    const noEnd = Number.POSITIVE_INFINITY;
+    expect(ask({ llm_tokens: noEnd, llm_tokens_in: noEnd })).not.toThrow();
+    // One without an end does not switch the other off.
+    expect(ask({ llm_tokens: noEnd })).toThrow(/^llm input quota/);
+    expect(ask({ llm_tokens_in: noEnd })).toThrow(/^llm quota/);
+    expect(ask({}, 'standalone')).not.toThrow();
   });
 
   it('getQuota: `llm.used` is the ENFORCED number (output) and `llm.used_in` the reference', () => {
@@ -677,10 +714,23 @@ describe('D1 §6.1-bis — the exemption reaches the REAL QuotaGuard', () => {
     expect(q.llm.used_in).toBe(700);
   });
 
+  // Published apps read this answer. The ceiling for what is sent is ours alone and stays out of
+  // it: the three cells are the ones that were there before it (book 22 §4.6).
+  it('🔴 getQuota: the answer has the cells it had before what is sent got a ceiling, and no other', () => {
+    const b = makeBilling();
+    db.usage.increment(USER, b.usagePeriodKey(USER, NOW), { stt_minutes: 6, llm_tokens_in: 30_000_000, llm_tokens_out: 300 });
+    expect(() => guard(b).ensureQuota(USER, 'llm')).toThrow(/^llm input quota/); // even for one who is refused for it
+    expect(JSON.parse(JSON.stringify(b.getQuota(USER)))).toEqual({
+      stt: { used_min: 6, limit_min: 120 },
+      llm: { used: 300, used_in: 30_000_000, limit: 1_000_000 },
+      month: expect.any(String), period: { start: expect.any(String), end: expect.any(String) },
+    });
+  });
+
   it('getQuota shows an exempt account MAX\'s line, not the free one and not ∞', () => {
     db.users.setPermanentFree(USER, true);
     const q = makeBilling().getQuota(USER);
-    expect(q.stt.limit_min).toBe(3_000);
+    expect(q.stt.limit_min).toBe(3_600);
     // 2026-08-27: 100M → 15M (docs/decisions/2026-08-27-owner-quota-gauge-and-token-caps.md).
     // 2026-09-23: 15M → 50M (docs/decisions/2026-09-23-owner-nr89-nr90-unshelve-price-and-token-caps.md).
     expect(q.llm.limit).toBe(50_000_000);
@@ -688,8 +738,8 @@ describe('D1 §6.1-bis — the exemption reaches the REAL QuotaGuard', () => {
     // null). It must now SURVIVE serialization as a number — a `null` here would
     // mean we failed to compute the limit, and the two are no longer the same
     // thing for any account.
-    expect(JSON.parse(JSON.stringify(q)).stt.limit_min).toBe(3_000);
+    expect(JSON.parse(JSON.stringify(q)).stt.limit_min).toBe(3_600);
     // positive control: the exempt line is not merely 「whatever the tier says」.
-    expect(planLimits('free').stt_minutes).toBe(20);
+    expect(planLimits('free').stt_minutes).toBe(120);
   });
 });

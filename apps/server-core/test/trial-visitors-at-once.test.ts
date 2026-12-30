@@ -13,6 +13,11 @@ import { DEMO_PAYER, finishSpeech, rpc, startSpeech, startTrialRig, type TrialRi
 const PAGE = (n: number): string => `wb-00000000000000f${n}`;
 const PHONE = (n: number): string => `wb-00000000000000a${n}`;
 const TEXT = 'We meet this afternoon.';
+// How long a result may take to arrive. It only has to be longer than a busy
+// machine needs: a result that never comes still fails, and nothing here is about
+// how fast the relay answers.
+const PATIENCE = { timeout: 30_000 };
+vi.setConfig({ testTimeout: 90_000 });
 const wait = (ms: number): Promise<void> => new Promise((r) => { setTimeout(r, ms); });
 
 let rig: TrialRig;
@@ -55,19 +60,21 @@ describe('visitors who speak at the same moment', () => {
     expect([(await startSpeech(a)).ok, (await startSpeech(b)).ok]).toEqual([true, true]);
     await wait(150);
     await Promise.all([finishSpeech(a, 2_000), finishSpeech(b, 2_000)]);
-    await vi.waitFor(() => { expect([toldA, toldB]).toEqual([[TEXT], [TEXT]]); });
+    await vi.waitFor(() => { expect([toldA, toldB]).toEqual([[TEXT], [TEXT]]); }, PATIENCE);
     expect([msOf(rig.anonIdOf(PHONE(1))), msOf(rig.anonIdOf(PHONE(2))), msOf(DEMO_PAYER)]).toEqual([2_000, 2_000, 4_000]);
   });
 
   it('together they get no more than the paying account has left', async () => {
     rig = await startTrialRig();
     const [a, b] = [await visitor(1), await visitor(2)];
-    rig.handle.db.usage.increment(DEMO_PAYER, rig.handle.billing.usagePeriodKey(DEMO_PAYER), { stt_minutes: 20 - 3 / 60 });
+    const limit = rig.handle.billing.effectiveLimits(DEMO_PAYER).stt_minutes;
+    rig.handle.db.usage.increment(DEMO_PAYER, rig.handle.billing.usagePeriodKey(DEMO_PAYER), { stt_minutes: limit - 3 / 60 });
     await startSpeech(a);
     await startSpeech(b);
     await Promise.all([finishSpeech(a, 2_500), finishSpeech(b, 2_500)]);
-    await wait(300);
-    expect(msOf(DEMO_PAYER)).toBe(20 * 60_000 - 500);
+    await vi.waitFor(() => { expect(msOf(DEMO_PAYER)).toBe(limit * 60_000 - 500); }, PATIENCE);
+    await wait(300); // and nothing is added after that
+    expect(msOf(DEMO_PAYER)).toBe(limit * 60_000 - 500);
     expect(msOf(rig.anonIdOf(PHONE(1)))).toBe(2_500);
     expect(msOf(rig.anonIdOf(PHONE(2)))).toBe(0);
   });
@@ -86,9 +93,9 @@ describe('one visitor', () => {
       await wait(100);
     }
     expect(acks).toEqual(Array(8).fill(true));
-    await vi.waitFor(() => { expect(seen).toEqual(Array(8).fill(TEXT)); }, { timeout: 5_000 });
+    await vi.waitFor(() => { expect(seen).toEqual(Array(8).fill(TEXT)); }, PATIENCE);
     expect([msOf(rig.anonIdOf(PHONE(1))), msOf(DEMO_PAYER)]).toEqual([4_800, 4_800]);
-  }, 20_000);
+  });
 
   it('is never counted above what he had, however many recordings he runs at once', async () => {
     rig = await startTrialRig({ env: await engineThatNeeds(300) });
@@ -100,7 +107,8 @@ describe('one visitor', () => {
     for (let round = 0; round < 3; round++) {
       await Promise.all(phones.map(async (s) => { if ((await startSpeech(s)).ok) await finishSpeech(s, 900); }));
     }
-    await wait(900);
+    await vi.waitFor(() => { expect(msOf(DEMO_PAYER)).toBeGreaterThanOrEqual(2_700); }, PATIENCE);
+    await wait(900); // whatever is still on its way is counted too
     expect(msOf(rig.anonIdOf(PHONE(1)))).toBeLessThanOrEqual(120_000);
     expect(msOf(DEMO_PAYER)).toBe(msOf(rig.anonIdOf(PHONE(1))) - 117_000);
     expect(msOf(DEMO_PAYER)).toBeGreaterThanOrEqual(2_700);
@@ -119,7 +127,7 @@ describe('one visitor', () => {
       await wait(100);
     }
     await rpc(s, 'audio:stop', {});
-    await vi.waitFor(() => { expect(seen).toContain('ended: quota_exhausted'); });
+    await vi.waitFor(() => { expect(seen).toContain('ended: quota_exhausted'); }, PATIENCE);
     expect(budgets.at(-1)).toMatchObject({ remaining_ms: 0, exhausted: true, mode: 'trial' });
     expect(msOf(rig.anonIdOf(PHONE(1)))).toBeLessThanOrEqual(120_000);
   });

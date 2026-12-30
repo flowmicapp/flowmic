@@ -458,7 +458,7 @@ pub fn dial(config: SocketConfig, admit: Option<Admit>) -> Result<Dialed, Box<ru
     builder = fanout::on_forward_final(builder, events::STT_FINAL, bridge::channel::STT_FINAL, bridge.clone(), gate.clone(), liveness.clone(), empty_final.clone());
     builder = on_forward_speaking(builder, events::STT_LEVEL, bridge::channel::STT_LEVEL, bridge.clone(), gate.clone(), liveness.clone());
     // R6-R2: forward engine health to the capsule diagnostic (honest STT row).
-    builder = on_forward(builder, events::STT_ENGINE_STATUS, bridge::channel::STT_ENGINE_STATUS, bridge.clone(), gate.clone());
+    builder = fanout::on_forward_engine_status(builder, events::STT_ENGINE_STATUS, bridge::channel::STT_ENGINE_STATUS, bridge.clone(), gate.clone(), liveness.clone());
     // MP-3: the account-allowance frame. PRIMARY-GATED like the capsule fan-out and
     // for the same reason — two resident channels are two rooms, and a recording in
     // the non-primary room must not put a sentence about who pays on the window that
@@ -542,8 +542,10 @@ pub fn dial(config: SocketConfig, admit: Option<Admit>) -> Result<Dialed, Box<ru
         let br_a = bridge.clone();
         let g_a = gate.clone();
         let lv_a = liveness.clone();
+        let ef_a = empty_final.clone();
         builder = builder.on(events::AUDIO_START, move |payload, _socket| {
             lv_a.signal(); // F3: the utterance's first liveness signal (speak_liveness.rs)
+            ef_a.reset(); // NR-360: the last recording's evidence may not release this one's lock
             // GA-28: a presence channel's utterance must not take THIS machine's
             // focus lock — the phone driving it is not the capsule's owner.
             if !g_a.open() {

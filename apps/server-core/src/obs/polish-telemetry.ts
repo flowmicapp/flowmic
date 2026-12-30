@@ -12,7 +12,8 @@ export function guardFamily(reason?: string): string {
   if (reason?.startsWith('dict-term-drift:')) return 'dict';
   if (reason?.startsWith('language-drift:')) return 'language';
   return ({ 'edit-distance-exceeded': 'edit', 'length-ratio-exceeded': 'length',
-    'han-count-exceeded': 'han', 'open-class-delta-exceeded': 'open_class' } as Record<string, string>)[reason ?? ''] ?? 'none';
+    'han-count-exceeded': 'han', 'open-class-delta-exceeded': 'open_class',
+    'too-long': 'too_long', 'answer-too-long': 'too_long' } as Record<string, string>)[reason ?? ''] ?? 'none';
 }
 
 /** Second passes still to run. Each entry holds the text of one recording for as
@@ -26,10 +27,11 @@ const MAX_WAITING = 50;
  *  An immediate runs after the final's promise continuation (including its emit),
  *  and it only logs: it cannot emit or reorder protocol frames.
  *
- *  ONE PER TURN OF THE EVENT LOOP (NR-371): the line needs a second pass of the
- *  checks, tens of milliseconds for a long text, and immediates queued together
- *  all run in the same turn. Ten recordings ending at once made everybody else's
- *  text wait for ten passes; now sockets are served between two of them. */
+ *  ONE PER TURN OF THE EVENT LOOP (NR-371): the line measures the two texts again,
+ *  and immediates queued together all run in the same turn. Ten recordings ending
+ *  at once made everybody else's text wait for ten passes; now sockets are served
+ *  between two of them. The checks themselves are not repeated (NR-468): the line
+ *  takes over the live verdict. */
 export function logPolishGuard(raw: string, polished: string, guard: GuardResult, deps: PolishDeps): void {
   try {
     if (waiting.length >= MAX_WAITING) {
@@ -63,8 +65,11 @@ function recordPolishGuard(raw: string, polished: string, guard: GuardResult, de
   }).metrics);
   // Record only. Dictionary refusal remains decisive in both reported verdicts.
   let shadow: ReturnType<typeof checkMeaningPreservedV2> | null = null;
+  // The live verdict is handed over, so the checks run once per answer (NR-468). A
+  // dictionary refusal was made before the checks ran: only then they run here.
+  const decided = guardFamily(guard.reason) === 'dict' ? undefined : guard;
   try {
-    if (!skipped) shadow = checkMeaningPreservedV2(raw, polished, { ...(deps.strength ? { strength: deps.strength } : {}), ...(deps.protectedTerms ? { declaredTerms: deps.protectedTerms } : {}), ...(deps.language ? { language: deps.language } : {}) });
+    if (!skipped) shadow = checkMeaningPreservedV2(raw, polished, { ...(deps.strength ? { strength: deps.strength } : {}), ...(deps.protectedTerms ? { declaredTerms: deps.protectedTerms } : {}), ...(deps.language ? { language: deps.language } : {}) }, decided);
     if (shadow && guardFamily(guard.reason) === 'dict') shadow = { ...shadow, ok: false, reason: 'dict-term-drift:' };
   } catch { /* Observation failure must not change a live decision. Null means unmeasured. */ }
   log.info('stt.polish.guard', {

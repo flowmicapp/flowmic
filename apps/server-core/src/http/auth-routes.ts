@@ -208,7 +208,16 @@ async function dispatchRegistrationVerification(
     );
     return;
   }
-  storeVerification(wire.repo, wire.settings, userId, minted);
+  try {
+    storeVerification(wire.repo, wire.settings, userId, minted);
+  } catch (err) {
+    // NR-477 — nobody awaits this function, so a throw here would end the process. What
+    // was not stored will be refused; 「send again」 mints a new code and a new link.
+    log.error('mail: registration verification MAILED but not stored — the code or the link in it will be refused', {
+      user_id: userId, transport: wire.mailer.id, reason: errorPlace(err),
+    });
+    return;
+  }
   // 「dispatched」, not 「delivered」: what we know is that the transport accepted
   // it. A mailbox receiving it is a later event nobody here observes.
   log.info('mail: registration verification handed to the mail transport', {

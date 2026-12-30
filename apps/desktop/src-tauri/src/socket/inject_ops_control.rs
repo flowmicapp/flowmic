@@ -13,6 +13,7 @@
 
 #[cfg(test)]
 use std::sync::Mutex;
+use std::time::Duration;
 
 use crate::error_codes;
 use crate::focus;
@@ -64,8 +65,33 @@ pub(in crate::socket) struct ControlKeyRun {
 /// function testable without a window and without a connection.
 ///
 /// `aim` was taken when the press arrived: it waits for its turn behind the text before it.
+/// A key that did wait goes to its window only if that window is still in front (NR-418).
 pub(in crate::socket) fn run_control_key_at(kind: &str, allowlist: &Option<Vec<String>>, aim: &Aim) -> ControlKeyRun {
     press(kind, allowlist, aim, focus::set_foreground_window, inject::send_chords)
+}
+
+/// A key that waited longer than this for its turn raises no window. The person may have gone
+/// elsewhere meanwhile, and a key is not worth pulling them back for; a text is, it would be
+/// lost. The queue itself takes a few milliseconds when nothing is in front of the key.
+const RAISES_A_WINDOW_WITHIN: Duration = Duration::from_millis(300);
+
+/// Stage 1 for a key that came late: looks, and moves nothing.
+fn is_in_front(hwnd: u64) -> bool {
+    hwnd != 0 && focus::current_foreground_hwnd() == hwnd
+}
+
+/// NR-418: the key's time passed while it stood behind another delivery. Nothing was pressed
+/// and nothing will be. The phone hears the `failed` that phones have understood since MP-14,
+/// which is what happened: this computer did not use the key.
+pub(in crate::socket) fn control_key_too_late(kind: &str, waited: Duration) -> ControlKeyRun {
+    let exit = ChordExit::TooLate(waited);
+    let keys = inject::key_sequence_for(kind).map(|seq| seq.len());
+    forensic::record("control", &exit.line(kind, None, keys.unwrap_or(0)));
+    if keys.is_none() && inject::punctuation_for(kind).is_none() {
+        return ControlKeyRun { row: None, receipt: KeyReceipt::Refused(REASON_UNSUPPORTED_HERE) };
+    }
+    // As in `press`: a punctuation key mints no row.
+    ControlKeyRun { row: keys.map(|_| exit.outcome()), receipt: KeyReceipt::from_outcome(exit.outcome()) }
 }
 
 /// [`run_control_key_at`] for a press that does not wait.
@@ -95,13 +121,14 @@ pub(super) fn run_control_key_with(
     press(kind, allowlist, &Aim::take(fsm, TargetIntent::LiveForeground), set_foreground, send_chords)
 }
 
-fn press(
+pub(super) fn press(
     kind: &str,
     allowlist: &Option<Vec<String>>,
     aim: &Aim,
     set_foreground: inject::FocusSwitcher,
     send_chords: ChordSender,
 ) -> ControlKeyRun {
+    let set_foreground = if aim.at.elapsed() <= RAISES_A_WINDOW_WITHIN { set_foreground } else { is_in_front };
     // Capability refusal precedes target lookup too: Wayland has no X11 target
     // to resolve, so resolving first would hide the reason behind "no target".
     if let Some(refused) = crate::inject::preflight::synthetic_input_preflight() {

@@ -72,6 +72,9 @@ export interface AuthRefusalFields {
    *  (pc:register / pc:reconnect / mobile:pair). Capped by the protocol schema
    *  (`CLIENT_VERSION_MAX_LENGTH`). */
   clientVersion?: string | null;
+  /** NR-354 — for a check that could not be made: kind and place of the fault
+   *  (`errorPlace`), never its own sentence. */
+  error?: string;
 }
 
 /** How long one (token-prefix, code) pair stays suppressed after it logs. */
@@ -120,6 +123,7 @@ export class AuthRefusalLog {
       ...(fields.client ?? {}),
       ...(fields.clientVersion ? { client_version: fields.clientVersion } : {}),
       ...(fields.userId ? { user_id: fields.userId } : {}),
+      ...(fields.error ? { error: fields.error } : {}),
     });
     return true;
   }

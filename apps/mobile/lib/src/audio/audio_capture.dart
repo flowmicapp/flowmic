@@ -176,6 +176,12 @@ class AudioCapture {
   Future<bool> tailRetentionConfirmed = Future<bool>.value(false);
   final Set<Future<bool>> _pendingTailRetentions = <Future<bool>>{};
 
+  /// NR-480 — is the whole recording that [stop] just ended on this phone's
+  /// disk? Same standard as [tailRetentionConfirmed] (NR-146: a request is not a
+  /// confirmation). False on the legacy face: it keeps only what the line had not
+  /// taken, which is part of a sentence.
+  Future<bool> releaseRetentionConfirmed = Future<bool>.value(false);
+
   static int _bytesFor(Duration d) =>
       (kAudioSampleRate * kBytesPerSample * d.inMilliseconds) ~/ 1000;
 
@@ -319,7 +325,14 @@ class AudioCapture {
     try {
       // N1-B3: before the ring goes stale, keep the tail if the uplink is down.
       // No-ops entirely on a healthy link.
-      await retainUnsentTail();
+      final RetainedAudioSpill? spill = _spill;
+      releaseRetentionConfirmed = spill != null && spill.retainFromFirstFrame
+          ? spill
+              .retainTailConfirmed(_ringBuffer.since(cutoffMs: -1))
+              .catchError((Object _) => false)
+          : Future<bool>.value(false);
+      // Confirmed ⇒ the commit this call exists for has already happened.
+      if (!await releaseRetentionConfirmed) await retainUnsentTail();
     } finally {
       // Card LS-2 — an ordinary end: no interrupt reason. Inside the `finally`
       // for the same reason everything else here is (P1-1 ③): a retention

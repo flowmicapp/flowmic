@@ -26,10 +26,8 @@ import 'package:flutter/widgets.dart';
 
 import '../session/compose_gate.dart'
     show
-        AiComposeFailure,
         AiComposeOutcome,
         ComposeSendFailure,
-        kComposePathFailureCodes,
         kRowLinkDownCode,
         kRowWireEmitFailedCode;
 import '../session/image_send_vocabulary.dart'
@@ -64,6 +62,7 @@ part 'chat_message_tile_meta_tail.dart';
 part 'chat_row_reason.dart';
 // 800-line cap: provenance and metrics helpers moved out VERBATIM.
 part 'chat_message_tile_helpers.dart';
+part 'chat_unsent_row_action.dart';
 
 class ChatMessageTile extends StatelessWidget {
   const ChatMessageTile({
@@ -699,7 +698,7 @@ class ChatMessageTile extends StatelessWidget {
           // resent, not on whether the inline link is drawn this instant — in
           // selection mode the link is hidden but the action is still the
           // row's, one tap away once the mode ends. The picture variant
-          // is deliberately rendered HERE (full width, maxLines 5) and NOT in the
+          // is deliberately rendered HERE (full width, maxLines 10) and NOT in the
           // meta-row slot `explainNoImageResend` occupies — that slot is
           // `Flexible(maxLines: 1, ellipsis)` in a row already carrying six chips,
           // i.e. the exact geometry that clipped a sentence to 「INJ…」 in 0.2.53.
@@ -736,11 +735,21 @@ class ChatMessageTile extends StatelessWidget {
               // Ahem not clipping ⇒ a real device definitely will not clip
               // either, but the reverse does not hold — do not use it to
               // argue how many lines it takes on a real device.
-              maxLines: 5,
+              //
+              // Eight since 2026-12-29: the safety-limit sentence carries an
+              // address and must be read to the end; at text scale 1.3 on 360dp
+              // five were too few in ja/ko (rc_phone_row_sentence_test.dart).
+              // Ten since the same day: the trial's own limits in the light record
+              // need nine in ru at that size (trial_limit_sentence_test.dart).
+              // Eighteen: at text scale 2.0 they need up to sixteen, and what was
+              // cut was what to do next (row_reason_large_text_test.dart).
+              maxLines: 18,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(color: FlowMicColors.t3, fontSize: 11.5),
             ),
           ],
+          ..._unsentRowAction(entry: entry, face: face, strings: strings,
+              send: selectable ? null : onRetry),
           if (entry.showsSourceLine) ...<Widget>[
             const SizedBox(height: 2),
             Container(

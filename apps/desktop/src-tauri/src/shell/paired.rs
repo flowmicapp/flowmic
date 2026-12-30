@@ -33,13 +33,13 @@ use super::{cloud, with_socket_handle, SocketState};
 /// silent arm: those ARE 「没什么可问的」("nothing to ask"), and the frontend's cache purge on a
 /// deliberate sign-out is a separate, intended behaviour (paired-mobiles.ts).
 ///
-/// LAN returns false unchanged: a sidecar that never started is genuinely not
-/// configured, and the failed-bring-up case has its own loud surface on the
-/// device page. Making that one honest too is a separate card — not folded in
-/// here, because it would change a second page's behaviour under one test.
+/// LAN is always「问不到」(2026-12-30): the local service is always wanted
+/// (`sidecar_ctl::start`), so no session means that it is starting, or did not
+/// start. Left out, the page said "No paired phones yet" and forgot the list it
+/// had. Which of the two it is, the page knows from the service's phase.
 pub fn absent_slot_is_unreachable(channel: Channel, cloud_readiness: &CloudReadiness) -> bool {
     match channel {
-        Channel::Lan => false,
+        Channel::Lan => true,
         Channel::Cloud => matches!(
             cloud_readiness,
             CloudReadiness::Rejected(_) | CloudReadiness::KeyExpired
@@ -170,7 +170,7 @@ mod tests {
     }
 
     #[test]
-    fn the_lan_channel_is_untouched_by_this_change() {
+    fn a_local_service_without_a_session_could_not_be_asked() {
         // LAN has no account credential, so no cloud verdict may ever move it.
         for r in [
             CloudReadiness::Ready,
@@ -179,7 +179,7 @@ mod tests {
             CloudReadiness::NoEndpoint,
             CloudReadiness::Rejected("AUTH_TOKEN_EXPIRED".into()),
         ] {
-            assert!(!absent_slot_is_unreachable(Channel::Lan, &r));
+            assert!(absent_slot_is_unreachable(Channel::Lan, &r));
         }
     }
 

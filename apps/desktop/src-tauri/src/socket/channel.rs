@@ -359,7 +359,10 @@ impl CloudConfig {
                 );
             }
             let plain = dpapi_unprotect(&protected).ok()?;
-            serde_json::from_slice(&plain).ok()
+            let mut cfg: Self = serde_json::from_slice(&plain).ok()?;
+            // Clients before NR-377 kept this one, and never dialed again.
+            cfg.auth_error.take_if(|code| *code == crate::socket::refusal::NODE_IS_REPLICA);
+            Some(cfg)
         })()
         .unwrap_or_default()
     }

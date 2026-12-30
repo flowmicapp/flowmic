@@ -29,8 +29,14 @@ fn main() {
                     let app = handle.clone();
                     handle.run_on_main_thread(move || {
                         match phase {
+                            "before" => shell::capsule_move(app.clone(), 680.0, 12.0),
                             "first-show" | "second-show" => shell::capsule_surface(app.clone()),
-                            "hide" => shell::capsule_hide(app.clone()),
+                            // As in the product: another size while the capsule is away. 300, because
+                            // GTK gives a window with a web page at least 200.
+                            "hide" => {
+                                shell::capsule_hide(app.clone());
+                                shell::capsule_resize(app.clone(), 560.0, 300.0);
+                            }
                             "tray-show" => shell::surface_capsule(&app, true),
                             "click-through" => {
                                 shell::capsule_click_through(app.clone(), true);
@@ -55,6 +61,8 @@ fn main() {
                             "phase": phase, "backend": format!("{:?}", focus::linux_session::current_backend()),
                             "accept_focus": native.accepts_focus(), "focus_on_map": native.gets_focus_on_map(),
                             "capsule_active": native.is_active(), "visible": native.is_visible(),
+                            "size": native.size(),
+                            "position": shell::capsule_drag::capsule_position(app.clone()).map(|p| [p.x, p.y]),
                             "type_hint": format!("{:?}", native.type_hint()),
                             "foreground": focus::current_foreground_target(),
                         }));

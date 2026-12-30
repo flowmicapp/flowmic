@@ -144,6 +144,21 @@ describe('deriveFooterConnDot', () => {
   });
 });
 
+describe('the corner box while the local service starts', () => {
+  it.each(['resolving', 'spawning', 'awaiting_handshake', 'awaiting_health', 'probing', 'clearing'])(
+    '%s: it is starting, not「Connected」, although the cloud is up',
+    (sidecarPhase) => {
+      const v = deriveFooterConnDot(base({ channel: 'cloud', connected: true, registered: true, sidecarPhase, cloud: cloud({ readiness: 'ready' }) }));
+      expect(v).toEqual({ dot: 'y', label: S.sidecar_starting, detail: null });
+    },
+  );
+
+  it.each(['healthy', 'adopted_external', null])('%s: Connected', (sidecarPhase) => {
+    const v = deriveFooterConnDot(base({ channel: 'cloud', connected: true, registered: true, sidecarPhase, cloud: cloud({ readiness: 'ready' }) }));
+    expect(v.label).toBe(S.conn_online);
+  });
+});
+
 describe('connLoudReason', () => {
   it('returns null when LAN sidecar is not failed', () => {
     expect(connLoudReason({ channel: 'lan', sidecarPhase: 'healthy', cloud: EMPTY_CLOUD_STATUS })).toBeNull();

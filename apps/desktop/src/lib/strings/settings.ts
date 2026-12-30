@@ -60,6 +60,10 @@ export const SETTINGS_KEYS = [
   // in the same batch as the implementation (the same category as the
   // mobile side's "only the most recent 100 are kept" footnote).
   'set_prefs_hint',
+  // owner 2026-12-30: the capsule goes away once the text has landed; the switch is
+  // directly above the reset row (SettingsPage.vue `data-capsule-autohide`).
+  'set_prefs_capsule_autohide',
+  'set_prefs_capsule_autohide_hint',
   'set_prefs_capsule_reset',
   'set_prefs_capsule_reset_hint',
   'set_prefs_capsule_reset_done',
@@ -313,6 +317,10 @@ export const SETTINGS_MSG: SettingsMsg = {
   modelFiles: (done, total) => SETTINGS_MSG_BY_LOCALE[getLocale()].modelFiles(done, total),
   modelEtaMinutes: (n) => SETTINGS_MSG_BY_LOCALE[getLocale()].modelEtaMinutes(n),
   modelResumedFrom: (size) => SETTINGS_MSG_BY_LOCALE[getLocale()].modelResumedFrom(size),
+  modelOfferMissing: (lang, size) => SETTINGS_MSG_BY_LOCALE[getLocale()].modelOfferMissing(lang, size),
+  modelOfferBetter: (lang, size) => SETTINGS_MSG_BY_LOCALE[getLocale()].modelOfferBetter(lang, size),
+  modelOfferBetterReady: (lang) => SETTINGS_MSG_BY_LOCALE[getLocale()].modelOfferBetterReady(lang),
+  modelOfferNone: (lang) => SETTINGS_MSG_BY_LOCALE[getLocale()].modelOfferNone(lang),
   sttModelReady: (model) => SETTINGS_MSG_BY_LOCALE[getLocale()].sttModelReady(model),
 };
 

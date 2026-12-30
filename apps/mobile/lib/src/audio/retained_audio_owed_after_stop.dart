@@ -105,6 +105,21 @@ extension RetainedAudioOwedAfterStop on RetainedAudioSpill {
         (RetainedAudioJournal j, bool open) => j.noteLiveCovered(bytes));
   }
 
+  /// NR-362 — write [key] = [value] into [recordingId]'s `configSnapshot`,
+  /// also after its journal was closed at the release: the relay may cut a
+  /// sentence out, and the computer type it, while the phone is only waiting.
+  Future<void> noteSnapshotEntryOf(
+      String recordingId, String key, String value) {
+    if (!_retainFromFirstFrame) return Future<void>.value();
+    return _onJournalOf(
+        recordingId,
+        (RetainedAudioJournal j, bool open) =>
+            j.setConfigSnapshot(<String, Object?>{
+              ...j.manifest.configSnapshot,
+              key: value,
+            }));
+  }
+
   /// The journal of [recordingId]: the open one through its own handle, or the
   /// manifest on disk reopened and closed again. Nothing when it is gone.
   Future<void> _onJournalOf(String recordingId,

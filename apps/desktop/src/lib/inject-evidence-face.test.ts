@@ -264,8 +264,8 @@ describe('owner 2026-08-07 — the word "failed" is gone from the INJECT surface
     const expected: Partial<Record<UiLocale, string>> = {
       'zh-CN': '✓ 已送入 → chrome（未确认）',
       en: '✓ Input sent → chrome (unconfirmed)',
-      ja: '✓ 入力済み → chrome（未確認）',
-      ko: '✓ 입력됨 → chrome (미확인)',
+      ja: '✓ 入力送信済み → chrome（未確認）',
+      ko: '✓ 입력 전송됨 → chrome (미확인)',
     };
     for (const loc of UI_LOCALES as readonly UiLocale[]) {
       setLocale(loc);
@@ -482,6 +482,17 @@ describe('book 16 FPR v1 — the two new fields are IN the export, and the title
   });
 });
 
+// NR-393: the weak word says that the input was SENT. The Japanese and Korean words used to
+// read "the input is done", which is more than was known.
+describe('the weak word says "sent" in every language, never "done"', () => {
+  const SENT: Record<UiLocale, string> = {
+    en: 'sent', 'zh-CN': '送入', 'zh-TW': '送入', fr: 'envoy', es: 'envi', de: 'gesendet', ja: '送信', ko: '전송', ru: 'отправ',
+  };
+  it.each(UI_LOCALES as readonly UiLocale[])('%s', (loc) => {
+    expect(TIMELINE_STRINGS[loc].st_delivered.toLowerCase()).toContain(SENT[loc]);
+  });
+});
+
 // ═════════════════════════════════════════════════════════════════════════════
 // ⑤ anti-façade — production really reads it (book 13 §7 F1 ①③)
 // ═════════════════════════════════════════════════════════════════════════════
@@ -490,7 +501,7 @@ describe('anti-façade — the new fields have production readers, not just defi
     const page = src('../main-window/TimelinePage.vue');
     // 2026-08-19: the call grew a fourth argument (the failed row's named reason,
     // §C-2 slot) — the pin follows the ONE composition it exists to protect.
-    expect(page).toContain("statusLine(e.status, targetLabel(e), e.focus_evidence, failedCauseInline(e.status, e.cached_cause, INJECT_FAIL_REASON_FULL), e.control_outcome === 'submission_uncertain' ? 'INJECT_SUBMISSION_UNCERTAIN' : e.cached_cause)");
+    expect(page).toContain("statusLine(e.status, targetLabel(e), e.focus_evidence, failedCauseInline(e.status, e.cached_cause, INJECT_FAIL_REASON_FULL), e.control_outcome === 'submission_uncertain' ? 'INJECT_SUBMISSION_UNCERTAIN' : e.cached_cause, e.to_other_computer)");
     // …and the arrow can now name a window on a NOT-injected row, which is the whole
     // of owner's addendum ① ("which window it was injected into", 注到哪个窗口). Before this card `targetLabel` could only ever
     // answer for `injected`, because nothing else had a target to name.

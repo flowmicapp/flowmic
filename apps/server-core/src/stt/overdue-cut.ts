@@ -42,6 +42,8 @@ export const OVERDUE_GAP_MIN_MS = 600;
  * round trip, which already crosses the 5 s replay window; the arm is armed for at
  * most 30 s (90 → 120 s) and a leg spans at most `cadence + grace` (45 s). 60 s
  * covers both; the ring then holds ≤ 65 s ≈ 2 MB of PCM for one long row.
+ * card NR-446 — with `FLOWMIC_STT_STALL_WATCH=on` (card NR-448) a Soniox leg is not held to 45 s. The hold still never needs more than the armed 30 s plus
+ * the lag: it starts at the 90 s point of the row ({@link OverdueCut.holdSeq}), not at the leg's birth.
  */
 export const OVERDUE_HOLD_GRACE_MS = 60_000;
 
@@ -86,13 +88,18 @@ export class OverdueCut {
    *  A gap is discovered only when its RIGHT word turns final, so every gap not yet judged starts at
    *  or after the end of word `scanned - 1`; {@link holdSeq} pins the ring there. */
   private scanned = 0;
+  /** card NR-443 — what the last {@link decide} answered. It is not always taken: the row may not be due yet
+   *  (`segment-boundary.ts` `due`; its 30 s start over when they run out while no leg is attached). */
+  private offered: OverdueCandidate | null = null;
 
   /**
    * Called once per chunk with the row's age and the leg's own facts. Returns the
    * proven cut point, or null. [legId] is the engine object of the open leg: the
    * facts are reset at every leg birth, so only the identity says 「same leg」.
    */
-  decide(i: { segmentIdx: number; rowAgeMs: number; legFedMs: number; facts: LegFacts; legId: object }): OverdueCandidate | null {
+  decide(i: Parameters<OverdueCut['find']>[0]): OverdueCandidate | null { this.offered = this.find(i); return this.offered; }
+
+  private find(i: { segmentIdx: number; rowAgeMs: number; legFedMs: number; facts: LegFacts; legId: object }): OverdueCandidate | null {
     if (i.segmentIdx !== this.segmentIdx) { this.segmentIdx = i.segmentIdx; this.armLegMs = null; this.armedLeg = null; this.scanned = 0; }
     if (i.rowAgeMs < OVERDUE_ROW_MS) return null;
     // Armed now, or in an earlier leg of this row (then all of this leg is after the 90 s point).
@@ -129,13 +136,18 @@ export class OverdueCut {
    * next leg then started 200–400 ms after X; `stt.replay_short` read `needed 502 /
    * oldest 504` on test/stt-overdue-cut.test.ts). The earliest undecided gap starts at
    * the end of the last word the previous `decide` had already seen ({@link scanned}).
+   *
+   * card NR-443 — 「already seen」 is not 「done with」: a gap that was offered and not taken is offered again on every
+   * chunk and cut later, 14 s later after a long outage, when the ring had let go of what the next leg was owed
+   * (two words gone, nothing said). [keepOffered]: hold from there; asked only for a client that is told about losses.
    */
-  holdSeq(facts: LegFacts, legId: object): number | null {
+  holdSeq(facts: LegFacts, legId: object, keepOffered = false): number | null {
     if (this.armLegMs === null || this.armedLeg !== legId) return null;
     const words = facts.finalWords;
     const judged = words[Math.min(this.scanned, words.length) - 1];
     const earliest = Math.max(this.armLegMs, judged === undefined ? 0 : judged.end_ms);
-    return facts.replayBoundaryFor(earliest);
+    const hold = facts.replayBoundaryFor(earliest);
+    return keepOffered && this.offered !== null ? Math.min(this.offered.boundarySeq, hold ?? Infinity) : hold;
   }
 
   private at(kind: OverdueCandidate['kind'], legMs: number, facts: LegFacts, leftWordStartMs: number, rightWordStartMs: number | null): OverdueCandidate | null {

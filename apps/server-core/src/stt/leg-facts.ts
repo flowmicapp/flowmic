@@ -17,7 +17,12 @@
 import type { FinalResult, InterimResult } from './engines/base';
 import type { LiveLegWords } from './segment-pause';
 import { mergeOverlap, mergeOverlapWithin } from './text-merge';
-import { joinAtLegSeam } from './leg-seam-join';
+import { joinAtLegSeam, joinWhereTimeCut } from './leg-seam-join';
+
+/** card STT-FAILOVER — a replay whose seam is cut by time starts this far before the last answered point. A service
+ *  that hears the word at the seam whole puts it where the other one did, and writes it if the other had not yet; one
+ *  that hears its second half does neither. What it writes for this stretch and was written before is left out. */
+export const SEAM_LEAD_MS = 2_000;
 
 /** How one replay into this leg is described by `replayBufferTail`. */
 export interface LegReplay {
@@ -31,6 +36,9 @@ export interface LegReplay {
 }
 
 export class LegFacts {
+  /** [wordlessLegOwesAll] — card NR-443: asked at every reading, because the declaration it stands for is written
+   *  after construction (`orchestrator-core.ts` `segmentNotTranscribedDeclared`). See {@link answeredThroughSeq}. */
+  constructor(private readonly wordlessLegOwesAll: () => boolean = () => false) {}
   private finalized = '';
   private lastWordEndMs: number | null = null;
   private vendorProcMs: number | null = null;
@@ -59,8 +67,38 @@ export class LegFacts {
    *  which re-feeds a window of heard audio, the whole replay. 0 = the leg's audio is all its own. */
   private seamMs = 0;
 
+  /** card STT-FAILOVER — where the words this recording has written so far end: [ms] into chunk [seq]. Survives
+   *  {@link reset}: it is a fact about the recording's audio, folded in as each leg dies. null = no word yet. */
+  private written: { seq: number; ms: number } | null = null;
+  /** …and a leg wrote text without saying when, so {@link written} is not the whole answer: compare as text. */
+  private writtenUntimed = false;
+  /** What this leg wrote, for {@link rememberWritten}: null = no final yet, so its draft stands. */
+  private finalEndMs: number | 'none' | 'untimed' | null = null;
+  /** The draft the relay is showing for this leg, and where its last word ends. A frame that walks the draft back to a
+   *  prefix of itself does not shorten it (`text-merge.ts` `mergeCumulativeDraft`), so the earlier end stands too. */
+  private draft = ''; private draftEndMs: number | null = null;
+  /** This leg re-hears audio up to here (its own clock) whose words are already written; null = not measured by time. */
+  private skipMs: number | null = null;
+  private skipping = false;
+  private leadFloor: number | null = null;
+
+  /** A new recording. */
+  resetRecording(): void { this.reset(); this.leadFloor = null; this.written = null; this.writtenUntimed = false; }
+
+  /** card STT-FAILOVER — fold the dying leg into {@link written}. */
+  private rememberWritten(): void {
+    const end = this.finalEndMs ?? (this.draft === '' ? 'none' : this.draftEndMs ?? 'untimed');
+    if (end === 'untimed') { this.writtenUntimed = true; return; }
+    if (end === 'none' || this.chunks.length === 0) return;
+    let i = this.chunks.findIndex((c) => c.endMs >= end);
+    if (i < 0) i = this.chunks.length - 1;
+    const here = { seq: this.chunks[i]!.seq, ms: Math.min(end, this.chunks[i]!.endMs) - (i > 0 ? this.chunks[i - 1]!.endMs : 0) };
+    if (this.written === null || here.seq > this.written.seq || (here.seq === this.written.seq && here.ms > this.written.ms)) this.written = here;
+  }
+
   /** A leg is being born — every fact below belongs to the one that died. */
   reset(): void {
+    this.rememberWritten(); this.finalEndMs = null; this.draft = ''; this.draftEndMs = null; this.skipMs = null; this.skipping = false; // card STT-FAILOVER
     this.seamMs = 0; // card RC-J
     this.finalized = ''; this.lastWordEndMs = null; this.vendorProcMs = null;
     this.unvoicedReplayBytes = 0; this.replayedHeard = false; this.finalSeen = false;
@@ -75,6 +113,7 @@ export class LegFacts {
     this.finalized = typeof e.finalized_text === 'string' ? e.finalized_text : '';
     this.lastWordEndMs = typeof e.hypothesis_last_word_ms === 'number' ? e.hypothesis_last_word_ms : null;
     this.vendorProcMs = typeof e.audio_proc_ms === 'number' ? e.audio_proc_ms : null;
+    if (e.text.length >= this.draft.length || !this.draft.startsWith(e.text)) { this.draft = e.text; this.draftEndMs = this.lastWordEndMs; }
     if (e.finalized_word_spans) for (const w of e.finalized_word_spans) this.words.push({ start_ms: w.start_ms, end_ms: w.end_ms });
   }
 
@@ -93,6 +132,7 @@ export class LegFacts {
     // card RC-5c — a replayed chunk the previous leg's final covered (wholly or its head).
     const covered = this.reheard?.get(seq);
     if (covered !== undefined && this.overlapMs !== null) this.overlapMs = Math.max(this.overlapMs, startMs + covered);
+    if (this.skipping && this.written !== null && seq <= this.written.seq) this.skipMs = seq < this.written.seq ? endMs : Math.min(endMs, startMs + this.written.ms);
   }
 
   /**
@@ -118,15 +158,21 @@ export class LegFacts {
   /** card RC-5c — a replay into this leg is about to be fed. A GATED replay after a
    *  leg that reported its floor is measured (starting from 0); a LADDER replay
    *  re-feeds heard audio with no floor to read, so it un-measures the leg. Either
-   *  way the closed leg's map is spent. */
-  beginReplay(gated: boolean): void {
+   *  way the closed leg's map is spent.
+   *  card STT-FAILOVER — [byTime]: the recording has changed route, so a replay the closed leg's floor does not
+   *  measure is measured by {@link written} instead. */
+  beginReplay(gated: boolean, byTime = false): void {
+    if (byTime && this.seamCutByTime) { this.skipping = true; this.skipMs ??= 0; }
     if (!gated) this.overlapMs = null;
     else if (this.closed !== null) { this.reheard = this.closed; if (this.overlapMs === null) this.overlapMs = 0; }
     this.closed = null;
   }
 
+  /** card STT-FAILOVER — nothing else measures this leg's seam, and every word so far has a time. */
+  get seamCutByTime(): boolean { return this.closed === null && !this.writtenUntimed; }
+
   /** card RC-5c — the replay is fed; later chunks are live audio nobody heard. */
-  endReplay(): void { this.reheard = null; }
+  endReplay(): number | null { this.leadFloor = null; this.reheard = null; this.skipping = false; return this.skipMs; }
 
   /** card RC-4 overdue — the replay boundary that hands the next leg the chunk
    *  containing [legMs] and everything after it: the seq just below that chunk.
@@ -203,13 +249,15 @@ export class LegFacts {
    * the overdue arm's `finalTextBefore`); overlap 0 is a plain join. Without either
    * fact the RC-5b rule above is unchanged (book 06 §3 RC-5c block).
    */
-  foldFinal(bank: string, text: string, e?: Pick<FinalResult, 'audio_proc_floor_ms' | 'token_spans'>): string {
+  foldFinal(bank: string, text: string, e?: Pick<FinalResult, 'audio_proc_floor_ms' | 'token_spans' | 'last_word_ms' | 'head_cut_ms'>): string {
     this.finalized = '';
+    this.finalEndMs = text === '' ? 'none' : typeof e?.last_word_ms === 'number' ? e.last_word_ms : 'untimed';
     this.finishedFloorMs = typeof e?.audio_proc_floor_ms === 'number' ? e.audio_proc_floor_ms : null; // RC-5c: before any return
     if (text === '') return bank; // an empty final carries no words, so it does not use up the seam
     const seam = !this.finalSeen;
     this.finalSeen = true;
     if (!seam) return mergeOverlap(bank, text);
+    if (this.skipMs !== null && e?.head_cut_ms !== undefined) return joinWhereTimeCut(bank, text); // card STT-FAILOVER: what was written is already out of it
     if (!this.replayedHeard) return joinAtLegSeam(bank, text); // card SEAM-1 (was `bank + text`: "Kubernetes.And")
     const merged = this.overlapMs === null || !e?.token_spans
       ? mergeOverlap(bank, text) // RC-5c fact absent: RC-5b as before
@@ -223,7 +271,7 @@ export class LegFacts {
    * final the bank ends where an EARLIER leg ended, so the two meet across a leg seam; after it, the
    * bank ends with this leg's own text and the engine's spacing is already right.
    */
-  readonly draftJoin = (bank: string, draft: string): string => (this.finalSeen ? bank + draft : joinAtLegSeam(bank, draft));
+  readonly draftJoin = (bank: string, draft: string): string => (this.finalSeen ? bank + draft : (this.skipMs !== null ? joinWhereTimeCut : joinAtLegSeam)(bank, draft));
 
   /**
    * card RC-L (rerun-3 root cause §1.2 / §4.1) — the highest seq this leg has ANSWERED: every chunk it
@@ -236,10 +284,25 @@ export class LegFacts {
    * half heard and not emitted, and replaying from its middle hands the next leg a word with no onset,
    * which Soniox deletes (root cause §3.1). The last-word end is where the banked draft stops, so the
    * replay starts where the text does.
+   *
+   * card NR-443 — a leg we have NO word of, and no final from, has answered nothing, whatever its position says: the first word can be
+   * half heard at that position, or the words can have come after the release, when interims are no longer read
+   * (`orchestrator-core.ts` `interim`), and died with a flush that never ended. Both were lost without a trace. Only
+   * for a client that is told about losses, and (card NR-448) for everybody while the stall watch acts: the sound before the position leaves the ring while we wait; else the reading above, byte for byte.
    */
-  answeredThroughSeq(ackedMs: number | undefined): number | null {
+  answeredThroughSeq(ackedMs: number | undefined, leadMs = 0): number | null {
     if (typeof ackedMs !== 'number' || !Number.isFinite(ackedMs)) return null;
-    return this.replayBoundaryFor(this.lastWordEndMs === null ? ackedMs : Math.min(ackedMs, this.lastWordEndMs));
+    if (this.lastWordEndMs === null && this.draft === '' && this.finalEndMs === null && this.wordlessLegOwesAll()) return this.replayBoundaryFor(0);
+    return this.replayBoundaryFor(Math.max(0, (this.lastWordEndMs === null ? ackedMs : Math.min(ackedMs, this.lastWordEndMs)) - leadMs));
+  }
+
+  /** card STT-FAILOVER — {@link answeredThroughSeq}, {@link SEAM_LEAD_MS} earlier: from there on the ring must keep the
+   *  audio for the replay that would follow a change of route. A dead leg's answer stands until that replay is fed:
+   *  the dial in between can take longer than the ring's own window. */
+  leadFloorSeq(ackedMs: number | undefined): number | null {
+    const now = this.chunks.length === 0 ? null : this.answeredThroughSeq(ackedMs, SEAM_LEAD_MS);
+    if (now !== null) this.leadFloor = now;
+    return this.leadFloor;
   }
 
   /** card RC-T — the newest seq this leg has been handed, or null for a leg handed nothing yet. */

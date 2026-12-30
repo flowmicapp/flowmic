@@ -35,6 +35,22 @@ describe('normalizeFinalText — CJK disfluency stripping (spoken fillers)', () 
     expect(seg('好的，呃，继续')).toBe('好的继续');
   });
 
+  // REVERSE CONTROL (SAW RED, card V6-SEAM-B): the old rule (额 deleted anywhere) ⇒ every row below is red.
+  it.each([
+    '发票金额是一百元', '这个月的额度用完了', '余额不足，需要额外付款', '额度用完了', '额外的费用', '额头有点烫',
+    '金额，日期，都要写', '总额。', '名额和份额', '金额额度都超了', '额今年的预算', 'GMV 额，还有订单数', '呃逆三天了',
+  ])('keeps 额 and 呃逆 inside a word: %s', (row) => {
+    expect(seg(row)).toBe(row);
+  });
+
+  it.each([
+    ['额，我觉得可以', '我觉得可以'], ['额我觉得可以', '我觉得可以'], ['额额，今天开会', '今天开会'], ['额…今天开会', '…今天开会'],
+    ['好的，额，继续', '好的继续'], ['好的。额，继续', '好的。继续'], ['好的，呃额，继续', '好的继续'], ['好的，额呃，继续', '好的继续'],
+    ['嗯额度用完了', '额度用完了'], ['呃，额外付款', '额外付款'], ['额，额度用完了', '额度用完了'], ['先这样，额', '先这样'],
+  ])('strips 额 only where it stands alone: %s -> %s', (row, want) => {
+    expect(seg(row)).toBe(want);
+  });
+
   it('removes 的话呢 / 呢就是 verbal padding', () => {
     expect(seg('这样的话呢我们开始')).toBe('这样我们开始');
     expect(seg('这个呢就是重点')).toBe('这个重点');

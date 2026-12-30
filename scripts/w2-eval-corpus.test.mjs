@@ -28,7 +28,7 @@
 // nobody looked.
 
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -68,7 +68,7 @@ const run = (label, args) => {
 };
 
 let ran = 0;
-let planned = 3;
+let planned = 4;
 const failures = [];
 const accounting = [];
 const notes = [];
@@ -166,6 +166,53 @@ if (!esbuild.ok) {
       console.error('  family catch rate fell below its measured floor.');
       console.error(r.out);
     }
+  }
+}
+
+// ── section 4: the wiring scan sees the breaks it is there for ──────────────
+//
+// `checkProductionWiring` reads orchestrator-core.ts as text and follows
+// getOfflineText to the method that returns the fold. Every row changes a COPY
+// of the real source in memory; a row whose text is no longer in the file fails
+// too, because it would otherwise pass without breaking anything. It stands last so
+// that the sections above keep the line numbers other files cite.
+{
+  const { checkProductionWiring } = await import('../verify/eval/eval-replay.mjs');
+  const real = readFileSync(join(ROOT, 'apps', 'server-core', 'src', 'stt', 'orchestrator-core.ts'), 'utf8');
+  const FOLD = 'foldConfirmedWithDraft(this.offlineAccum, this.onlineDraft, this.legFacts.draftJoin)';
+  const BODY = `heardText(): string { return ${FOLD}; }`;
+  const CALL = 'getOfflineText: () => this.heardText()';
+  const rows = [
+    ['the real file', '', '', false],
+    ['the fold written at the call itself', CALL, `getOfflineText: () => ${FOLD}`, false],
+    ['the fold at the call itself, with something added', CALL, `getOfflineText: () => ${FOLD}.slice(1)`, true],
+    ['heardText() returns only the draft', BODY, 'heardText(): string { return this.onlineDraft; }', true],
+    ['heardText() returns only the draft, the fold in a comment', BODY, `heardText(): string { return this.onlineDraft; /* ${FOLD} */ }`, true],
+    ['heardText() can leave before the fold', BODY, `heardText(): string { if (this.onlineDraft) return this.onlineDraft; return ${FOLD}; }`, true],
+    ['heardText() adds to the fold', BODY, `heardText(): string { return ${FOLD}.slice(1); }`, true],
+    ['heardText() uses the other fold', BODY, 'heardText(): string { return mergeOnlineDraft(this.offlineAccum, this.onlineDraft); }', true],
+    ['the fold without the join', BODY, 'heardText(): string { return foldConfirmedWithDraft(this.offlineAccum, this.onlineDraft); }', true],
+    ['the fold is gone', BODY, "heardText(): string { return ''; }", true],
+    ['heardText() is gone', BODY, '', true],
+    ['getOfflineText calls another method', CALL, 'getOfflineText: () => this.flushCapMs()', true],
+    ['getOfflineText calls a method that is not there', CALL, 'getOfflineText: () => this.draftOnly()', true],
+    ['the other fold at the call itself', CALL, 'getOfflineText: () => mergeOnlineDraft(this.offlineAccum, this.onlineDraft)', true],
+    ['getOfflineText is gone', CALL, 'offline: () => this.heardText()', true],
+  ];
+  ran += 1;
+  const wrong = [];
+  for (const [name, from, to, red] of rows) {
+    const copies = from === '' ? 1 : real.split(from).length - 1;
+    const said = checkProductionWiring(from === '' ? real : real.replace(from, () => to));
+    if (process.env.FLOWMIC_WIRING_ROWS === '1') console.log(`  ${said.length ? 'red  ' : 'green'} ${name}${said.length ? `\n        ${said.join(' | ')}` : ''}`);
+    if (copies !== 1) wrong.push(`${name}: the text this row changes is in orchestrator-core.ts ${copies} times, not once`);
+    else if (said.length > 0 !== red) wrong.push(`${name}: expected ${red ? 'red' : 'green'}, the scan said ${said.length ? said.join(' | ') : 'nothing'}`);
+  }
+  accounting.push(`wiring scan: ${rows.length - wrong.length}/${rows.length} rows`);
+  if (wrong.length) {
+    failures.push('wiring scan');
+    console.error('✗ the scan that watches the terminal fold no longer tells right from wrong:');
+    for (const w of wrong) console.error(`  ${w}`);
   }
 }
 

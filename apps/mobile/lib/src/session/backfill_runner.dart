@@ -168,8 +168,8 @@ class BackfillRunner {
   );
   String? _retrySourceLang;
 
-  /// Card RC-O — only into an idle session on a live link; otherwise the link
-  /// and recording-end edges sweep anyway.
+  /// Card RC-O — only into an idle session on a live link. The link edge sweeps by
+  /// itself; a press on the wire may end without one, so the pass waits for it.
   void _onRetryDue() {
     final String? lang = _retrySourceLang;
     final bool go = !_disposed &&
@@ -177,7 +177,8 @@ class BackfillRunner {
         linkConnected &&
         sessionAcceptsPttDown(_session.fsm.session);
     diag('audio.recovery.retry_due', <String, Object?>{'sweep': go});
-    if (go) unawaited(sweep(sourceLang: lang));
+    if (go) return unawaited(sweep(sourceLang: lang));
+    if (linkConnected && _session.articles.attempts.liveHold) _session.articles.attempts.noteHeldSweep();
   }
 
   /// Card RC-O — arm for the earliest due retry. Called at the end of a pass,

@@ -98,9 +98,12 @@ import '../audio/local_stop_reasons.dart'
     show
         kLocalStopReasonContinuousCap,
         kLocalStopReasonLinkLoss,
-        kLocalStopReasonLinkLossKept;
+        kLocalStopReasonLinkLossKept,
+        kLocalStopReasonReleasedLineLost,
+        kLocalStopReasonReleasedLineLostWaiting;
 import '../audio/retained_audio_store.dart' show RetainedAudioNotice;
 import '../signaling/http_endpoint.dart' show kConnectFailedCertUnverified;
+import '../signaling/inbound_payloads.dart' show TrialLimit;
 import '../signaling/state_machine.dart' show SttStall, SttStallReason;
 import '../signaling/wire_payloads.dart' show ComposeTask, FlowMode;
 import 'app_settings.dart';
@@ -115,6 +118,7 @@ part 'strings/cloud_strings.dart';
 part 'strings/connection_strings.dart';
 part 'strings/pairing_strings.dart';
 part 'strings/recording_strings.dart';
+part 'strings/recording_stop_strings.dart'; // split out of RecordingStrings (file-size cap)
 part 'strings/recording_polish_strings.dart';
 part 'strings/recording_retention_strings.dart'; // F6: split out of RecordingStrings (file-size cap)
 part 'strings/stt_stall_strings.dart'; // EMPTY-1: split out of RecordingStrings (file-size cap)
@@ -174,6 +178,7 @@ abstract class AppStrings extends AppStringsLeaves
         ConnectionStrings,
         PairingStrings,
         RecordingStrings,
+        RecordingStopStrings, // split out of it (file-size cap); needs its getters
         PolishStrings,
         // Split out of RecordingStrings (file-size cap), placed immediately
         // after it so the `with` order still reads as one family — the same

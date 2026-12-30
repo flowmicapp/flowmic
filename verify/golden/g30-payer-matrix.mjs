@@ -77,8 +77,8 @@ import {
   mailFileDir, PASS, FAIL,
 } from './harness.mjs';
 import {
-  PLAN_MINUTES,
   PLAN_MS,
+  DEMO_ACCOUNT_MINUTES,
   SEEDED_HEADROOM_MS,
   CAP_HEADROOM_MS,
   TRIAL_GRANT_MS,
@@ -644,12 +644,12 @@ export const G30 = {
       //   · the demo ACCOUNT keeps `SEEDED_HEADROOM_MS`, because the deadline
       //     this golden relies on to settle a press is armed from the PAYER's
       //     remaining (engine/stt-factory.ts `quotaBudgetMs`) — an account with
-      //     five whole minutes in hand records nothing inside a short press;
+      //     its whole month in hand records nothing inside a short press;
       //   · the browser's own grant is seeded LOWER still, so the number in the
       //     frame can only have come from the cap. A relay that ignored the cap
       //     would report the account's ~1500 ms and pass every other assertion
       //     in this section.
-      seedUsedMs(demoPayerId, PLAN_MS - SEEDED_HEADROOM_MS);
+      seedUsedMs(demoPayerId, DEMO_ACCOUNT_MINUTES * 60_000 - SEEDED_HEADROOM_MS);
       const anonOwnerId = db.prepare('SELECT id FROM users WHERE anonymous=1').get()?.id;
       if (!anonOwnerId) return FAIL('the site-demo arm minted no anonymous identity, so there is no cap to assert');
       seedUsedMs(anonOwnerId, TRIAL_GRANT_MS - CAP_HEADROOM_MS);
@@ -753,7 +753,7 @@ export const G30 = {
       }
       // The POSITIVE CONTROL for that stop: the demo account really did have
       // budget throughout, so 「it ended」 cannot be the account running out.
-      const demoLeftMin = PLAN_MINUTES - spentMinutes(demoPayerId);
+      const demoLeftMin = DEMO_ACCOUNT_MINUTES - spentMinutes(demoPayerId);
       if (!(demoLeftMin > 1)) {
         return FAIL(`the demo account had only ${demoLeftMin} min left, so this section proves nothing about the cap`);
       }

@@ -61,7 +61,7 @@ const stubFactory: EngineFactory = (id, cfg) => new StubEngine(id, cfg) as unkno
  *  explicitly — a `['*']` route would match every language and there would be no
  *  refusal to test. */
 const ZH_EN_ONLY = {
-  id: 'cloud-primary', provider: 'soniox', model: 'stt-rt-v5',
+  id: 'cloud-primary', provider: 'soniox', model: 'stt-rt-v6',
   api: 'wss://example.invalid/rt', region: '*', languages: ['zh', 'en'],
   role: 'primary', enabled: true, priority: 0, api_key: 'platform-key',
 };

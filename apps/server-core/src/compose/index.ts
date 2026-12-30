@@ -26,6 +26,7 @@ import { renderSystemPrompt } from './prompt';
 import { createComposeRun } from './orchestrator';
 import { buildDictionaryReplacer } from './dictionary-replace';
 import { assertComposeInput, type ComposeInputCap } from './input-cap';
+import { limitedForTrial } from './trial-output-limit';
 import { COMPOSE_BUDGET_MS } from './mode';
 import { ScenarioInferenceStore, SCENARIO_INFERENCE_CONSENT_KEY, type ScenarioInferenceSeams } from './scenario-infer-store';
 import { overlaySettings, type SessionPrefs } from '../settings/session-overlay';
@@ -74,6 +75,9 @@ export interface ComposeStartArgs {
    * admission did not record it」.
    */
   principal?: MeteredPrincipalRef;
+  /** The text comes from a visitor without an account in a trial room: a request that
+   *  has no maximum length of its own gets one (trial-output-limit.ts). */
+  trialVisitor?: true;
 }
 
 export interface ComposeFactoryDeps {
@@ -253,7 +257,7 @@ export function createComposeFactory(
     return createComposeRun(cfg, system, byok, {
       llmSource: selected.source,
       ...(llmRoute ? { llmRoute } : {}),
-      streamerFor,
+      streamerFor: args.trialVisitor ? limitedForTrial(streamerFor) : streamerFor,
       budgetMs,
       replace: (text) => replacer.apply(text),
       ...(request !== undefined ? { request } : {}),

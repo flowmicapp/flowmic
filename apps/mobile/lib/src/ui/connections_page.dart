@@ -62,6 +62,7 @@ import 'connection_card_identity.dart';
 import 'data_flow_disclosure_entry.dart';
 import 'guide/instance_guide_sheet.dart';
 import 'login_sheet.dart';
+import 'notice_duration.dart';
 import 'quota_rules_entry.dart';
 import 'settings_page.dart' show SettingsNotesAction;
 import 'rename_alias_dialog.dart';
@@ -499,7 +500,13 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
   }
 
   void _toast(String message) {
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        duration: noticeDuration(message),
+        showCloseIcon: true,
+      ),
+    );
   }
 
   @override

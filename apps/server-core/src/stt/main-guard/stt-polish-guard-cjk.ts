@@ -1,7 +1,10 @@
 // VERBATIM main 547fb222c apps/server-core/src/stt/stt-polish-guard-cjk.ts (fourth review, full proof).
 // Main's polish check, frozen: a line with no licensed term unit is accepted only if
-// this accepts it too (stt-polish-guard.ts checkMeaningPreserved). Only import paths
-// differ; test/stt-polish-guard-main-frozen.test.ts undoes them and checks the hash.
+// this accepts it too (stt-polish-guard.ts checkMeaningPreserved). Only import paths and
+// the "CHEAP" stretches differ; test/stt-polish-guard-main-frozen.test.ts undoes them and checks the hash.
+import { blankRanges, firstFrom, kept } from '../stt-guard-look-back'; // CHEAP import
+import { keepOps, moreThan, OP_EQ, OP_INS } from '../stt-char-diff'; // CHEAP import
+import { nearSet } from '../stt-guard-near-words'; // CHEAP import
 // GUARD-CJK (2026-10-15): time and place words, opposite pairs and script in
 // Han / kana / Hangul text, and content words in Hangul and Cyrillic, must
 // survive the polish.
@@ -93,27 +96,22 @@ function hunksOf(a: readonly string[], b: readonly string[]): Hunk[] {
   const n = a.length - pre - suf;
   const m = b.length - pre - suf;
   if (n === 0 && m === 0) return [];
-  const w = m + 1;
-  const dp = new Uint32Array((n + 1) * w);
-  for (let i = n - 1; i >= 0; i--) {
-    for (let j = m - 1; j >= 0; j--) {
-      dp[i * w + j] = a[pre + i] === b[pre + j] ? dp[(i + 1) * w + j + 1]! + 1 : Math.max(dp[(i + 1) * w + j]!, dp[i * w + j + 1]!);
-    }
-  }
+// CHEAP
   const out: Hunk[] = [];
   let cur: Hunk | null = null;
   let i = 0;
   let j = 0;
-  while (i < n || j < m) {
-    if (i < n && j < m && a[pre + i] === b[pre + j]) {
+  for (const op of keepOps(a, b, pre, n, m)) {
+    if (op === OP_EQ) {
       if (cur) { out.push(cur); cur = null; }
       i += 1; j += 1;
-    } else {
-      cur ??= { rs: pre + i, re: pre + i, ps: pre + j, pe: pre + j };
-      if (j < m && (i >= n || dp[i * w + j + 1]! >= dp[(i + 1) * w + j]!)) { j += 1; cur.pe = pre + j; }
-      else { i += 1; cur.re = pre + i; }
+      continue;
     }
+    cur ??= { rs: pre + i, re: pre + i, ps: pre + j, pe: pre + j };
+    if (op === OP_INS) { j += 1; cur.pe = pre + j; }
+    else { i += 1; cur.re = pre + i; }
   }
+// CHEAP end
   if (cur) out.push(cur);
   return out;
 }
@@ -170,7 +168,10 @@ function termOccurrences(chars: readonly string[]): Occ[] {
     at.push(k);
     folded.push(hira(c));
   });
+// CHEAP
   const out: Occ[] = [];
+  const latest = new Map<string, Occ>();
+// CHEAP end
   let i = 0;
   while (i < folded.length) {
     const hit = (BY_FIRST.get(folded[i]!) ?? []).find((s) => s.text.every((c, k) => folded[i + k] === c));
@@ -178,8 +179,14 @@ function termOccurrences(chars: readonly string[]): Occ[] {
     const surface = hit.text.join('');
     const start = at[i]!;
     const end = at[i + hit.text.length - 1]! + 1;
-    const prev = [...out].reverse().find((o) => o.surface === surface);
-    if (!(prev && stutter(chars, prev, start))) out.push({ cls: hit.cls, start, end, surface });
+// CHEAP
+    const prev = latest.get(surface);
+    if (!(prev && stutter(chars, prev, start))) {
+      const occ = { cls: hit.cls, start, end, surface };
+      out.push(occ);
+      latest.set(surface, occ);
+    }
+// CHEAP end
     i += hit.text.length;
   }
   return out;
@@ -199,7 +206,10 @@ function termDrift(r: readonly string[], p: readonly string[], hunks: readonly H
   // Lost only if missing with the punctuation boundaries ignored too: a comma
   // the polish put inside a run that read as a place (その日本当に ->
   // その日、本当に: 日本) did not remove that place.
+// CHEAP
   let joined: Map<TermClass, number> | null = null;
+  let rewritten: Hunk[] | undefined;
+// CHEAP end
   for (const [cls, n] of rc) {
     if ((pc.get(cls) ?? 0) >= n) continue;
     joined ??= count(termOccurrences(p.filter((c) => c !== ' ')));
@@ -209,8 +219,11 @@ function termDrift(r: readonly string[], p: readonly string[], hunks: readonly H
     const need = n - (rc.get(cls) ?? 0);
     if (need <= 0) continue;
     // Written over something the input had in the same place.
+// CHEAP
+    rewritten ??= hunks.filter((h) => h.re > h.rs);
     const respelled = po.filter((o) => o.cls === cls
-      && hunks.some((h) => h.re > h.rs && h.ps < o.end && o.start < h.pe)).length;
+      && (rewritten![firstFrom(rewritten!, o.start + 1, (h) => h.pe)]?.ps ?? o.end) < o.end).length;
+// CHEAP end
     if (respelled < need) return cls.kind;
   }
   return null;
@@ -347,15 +360,8 @@ function jamo(s: string): string[] {
   return out;
 }
 
-function editDistance<T>(a: readonly T[], b: readonly T[]): number {
-  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
-  for (let i = 1; i <= a.length; i++) {
-    const cur = [i];
-    for (let j = 1; j <= b.length; j++) cur[j] = Math.min(prev[j]! + 1, cur[j - 1]! + 1, prev[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1));
-    prev = cur;
-  }
-  return prev[b.length]!;
-}
+// CHEAP
+// CHEAP end
 
 const RU_ENDINGS = ['иями', 'ями', 'ами', 'ого', 'его', 'ому', 'ему', 'ыми', 'ими', 'ией', 'иях', 'ах', 'ях', 'ам', 'ям',
   'ов', 'ев', 'ей', 'ой', 'ий', 'ый', 'ая', 'яя', 'ое', 'ее', 'ые', 'ие', 'ую', 'юю', 'ом', 'ем', 'им', 'ым', 'ия',
@@ -371,15 +377,15 @@ function cyrStem(w: string): string {
 
 /** `s` with the [at, end) spans replaced by spaces (same length). */
 export function blankSpans(s: string, spans: readonly (readonly [number, number])[]): string {
-  let out = s;
-  for (const [at, end] of spans) out = out.slice(0, at) + ' '.repeat(Math.max(0, end - at)) + out.slice(end);
-  return out;
+// CHEAP
+  return blankRanges(s, spans);
+// CHEAP end
 }
 
 function blankNumbers(s: string, lang: string | undefined): string {
-  let out = s;
-  for (const w of wordNumbers(s, lang)) out = out.slice(0, w.at) + ' '.repeat(w.end - w.at) + out.slice(w.end);
-  return out;
+// CHEAP
+  return blankRanges(s, wordNumbers(s, lang).map((w) => [w.at, w.end]));
+// CHEAP end
 }
 
 function latinWords(s: string): Set<string> {
@@ -399,7 +405,10 @@ function hangulDrift(raw: string, polished: string): boolean {
   const rawStems = stems(raw).filter(content);
   if (rawStems.length === 0) return false;
   const polFlat = polished.normalize('NFKC').replace(/\s+/gu, '');
-  const missing = rawStems.filter((st) => !polFlat.includes(st));
+// CHEAP
+  const isIn = kept((st: string) => polFlat.includes(st));
+  const missing = rawStems.filter((st) => !isIn(st));
+// CHEAP end
   if (missing.length === 0) return false;
   const tally = (xs: readonly string[]): Map<string, number> => {
     const m = new Map<string, number>();
@@ -408,12 +417,10 @@ function hangulDrift(raw: string, polished: string): boolean {
   };
   const rawTally = tally(stems(raw));
   const fresh = [...tally(stems(polished).filter(content))].filter(([st, n]) => n > (rawTally.get(st) ?? 0)).map(([st]) => st);
-  const unexcused = missing.filter((st) => !fresh.some((u) => {
-    const x = jamo(st);
-    const y = jamo(u);
-    return editDistance(x, y) <= Math.ceil(0.4 * Math.max(x.length, y.length));
-  }));
-  return unexcused.length > newLatinWords(raw, polished);
+// CHEAP
+  const near = nearSet(fresh.map((st) => { const letters = jamo(st); return { letters, size: letters.length, of: st }; }), (x, y) => Math.ceil(0.4 * Math.max(x, y)));
+  return moreThan(newLatinWords(raw, polished), missing, kept((st: string) => { const letters = jamo(st); return !near(letters, letters.length, () => true); }));
+// CHEAP end
 }
 
 const SET_OFF_RE = new RegExp(
@@ -480,12 +487,14 @@ function cyrillicDrift(raw: string, polished: string): string | null {
   if (missing.length === 0) return null;
   const fresh = [...rb].filter(([st, n]) => n > (ra.get(st) ?? 0)).map(([st]) => st);
   const joinedPol = b.join('');
-  const unexcused = missing.filter((st) => !joinedPol.includes(st) || occurrencesOf(joinedPol, st) < occurrencesOf(a.join(''), st))
-    .filter((st) => !fresh.some((u) => {
-      const longest = Math.max(st.length, u.length);
-      return u[0] === st[0] && editDistance([...st], [...u]) <= Math.max(1, Math.floor(longest / 3));
-    }));
-  return unexcused.length > newLatinWords(raw, polished) ? 'cyrillic-content' : null;
+// CHEAP
+  const joinedRaw = a.join('');
+  const near = kept((first: string) => nearSet(fresh.filter((u) => u[0] === first).map((u) => ({ letters: [...u], size: u.length, of: u })),
+    (x, y) => Math.max(1, Math.floor(Math.max(x, y) / 3))));
+  const unexcused = kept((st: string): boolean => (!joinedPol.includes(st) || occurrencesOf(joinedPol, st) < occurrencesOf(joinedRaw, st))
+    && !near(st[0]!)([...st], st.length, () => true));
+  return moreThan(newLatinWords(raw, polished), missing, unexcused) ? 'cyrillic-content' : null;
+// CHEAP end
 }
 
 /**

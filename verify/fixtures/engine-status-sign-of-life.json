@@ -1,0 +1,4 @@
+{
+  "note": "Which stt:engine-status values tell a computer that an utterance is still being worked on. One rule with two readers on the desktop: the capsule's speaking latch (apps/desktop/src/lib/speaking-watchdog.ts, engineAtWork) and the lock on the window that was spoken into (apps/desktop/src-tauri/src/socket/speak_liveness.rs, engine_at_work). Book 06 section 3.1 (8): the service repeats loading and ready every 5 s while a local model loads or writes a recording down.",
+  "statuses": { "loading": true, "ready": true, "reconnecting": false, "failed": false }
+}

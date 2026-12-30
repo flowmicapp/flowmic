@@ -100,10 +100,14 @@ const SETTINGS_MSG_EN: SettingsMsg = {
   modelFiles: (done, total) => `File ${done} of ${total}`,
   modelEtaMinutes: (n) => `about ${n} min left`,
   modelResumedFrom: (size) => `resumed — ${size} was already on disk`,
+  modelOfferMissing: (lang, size) => `${lang}: download its offline speech model (${size}) so this computer can transcribe your speech without the cloud.`,
+  modelOfferBetter: (lang, size) => `${lang}: we recommend a different offline model (${size}) here. Keep speaking while it downloads, and your current model will stay active until it is ready.`,
+  modelOfferBetterReady: (lang) => `${lang}: we recommend a different offline model here, and it is already on this computer so no download is needed.`,
+  modelOfferNone: (lang) => `${lang}: none of our offline models handles this language reliably yet. Pick another engine in the table on this page, or switch to the cloud channel so our server transcribes it.`,
   sttModelReady: (model) => `Local model ready: ${model}`,
 };
 
-// zh-CN (中文) — 6/6 translated;
+// zh-CN (中文) — 10/10 translated;
 // the rest inherit en by construction (owner 2026-08-14, 17 册 §0-bis).
 const SETTINGS_MSG_ZH_CN: SettingsMsg = {
   ...SETTINGS_MSG_EN,
@@ -112,10 +116,14 @@ const SETTINGS_MSG_ZH_CN: SettingsMsg = {
   modelFiles: (done, total) => `第 ${done} / ${total} 个文件`,
   modelEtaMinutes: (n) => `剩余约 ${n} 分钟`,
   modelResumedFrom: (size) => `续传——磁盘上已有 ${size}`,
+  modelOfferMissing: (lang, size) => `${lang}：下载这个语言的离线模型（${size}），不用连云端，这台电脑就能把你说的话转成文字。`,
+  modelOfferBetter: (lang, size) => `${lang}：建议换用另一个离线模型（${size}）。下载期间照常说话就行，新模型就绪前会一直用现在这个。`,
+  modelOfferBetterReady: (lang) => `${lang}：建议换用另一个离线模型，它已经在这台电脑里，不用再下载。`,
+  modelOfferNone: (lang) => `${lang}：现有的离线模型对这种语言还不够稳。请在本页表格里给它换个识别引擎，或改走云端通道由服务器转写。`,
   sttModelReady: (model) => `本地模型已就绪：${model}`,
 };
 
-// zh-TW (繁體中文) — 6/6 translated;
+// zh-TW (繁體中文) — 10/10 translated;
 // the rest inherit en by construction (owner 2026-08-14, 17 册 §0-bis).
 const SETTINGS_MSG_ZH_TW: SettingsMsg = {
   ...SETTINGS_MSG_EN,
@@ -124,10 +132,14 @@ const SETTINGS_MSG_ZH_TW: SettingsMsg = {
   modelFiles: (done, total) => `第 ${done} / ${total} 個檔案`,
   modelEtaMinutes: (n) => `剩餘約 ${n} 分鐘`,
   modelResumedFrom: (size) => `續傳——磁碟上已有 ${size}`,
+  modelOfferMissing: (lang, size) => `${lang}：下載這個語言的離線模型（${size}），不必連上雲端，這台電腦就能把你說的話轉成文字。`,
+  modelOfferBetter: (lang, size) => `${lang}：建議改用另一個離線模型（${size}）。下載期間照常說話就行，新模型就緒前會繼續用現在這個。`,
+  modelOfferBetterReady: (lang) => `${lang}：建議改用另一個離線模型，它已經在這台電腦裡，不必再下載。`,
+  modelOfferNone: (lang) => `${lang}：目前的離線模型辨識這個語言還不夠穩。請在本頁表格中幫它換一個辨識引擎，或改走雲端通道由伺服器轉寫。`,
   sttModelReady: (model) => `本機模型已就緒：${model}`,
 };
 
-// fr (Français) — 6/6 translated;
+// fr (Français) — 10/10 translated;
 // the rest inherit en by construction (owner 2026-08-14, 17 册 §0-bis).
 const SETTINGS_MSG_FR: SettingsMsg = {
   ...SETTINGS_MSG_EN,
@@ -136,10 +148,14 @@ const SETTINGS_MSG_FR: SettingsMsg = {
   modelFiles: (done, total) => `Fichier ${done} sur ${total}`,
   modelEtaMinutes: (n) => `environ ${n} min restantes`,
   modelResumedFrom: (size) => `reprise — ${size} déjà sur le disque`,
+  modelOfferMissing: (lang, size) => `${lang} : téléchargez le modèle hors ligne (${size}) pour transcrire votre voix sur cet ordinateur sans passer par le cloud.`,
+  modelOfferBetter: (lang, size) => `${lang} : nous conseillons un autre modèle (${size}) pour cette langue. Parlez normalement pendant le téléchargement, le modèle actuel reste actif d'ici là.`,
+  modelOfferBetterReady: (lang) => `${lang} : nous conseillons un autre modèle pour cette langue. Il est déjà sur cet ordinateur, aucun téléchargement requis.`,
+  modelOfferNone: (lang) => `${lang} : aucun de nos modèles hors ligne ne reconnaît encore cette langue de façon assez fiable. Choisissez un autre moteur dans le tableau de cette page ou passez par le canal cloud pour une transcription sur serveur.`,
   sttModelReady: (model) => `Modèle local prêt : ${model}`,
 };
 
-// es (Español) — 6/6 translated;
+// es (Español) — 10/10 translated;
 // the rest inherit en by construction (owner 2026-08-14, 17 册 §0-bis).
 const SETTINGS_MSG_ES: SettingsMsg = {
   ...SETTINGS_MSG_EN,
@@ -148,10 +164,14 @@ const SETTINGS_MSG_ES: SettingsMsg = {
   modelFiles: (done, total) => `Archivo ${done} de ${total}`,
   modelEtaMinutes: (n) => `quedan unos ${n} min`,
   modelResumedFrom: (size) => `reanudado: ya había ${size} en el disco`,
+  modelOfferMissing: (lang, size) => `${lang}: descarga su modelo sin conexión (${size}) para que este ordenador pase tu voz a texto sin usar la nube.`,
+  modelOfferBetter: (lang, size) => `${lang}: recomendamos otro modelo (${size}) para este idioma. Sigue hablando mientras se descarga; el actual seguirá activo hasta que esté listo.`,
+  modelOfferBetterReady: (lang) => `${lang}: recomendamos otro modelo para este idioma y ya lo tienes en este ordenador, sin necesidad de descargarlo.`,
+  modelOfferNone: (lang) => `${lang}: ninguno de nuestros modelos sin conexión reconoce aún este idioma con suficiente fiabilidad. Elige otro motor en la tabla de esta página o usa el canal en la nube para que transcriba el servidor.`,
   sttModelReady: (model) => `Modelo local listo: ${model}`,
 };
 
-// de (Deutsch) — 6/6 translated;
+// de (Deutsch) — 10/10 translated;
 // the rest inherit en by construction (owner 2026-08-14, 17 册 §0-bis).
 const SETTINGS_MSG_DE: SettingsMsg = {
   ...SETTINGS_MSG_EN,
@@ -160,10 +180,14 @@ const SETTINGS_MSG_DE: SettingsMsg = {
   modelFiles: (done, total) => `Datei ${done} von ${total}`,
   modelEtaMinutes: (n) => `noch etwa ${n} Min.`,
   modelResumedFrom: (size) => `fortgesetzt – ${size} lagen bereits auf der Festplatte`,
+  modelOfferMissing: (lang, size) => `${lang}: Lade das Offline-Modell (${size}) herunter, damit dein Computer Sprache ohne Cloud in Text umwandelt.`,
+  modelOfferBetter: (lang, size) => `${lang}: Wir empfehlen hier ein anderes Modell (${size}). Sprich beim Laden einfach weiter; bis es bereit ist, läuft dein jetziges weiter.`,
+  modelOfferBetterReady: (lang) => `${lang}: Wir empfehlen hier ein anderes Modell. Es ist schon auf deinem Computer, ein Download entfällt.`,
+  modelOfferNone: (lang) => `${lang}: Kein Offline-Modell erkennt diese Sprache bisher zuverlässig genug. Wähle in der Tabelle auf dieser Seite eine andere Engine oder den Cloud-Kanal, dann übernimmt der Server.`,
   sttModelReady: (model) => `Lokales Modell bereit: ${model}`,
 };
 
-// ja (日本語) — 6/6 translated;
+// ja (日本語) — 10/10 translated;
 // the rest inherit en by construction (owner 2026-08-14, 17 册 §0-bis).
 const SETTINGS_MSG_JA: SettingsMsg = {
   ...SETTINGS_MSG_EN,
@@ -172,10 +196,14 @@ const SETTINGS_MSG_JA: SettingsMsg = {
   modelFiles: (done, total) => `ファイル ${done} / ${total}`,
   modelEtaMinutes: (n) => `残り約 ${n} 分`,
   modelResumedFrom: (size) => `再開 — ${size} はすでにディスクにありました`,
+  modelOfferMissing: (lang, size) => `${lang}：この言語のオフラインモデル（${size}）をダウンロードすると、クラウドを使わずこのパソコンだけで文字起こしできます。`,
+  modelOfferBetter: (lang, size) => `${lang}：この言語には別のモデル（${size}）をおすすめします。ダウンロード中もそのまま話せて、準備が整うまでは今のモデルが使われます。`,
+  modelOfferBetterReady: (lang) => `${lang}：この言語には別のモデルをおすすめします。すでにこのパソコンにあるため、ダウンロードは不要です。`,
+  modelOfferNone: (lang) => `${lang}：この言語に十分対応できるオフラインモデルがまだありません。このページの表で別のエンジンを選ぶか、サーバーで処理するクラウド経由に切り替えてください。`,
   sttModelReady: (model) => `ローカルモデルの準備完了：${model}`,
 };
 
-// ko (한국어) — 6/6 translated;
+// ko (한국어) — 10/10 translated;
 // the rest inherit en by construction (owner 2026-08-14, 17 册 §0-bis).
 const SETTINGS_MSG_KO: SettingsMsg = {
   ...SETTINGS_MSG_EN,
@@ -184,10 +212,14 @@ const SETTINGS_MSG_KO: SettingsMsg = {
   modelFiles: (done, total) => `파일 ${done} / ${total}`,
   modelEtaMinutes: (n) => `약 ${n}분 남음`,
   modelResumedFrom: (size) => `이어받기 — 디스크에 이미 ${size} 있었습니다`,
+  modelOfferMissing: (lang, size) => `${lang}: 이 언어의 오프라인 모델(${size})을 내려받으면 클라우드 없이 이 컴퓨터에서 바로 받아쓸 수 있습니다.`,
+  modelOfferBetter: (lang, size) => `${lang}: 이 언어에는 다른 모델(${size})을 권합니다. 내려받는 동안에도 평소처럼 말할 수 있고, 준비되기 전까지는 지금 모델을 그대로 씁니다.`,
+  modelOfferBetterReady: (lang) => `${lang}: 이 언어에는 다른 모델을 권합니다. 이미 이 컴퓨터에 있어 따로 내려받을 필요가 없습니다.`,
+  modelOfferNone: (lang) => `${lang}: 이 언어를 충분히 잘 알아듣는 오프라인 모델이 아직 없습니다. 이 페이지 표에서 다른 엔진을 고르거나 서버가 처리하는 클라우드 채널을 사용하세요.`,
   sttModelReady: (model) => `로컬 모델 준비됨: ${model}`,
 };
 
-// ru (Русский) — 6/6 translated;
+// ru (Русский) — 10/10 translated;
 // the rest inherit en by construction (owner 2026-08-14, 17 册 §0-bis).
 const SETTINGS_MSG_RU: SettingsMsg = {
   ...SETTINGS_MSG_EN,
@@ -196,6 +228,10 @@ const SETTINGS_MSG_RU: SettingsMsg = {
   modelFiles: (done, total) => `Файл ${done} из ${total}`,
   modelEtaMinutes: (n) => `осталось около ${n} мин`,
   modelResumedFrom: (size) => `продолжено — ${size} уже было на диске`,
+  modelOfferMissing: (lang, size) => `${lang}: скачайте офлайн-модель (${size}), и этот компьютер будет переводить речь в текст без облака.`,
+  modelOfferBetter: (lang, size) => `${lang}: для этого языка мы советуем другую модель (${size}). Говорите как обычно во время загрузки: текущая модель работает, пока новая не готова.`,
+  modelOfferBetterReady: (lang) => `${lang}: для этого языка мы советуем другую модель. Она уже есть на этом компьютере, скачивать не нужно.`,
+  modelOfferNone: (lang) => `${lang}: наши офлайн-модели пока недостаточно хорошо распознают этот язык. Выберите другой движок в таблице на этой странице или переключитесь на облачный канал для распознавания на сервере.`,
   sttModelReady: (model) => `Локальная модель готова: ${model}`,
 };
 

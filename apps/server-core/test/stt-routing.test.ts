@@ -11,8 +11,9 @@ import {
 import { managedDefaultRouting } from '../src/stt/managed-default';
 import { defaultEngineFactory, resolveByok } from '../src/stt/engine-factory';
 import {
-  catalogCanServe, catalogModelById, sherpaModelCanRecognize,
+  catalogModelById, sherpaModelCanRecognize,
 } from '../src/stt/sherpa/model-catalog';
+import { localEngineCanServe } from '../src/stt/sherpa/model-resolve';
 import { UI_LOCALES } from '@flowmic/protocol';
 import type { SttEngineId } from '@flowmic/protocol';
 import type { SttEngine, SttEngineConfig } from '../src/stt/engines/base';
@@ -171,7 +172,7 @@ describe('sherpa-local language gate — catalog-backed (LM-CAT)', () => {
     // catalog keys must be the same set (a ninth UI language whose base has
     // no catalog row would show up here, which is the point).
     for (const lang of wireTags) {
-      expect(catalogCanServe(lang), lang).toBe(true);
+      expect(localEngineCanServe(lang), lang).toBe(true);
       const e = defaultEngineFactory('sherpa-local', cfg(lang));
       expect(e.id, lang).toBe('sherpa-local');
     }

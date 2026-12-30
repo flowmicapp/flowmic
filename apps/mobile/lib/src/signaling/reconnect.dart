@@ -28,11 +28,14 @@ import '../audio/replay_ownership.dart';
 import '../diag/diag_log.dart' show diag;
 import '../session/replica_lag_window.dart';
 import 'http_endpoint.dart' show secureDialUrl;
+import 'mobile_reconnect_flow.dart' show refusalNamedIn;
 import 'network_watch.dart';
 import 'node_labels.dart';
 import 'server_capabilities.dart';
 import 'target_caps.dart';
 import 'socket_core.dart';
+
+part 'reconnect_rejoin.dart';
 
 typedef BufferedChunksProvider = List<Map<String, Object?>> Function();
 
@@ -51,6 +54,11 @@ typedef RejoinCallback = Future<void> Function();
 /// AUTH_TOKEN_INVALID handshake reject so a dead token does not trigger an
 /// infinite reconnect storm. Defaults to always-reconnect.
 typedef ReconnectPredicate = bool Function();
+
+/// NR-354 — the server refused [token] by name at the HANDSHAKE of one of this
+/// ladder's own dials. Returns whether that ends the pairing (false inside the
+/// replica-lag window, session/replica_lag_window.dart).
+typedef TokenRefused = bool Function(String token);
 
 /// B4-15 — asked before each rung: 「这个地址还是最好的那个吗」("is this address
 /// still the best one").
@@ -79,6 +87,7 @@ class ReconnectCoordinator {
     this.stableThreshold = const Duration(seconds: 5),
     ReconnectPredicate? shouldReconnect,
     RejoinCallback? onReconnected,
+    TokenRefused? onTokenRefused,
     this.dialUrlResolver,
     this.replayGate,
     String? url,
@@ -86,6 +95,7 @@ class ReconnectCoordinator {
     String? pinFingerprint,
   }) : _shouldReconnect = shouldReconnect ?? _alwaysReconnect,
        _onReconnected = onReconnected,
+       _onTokenRefused = onTokenRefused,
        _url = url,
        _token = token,
        _pin = pinFingerprint;
@@ -106,6 +116,9 @@ class ReconnectCoordinator {
 
   final ReconnectPredicate _shouldReconnect;
   final RejoinCallback? _onReconnected;
+
+  /// Production caller: `PttSession`'s constructor. Null ⇒ keep dialling.
+  final TokenRefused? _onTokenRefused;
 
   /// B4-15 — optional per-rung address chooser. `null` (the default, and what
   /// every existing harness constructs) means the ladder re-dials [url] exactly
@@ -149,8 +162,18 @@ class ReconnectCoordinator {
   /// a caller, so it must be SAID — but a ladder is a loop, and a line printed
   /// on every rung is a line nobody reads.
   bool _loggedNonPositiveBackoff = false;
-  bool _rejoinInFlight = false;
+
+  /// The [_generation] whose `mobile:reconnect` is on its way; null: none.
+  int? _rejoinOf;
+
+  /// NR-479 — the link dropped AND came back while that ask was still out: its
+  /// answer belongs to a socket that is gone, so the new one has to ask as well.
+  bool _rejoinAgain = false;
   bool _droppedSinceConnect = false;
+
+  /// One number per [start]/[_halt] span. A dial or a resolver that answers after
+  /// its span is over is not talking about this ladder any more.
+  int _generation = 0;
 
   /// Previous published status, so a `connecting` edge can be read for what it
   /// is: coming down from `connected` means our socket was REPLACED, while
@@ -278,6 +301,12 @@ class ReconnectCoordinator {
   /// WIRED BY: `PttSession`'s constructor. See audio/replay_ownership.dart for
   /// the two states it refuses in and why neither is a delete criterion.
   final ReplayRefusal? Function()? replayGate;
+
+  /// NR-479 — called after every rejoin whose missing sound has been re-sent.
+  /// WIRED BY: `PttSession._bindWireHooks` (ptt/ptt_edges.dart). A field and not
+  /// a constructor argument, so that a coordinator handed in from outside gets it
+  /// as well.
+  void Function()? onReplayed;
 
   /// Sole writer for [serverCapabilities], called from the two ack legs.
   void noteServerCapabilities(Object? ack) {
@@ -430,8 +459,10 @@ class ReconnectCoordinator {
   void start() {
     if (_running) return;
     _running = true;
+    _generation++;
     _attempt = 0;
     _droppedSinceConnect = false;
+    _rejoinAgain = false;
     _listenNetwork();
     // Seed from the transport instead of `null`: we very often attach to a link
     // that is ALREADY up. `PttSession.resumePairing` connects first and starts
@@ -446,62 +477,42 @@ class ReconnectCoordinator {
   }
 
   Future<void> stop() async {
+    for (final StreamSubscription<Object?> sub in _halt()) {
+      await sub.cancel();
+    }
+  }
+
+  /// Everything [stop] does, in ONE turn; the returned subscriptions are already
+  /// detached and only need cancelling.
+  ///
+  /// The network subscription follows this lifetime, not the process's: a phone
+  /// resting on the instance list has no room to dial into, so a kick there
+  /// would be a dial with nowhere to go. [attachNetworkWatch] keeps the watch
+  /// itself, so the next [start] re-listens without re-attaching.
+  ///
+  /// 🔴 BOTH FIELDS ARE NULLED BEFORE ANYTHING IS AWAITED, and it is not a style
+  /// choice. Written the other way round — `await cancel()` first — the field is
+  /// still non-null for one microtask, and `_listenNetwork`'s `??=` reads that as
+  /// 「已经在听了」("already listening") ⇒ a `stop(); start();` pair inside a
+  /// single turn silently ends with NO network subscription at all (measured).
+  /// NR-354: the STATUS subscription had the same fault one step later. It was
+  /// read AFTER the first await, so in that same pair the field already held the
+  /// NEW subscription: `stop` cancelled that one, and the OLD one listened on with
+  /// nobody holding it, past every later [stop] (pinned, by counting listeners, in
+  /// `reconnect_handshake_refusal_test.dart`).
+  List<StreamSubscription<Object?>> _halt() {
     _running = false;
+    _generation++;
     _timer?.cancel();
     _timer = null;
     _stableTimer?.cancel();
     _stableTimer = null;
     reconnecting.value = false;
-    // The network subscription follows this lifetime, not the process's: a phone
-    // resting on the instance list has no room to dial into, so a kick there
-    // would be a dial with nowhere to go. [attachNetworkWatch] keeps the watch
-    // itself, so the next [start] re-listens without re-attaching.
-    //
-    // 🔴 NULLED **BEFORE** THE AWAIT, exactly as `_sub` is three lines below,
-    // and it is not a style choice. Written the other way round — `await
-    // cancel()` first — the field is still non-null for one microtask, and
-    // `_listenNetwork`'s `??=` reads that as 「已经在听了」("already listening")
-    // ⇒ a `stop(); start();` pair inside a single turn silently ends with NO
-    // network subscription at all. Measured: the watch's own stream still
-    // delivered (a probe listener saw the event) while the ladder heard nothing,
-    // which is the worst shape of all — the wiring looks alive from outside.
-    final StreamSubscription<void>? net = _netSub;
+    final List<StreamSubscription<Object?>> live =
+        <StreamSubscription<Object?>>[?_netSub, ?_sub];
     _netSub = null;
-    await net?.cancel();
-    final StreamSubscription<SocketStatus>? subscription = _sub;
     _sub = null;
-    await subscription?.cancel();
-  }
-
-  /// Fire the rejoin callback at most once per in-flight span, THEN replay the
-  /// ring buffer. If a rapid flap re-enters before the prior re-join future
-  /// resolves, skip — otherwise stacked callbacks emit `mobile:reconnect`
-  /// repeatedly while a single ack is still pending.
-  ///
-  /// GA-04M — the ORDER is the whole point. The server only (re)establishes this
-  /// socket's auth + roomUuid inside its `mobile:reconnect` handler, so buffered
-  /// chunks emitted before that ack land on a room-less socket and are dropped
-  /// server-side without a trace. The rejoin future completes when the ack has
-  /// round-tripped (mobile_reconnect_flow awaits it with a 5 s timeout), so
-  /// replaying in its continuation is the earliest moment a chunk has a host.
-  /// A rejected rejoin does not throw — it completes false — so the ladder's
-  /// next rung retries; the ring buffer holds 30 s and nothing is discarded.
-  void _fireRejoin() {
-    final RejoinCallback? rejoin = _onReconnected;
-    if (rejoin == null) {
-      // No rejoin configured (the socket never left a room, or a unit harness):
-      // there is no ack to wait for, so the ordering constraint is vacuous.
-      _replayBuffered();
-      return;
-    }
-    if (_rejoinInFlight) return;
-    _rejoinInFlight = true;
-    unawaited(
-      rejoin()
-          .then((_) => _replayBuffered())
-          .catchError((Object _) {})
-          .whenComplete(() => _rejoinInFlight = false),
-    );
+    return live;
   }
 
   void _onStatus(SocketStatus s) {
@@ -550,7 +561,7 @@ class ReconnectCoordinator {
       // and re-pushing a stale buffer into a brand-new pairing would be a lie.
       if (_droppedSinceConnect) {
         _droppedSinceConnect = false;
-        _fireRejoin();
+        unawaited(_fireRejoin());
       }
       return;
     }
@@ -561,8 +572,7 @@ class ReconnectCoordinator {
       // A dead-token handshake reject (AUTH_TOKEN_INVALID) must NOT trigger
       // auto-reconnect — that path is owned by the explicit re-pair flow.
       if (!_shouldReconnect()) {
-        _running = false;
-        reconnecting.value = false;
+        unawaited(stop());
         return;
       }
       _scheduleReconnect();
@@ -646,8 +656,7 @@ class ReconnectCoordinator {
       _timer = null;
       if (!_running) return;
       if (!_shouldReconnect()) {
-        _running = false;
-        reconnecting.value = false;
+        unawaited(stop());
         return;
       }
       // B4-15: re-read `_url` rather than closing over it — `configure` may have
@@ -685,14 +694,30 @@ class ReconnectCoordinator {
     // `secureDialUrl` is a pass-through for an already-secure url, so on every
     // path that exists today this is byte-for-byte the old dial.
     final String target = pin == null ? url : secureDialUrl(url);
+    final String? token = _token;
+    final int generation = _generation;
     unawaited(
       transport
-          .connect(url: target, token: _token, pinFingerprint: pin)
-          .catchError((Object _) {
+          .connect(url: target, token: token, pinFingerprint: pin)
+          .catchError((Object error) {
             // connect() publishes SocketStatus.error which re-enters _onStatus
             // and schedules the next rung of the ladder.
+            if (generation == _generation) _noteDialRefused(error, token);
           }),
     );
+  }
+
+  /// NR-354 — a rung that was REFUSED, as opposed to one that failed. The error
+  /// is this dial's own: `SocketCore.connect` completes a superseded dial with a
+  /// timeout, never with somebody else's refusal, so no other caller's token can
+  /// be read here. The token is compared too: `configure` may have replaced it.
+  /// Only the server's named verdict on the credential counts. Everything else —
+  /// `AUTH_TOKEN_UNVERIFIABLE` above all, which says 「could not be checked」 —
+  /// leaves the rung that `_onStatus` has just scheduled in place.
+  void _noteDialRefused(Object error, String? token) {
+    if (token == null || token.isEmpty || token != _token) return;
+    if (refusalNamedIn('$error')?.code != 'AUTH_TOKEN_INVALID') return;
+    if (_onTokenRefused?.call(token) ?? false) unawaited(stop());
   }
 
   /// Ask [resolve] which address this rung should use, ADOPT the answer as the
@@ -700,6 +725,7 @@ class ReconnectCoordinator {
   /// channel probe on the reconnected edge — is talking about the address
   /// actually dialled), then dial.
   Future<void> _resolveThenDial(DialUrlResolver resolve, String current) async {
+    final int generation = _generation;
     String dial = current;
     try {
       final String? next = await resolve(current);
@@ -712,44 +738,12 @@ class ReconnectCoordinator {
       // A resolver that throws must not stop the ladder: falling back to the
       // address we already had is exactly the pre-B4-15 behaviour.
     }
-    if (!_running) return; // the resolver awaited; a stop() may have landed
+    // The resolver awaited: a stop(), or a stop() and a start(), may have landed.
+    if (!_running || generation != _generation) return;
     if (!_shouldReconnect()) {
-      _running = false;
-      reconnecting.value = false;
+      unawaited(stop());
       return;
     }
     _dial(dial);
-  }
-
-  /// Re-emit the 30 s ring buffer as `audio:chunk` frames. GA-04M: no
-  /// `audio:start` is re-sent — the server session survived the drop inside its
-  /// grace window (06 §2 resumeFromGrace), so a second start would dispose the
-  /// very session these chunks belong to and lose everything said before the
-  /// drop. seq stays monotonic, so the server's SeqTracker de-dupes.
-  void _replayBuffered() {
-    // 🔴 CARD RC-1a / AUDIT P1-2 - SOMEBODY ELSE MAY ALREADY BE SENDING THESE
-    // SAMPLES, or there may be no session left to send them to. The gate is
-    // supplied by `ptt_session.dart` and answers null (allowed) on every build
-    // where the journal storage face is off, which is all of them today - so
-    // this line is inert until card RC-1 turns that flag on.
-    // 🔴 REFUSING IS NOT DELETING AND NOT SETTLING: the bytes stay in the ring
-    // and in the journal, and the recovery leg is the party that sends them
-    // under a proper attempt id.
-    final ReplayRefusal? refusal = replayGate?.call();
-    if (refusal != null) {
-      debugPrint('[flowmic.reconnect] ring replay skipped: ${refusal.name}');
-      return;
-    }
-    final chunks = bufferedChunksProvider();
-    for (final c in chunks) {
-      try {
-        AudioEmitter.emitReplayChunk(transport, c);
-        replayed.add(c);
-      } catch (_) {
-        // Wire dropped mid-replay: leave the rest for the next reconnect — the
-        // ring buffer holds 30 s.
-        return;
-      }
-    }
   }
 }

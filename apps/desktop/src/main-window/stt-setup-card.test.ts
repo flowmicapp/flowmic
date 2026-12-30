@@ -44,6 +44,7 @@ import {
   recommendedPackForLang,
   type ModelsStatus,
 } from '../lib/model-status';
+import { withVerdicts } from '../lib/model-verdict-test-support';
 import {
   K_STT_SETUP_CARD_DISMISSED,
   hydrateSttSetupCardDismissal,
@@ -98,7 +99,7 @@ function mkStatus(over: {
 } = {}): ModelsStatus {
   const ready = new Set(over.ready ?? []);
   const face = (id: string): string => (ready.has(id) ? 'ready' : 'absent');
-  const s = asModelsStatus({
+  const s = asModelsStatus(withVerdicts({
     ...snap(RECOMMENDED_ID, face(RECOMMENDED_ID)),
     catalog: [
       {
@@ -129,7 +130,7 @@ function mkStatus(over: {
     spoken_langs: ['en', 'zh', 'fr', 'es', 'de', 'ja', 'ko', 'ru'],
     models_root: { dir: 'C:\\FlowMic\\models', default_dir: 'C:\\FlowMic\\models', configured: false },
     busy_model_id: over.busy ?? null,
-  });
+  }));
   if (s === null) throw new Error('fixture failed the wire narrowing — fix the fixture, not the test');
   return s;
 }
@@ -347,10 +348,10 @@ describe('the button does the two things the ruling asks for', () => {
     .replace(/\/\*[\s\S]*?\*\//g, '')
     .replace(/^[ \t]*\/\/.*$/gm, '');
 
-  it('starts the download WITH the language — that is what makes it usable when it lands', () => {
-    // Passing `lang` records the per-language selection at download start, so
-    // no second 「use this one」 press is needed once the files are there.
-    expect(card).toContain('startModelDownload(pack.model_id, view.value.language)');
+  it('accepts the suggestion FOR the language: usable when it lands, and not recorded as a hand pick', () => {
+    // The press itself is made in local-model-language-match.test.ts.
+    expect(card).toContain('acceptSuggestedModel(pack.model_id, view.value.language)');
+    expect(card).not.toContain('startModelDownload(');
   });
 
   it('and takes the reader to where the progress is', () => {
@@ -359,7 +360,7 @@ describe('the button does the two things the ruling asks for', () => {
   });
 
   it('a refused start is reported, never claimed as started', () => {
-    expect(card).toContain('modelStore.actionError');
+    expect(card).toContain('modelStore.nothingHappened'); // pressed for real in local-model-language-match.test.ts
     expect(card).toContain('startFailed');
   });
 

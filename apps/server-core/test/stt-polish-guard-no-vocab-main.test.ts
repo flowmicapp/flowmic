@@ -5,7 +5,9 @@
 // runs main's reader as well, so the rule is one sentence: the branch accepts
 // nothing main refuses. The one allowed difference is a changed number, written
 // directly against a letter of another script, that main read short and
-// accepted and the branch now refuses (closed-class-drift:number). Any other
+// accepted and the branch now refuses (closed-class-drift:number). Since
+// 2026-12-28 there are four more refusals (an opposite, another unit, an eaten
+// name, a lost 额; TURNED names their only rows in this set). Any other
 // difference is listed by the test and fails it.
 // Main's verdicts: the vocabulary set's `main_no_vocab` (recorded on main for
 // that set) and polish-guard-no-vocab-main.jsonl (generated: number grids
@@ -44,10 +46,14 @@ function touches(text: string, lang: string | undefined): boolean {
     && (OTHER_SCRIPT.test(text[at - 1] ?? '') || OTHER_SCRIPT.test(text[end] ?? '')));
 }
 
+/** Another unit or currency: 欧元 -> 美元, 微秒 -> 毫秒, MB -> GB, microseconds -> milliseconds. */
+const TURNED = ['vt-en-077', 'vt-zh-083', 'vt-zh-084', 'vt-zh-085'];
+
 describe('no vocabulary: the branch accepts nothing main refuses; a changed number may be newly refused', () => {
   it(`over ${cases.length} cases (the vocabulary set without its list, and the generated set)`, async () => {
     const unexplained: string[] = [];
     const kinds = { refused: 0 };
+    const turned = new Set<string>();
     let i = 0;
     for (const c of cases) {
       await breathe(i++);
@@ -58,11 +64,13 @@ describe('no vocabulary: the branch accepts nothing main refuses; a changed numb
       // A changed number: still a drift with every glued name unglued (上传到one drive -> OneDrive is not one, fourth review).
       const changed = numberDrift(c.raw, c.pol, c.lang, [c.raw, c.pol]);
       if (reader && now === 'r' && g.reason === 'closed-class-drift:number' && changed) { kinds.refused += 1; continue; }
+      if (now === 'r' && g.reason === 'closed-class-drift:unit' && TURNED.includes(c.id)) { turned.add(c.id); continue; }
       unexplained.push(`${c.id} ${c.s}: ${c.raw} -> ${c.pol} (main ${c.main}, now ${now} ${g.reason ?? ''})`);
     }
     expect(unexplained).toEqual([]);
     // The allowed kind really occurs in the set (the classifier is not blind).
     expect(kinds.refused).toBeGreaterThan(0);
+    expect([...turned].sort()).toEqual(TURNED);
   }, 120_000); // 4,668 checks: seconds on a quiet machine, more under a loaded gate
 
   it('the review cases keep main\'s verdict with no vocabulary', () => {

@@ -137,9 +137,14 @@ pub(crate) fn shows_another_computer(program: Option<&str>, title: &str) -> bool
 }
 
 /// See [`FAR_PROGRAMS`]. `None` also for a program that is not there.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(crate) fn sends_the_clipboard_over(program: &str) -> Option<bool> {
     far_program(program)?.1
+}
+
+/// The text was handed to a program that sends it on to another computer. What became of it over
+/// there cannot be seen from here (NR-424: nothing, if that is a Mac, for our key is Ctrl+V).
+pub(crate) fn goes_to_another_computer(program: &str, title: &str) -> bool {
+    sends_the_clipboard_over(program).is_some() || title.contains("Chrome Remote Desktop")
 }
 
 impl Kind {

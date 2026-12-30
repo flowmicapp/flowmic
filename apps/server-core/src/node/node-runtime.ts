@@ -21,6 +21,7 @@ import { randomUUID } from 'node:crypto';
 import type { ServerConfig } from '../config';
 import type { DbConnection } from '../db/connection';
 import { makeUsageTracker, type UsageTracker } from '../billing/usage-tracker';
+import type { NoteTokensSent } from '../billing/account-sent-alert';
 import { claimInCallerTransaction } from '../db/repos/usage-effects.repo';
 import { ReplicaOutbox } from '../db/replica-outbox';
 import { readNodeConfig, type NodeConfig } from './node-config';
@@ -56,6 +57,8 @@ export interface NodeRuntimeDeps {
    *  UsageTrackerConfig.periodKeyFor. Required: bootstrap passes
    *  `billing.usagePeriodKey`. */
   periodKeyFor: (user_id: string, atMs: number) => string;
+  /** The line about one account that sends far too much, given to both meters (book 22 §6). */
+  noteTokensSent: NoteTokensSent;
   setIntervalFn?: (fn: () => void, ms: number) => unknown;
   clearIntervalFn?: (handle: unknown) => void;
   log: {
@@ -313,6 +316,7 @@ export function wireNodeRuntime(deps: NodeRuntimeDeps): NodeRuntime {
     // machines. `addUsage` is a no-op for every session that carries no key.
     integratorKeys: db.integratorKeys,
     periodKeyFor: deps.periodKeyFor,
+    noteTokensSent: deps.noteTokensSent,
     ...(deps.now ? { now: deps.now } : {}),
   });
 
@@ -458,6 +462,7 @@ export function wireNodeRuntime(deps: NodeRuntimeDeps): NodeRuntime {
         // The pinned instant reaches the bucket choice too: `periodKeyFor` takes
         // the instant the meter passes it, which under replay is the record's.
         periodKeyFor: deps.periodKeyFor,
+        noteTokensSent: deps.noteTokensSent,
         now: () => (replayNow > 0 ? replayNow : (deps.now ? deps.now() : Date.now())),
       }),
       // 0 means 「no record is being replayed」 ⇒ fall back to the real clock, so

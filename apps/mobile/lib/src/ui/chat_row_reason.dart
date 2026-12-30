@@ -154,19 +154,10 @@ String? _phoneCodeNoteFor(TimelineEntry entry, String code, AppStrings strings) 
     case kRowWireEmitFailedCode:
       return strings.composeSendError(ComposeSendFailure.wireFailed);
   }
-  final AiComposeOutcome? compose = _composeOutcomeOfRow(code);
+  final AiComposeOutcome? compose = AiComposeOutcome.fromRowReason(code);
   return compose == null
       ? null
       : strings.utteranceComposeError(compose, neverSent: entry.neverSent);
-}
-
-/// The outcome behind what `_ucFailed` wrote: `outcome.code ?? outcome.reason.name`.
-AiComposeOutcome? _composeOutcomeOfRow(String code) {
-  if (kComposePathFailureCodes.contains(code)) {
-    return AiComposeOutcome(reason: AiComposeFailure.serverError, code: code);
-  }
-  final AiComposeFailure? reason = AiComposeFailure.values.asNameMap()[code];
-  return reason == null ? null : AiComposeOutcome(reason: reason);
 }
 
 /// 🔴 rc-phone-fixes (2026-11-07) — no raw code on a row. A face that speaks and has

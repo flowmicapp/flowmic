@@ -72,5 +72,10 @@ export async function runSignOut<T>(
  *  not one they are answering. This is what covers the back-out paths the
  *  component cannot observe at all — above all the page switch, which under
  *  `v-show` produces no event on this page whatsoever. Expiry is never
- *  destructive: the card simply goes back to the "sign out of cloud" button. */
+ *  destructive: the card simply goes back to the "sign out of cloud" button.
+ *
+ *  NR-386: a mouse moving over the question starts the clock again (`@mousemove` on
+ *  the box in DevicesPage.vue). Someone who is reading it has not walked away, and a
+ *  question that vanishes under a hand on its way to the red button looks like a
+ *  button that only closes it. */
 export const SIGN_OUT_CONFIRM_TTL_MS = 30_000;

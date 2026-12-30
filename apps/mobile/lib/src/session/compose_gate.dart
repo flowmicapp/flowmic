@@ -31,6 +31,7 @@
 import '../../generated/flowmic_events.g.dart';
 import '../diag/diag_log.dart';
 import '../settings/phone_prefs_payload.dart';
+import '../signaling/inbound_payloads.dart' show TrialLimit;
 import '../signaling/socket_core.dart';
 import '../signaling/wire_payloads.dart';
 
@@ -208,7 +209,12 @@ enum AiComposeFailure {
 /// user is told which wall was hit — an unrecognised code is shown verbatim
 /// rather than collapsed into a generic message.
 class AiComposeOutcome {
-  const AiComposeOutcome({required this.reason, this.code, this.message});
+  const AiComposeOutcome({
+    required this.reason,
+    this.code,
+    this.message,
+    this.trialLimit,
+  });
 
   final AiComposeFailure reason;
 
@@ -219,15 +225,42 @@ class AiComposeOutcome {
   /// The server's human message. May be empty.
   final String? message;
 
+  /// Beside `QUOTA_EXCEEDED` only: which limit of the website trial it was.
+  final TrialLimit? trialLimit;
+
+  /// What the row keeps (`TimelineEntry.failureReason`), so that the note drawn from
+  /// it later says what the banner said now: `QUOTA_EXCEEDED:day_spent`, and without
+  /// a trial limit the code or the reason's own name, as before. An app that does not
+  /// know this form shows its generic sentence for it.
+  String get rowReason => trialLimit == null
+      ? code ?? reason.name
+      : '$code:${trialLimit!.wire}';
+
+  /// The other way round. Null when the row's reason is not from a compose run.
+  static AiComposeOutcome? fromRowReason(String row) {
+    final int cut = row.indexOf(':');
+    final String code = cut < 0 ? row : row.substring(0, cut);
+    if (kComposePathFailureCodes.contains(code)) {
+      return AiComposeOutcome(
+        reason: AiComposeFailure.serverError,
+        code: code,
+        trialLimit: cut < 0 ? null : TrialLimit.of(row.substring(cut + 1)),
+      );
+    }
+    final AiComposeFailure? reason = AiComposeFailure.values.asNameMap()[row];
+    return reason == null ? null : AiComposeOutcome(reason: reason);
+  }
+
   @override
   bool operator ==(Object other) =>
       other is AiComposeOutcome &&
       other.reason == reason &&
       other.code == code &&
-      other.message == message;
+      other.message == message &&
+      other.trialLimit == trialLimit;
 
   @override
-  int get hashCode => Object.hash(reason, code, message);
+  int get hashCode => Object.hash(reason, code, message, trialLimit);
 }
 
 class ComposeGate {

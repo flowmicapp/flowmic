@@ -13,6 +13,7 @@ import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BUNDLED_NODE, hostPlatformKey } from '../../../scripts/vendor/bundled-node.mjs';
+import { checkStagedOpus } from './check-staged-opus.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..');
@@ -131,6 +132,15 @@ try {
   }
 } catch (e) {
   fail(`staged ${stagedName} missing or not runnable (${e.code ?? e.message}) — run build:sidecar`);
+}
+
+// 1e. The server must be able to read compressed sound, shown by sending it some. A server
+//     whose decoder does not start runs on and only stops saying so: every phone would send
+//     uncompressed sound and nothing would be red.
+try {
+  ok(`staged server.js ${await checkStagedOpus(stagedNode, join(ROOT, 'src-tauri', 'resources', 'server.js'))}`);
+} catch (e) {
+  fail(`staged server.js: ${e.message}`);
 }
 
 // 2. The bundled exe must contain a marker string from the CURRENT frontend

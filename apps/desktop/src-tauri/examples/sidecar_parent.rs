@@ -17,7 +17,7 @@ fn main() {
     // The bring-up worker must be allowed to END without signaling the child.
     let mut child = std::thread::spawn(move || {
         match mode.as_str() {
-            "guarded" => match io::spawn_and_await_handshake(&node, &script, port, &db, &home, Duration::from_secs(12)) {
+            "guarded" => match io::spawn_and_await_handshake(&node, &script, port, &db, &home, Duration::from_secs(30), &Default::default()) {
                 HandshakeOutcome::Listening { child, .. } => child,
                 _ => panic!("sidecar failed handshake"),
             },

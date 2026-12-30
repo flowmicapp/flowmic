@@ -35,8 +35,6 @@ Future<LoginController> _login({CloudAccount? account}) async {
 Map<String, Object?> _body({
   Object? usedMin = 12,
   Object? limitMin = 900,
-  Object? usedTokens = 1200000,
-  Object? limitTokens = 5000000,
   // Card CR-6. Top-level in the real body, beside `quota` rather than inside
   // it, because it answers a different question — see CloudSummary's doc.
   Object? continuousMinutes = 30,
@@ -48,7 +46,8 @@ Map<String, Object?> _body({
   'plan': <String, Object?>{'plan': 'pro'},
   'quota': <String, Object?>{
     'stt': <String, Object?>{'used_min': usedMin, 'limit_min': limitMin},
-    'llm': <String, Object?>{'used': usedTokens, 'used_in': 40000, 'limit': limitTokens},
+    // On the wire and not read by this app (owner 2026-12-28).
+    'llm': <String, Object?>{'used': 1200000, 'used_in': 40000, 'limit': 5000000},
     'month': '2026-08',
     'period': ?period,
   },
@@ -57,13 +56,11 @@ Map<String, Object?> _body({
 
 void main() {
   group('parseCloudSummary', () {
-    test('reads the two meters the gauge draws', () {
+    test('reads the minutes the gauge draws', () {
       final CloudSummary? s = parseCloudSummary(_body());
       expect(s, isNotNull);
       expect(s!.minutes!.used, 12);
       expect(s.minutes!.limit, 900);
-      expect(s.tokens!.used, 1200000);
-      expect(s.tokens!.limit, 5000000);
     });
 
     test('a null limit is a FAILED READ, never 「unlimited」', () {
@@ -72,24 +69,12 @@ void main() {
       // show up means we failed to compute it」). An exempt account gets the MAX
       // tier's finite ceiling, so there is no ∞ left for an empty field to be —
       // and printing 「unlimited」 under a live gate is the R11 red line.
-      expect(parseCloudSummary(_body(limitMin: null, limitTokens: null)), isNull);
-
-      // One side only ⇒ a ONE-ENDED gauge, not a dead one.
-      final CloudSummary half = parseCloudSummary(_body(limitMin: null))!;
-      expect(half.minutes, isNull);
-      expect(half.tokens, isNotNull);
-    });
-
-    test('the ENFORCED token meter is `used`, never `used_in`', () {
-      // If this ever starts reading `used_in`, the number would be 40000 and
-      // the gauge would be measuring something the server does not enforce.
-      expect(parseCloudSummary(_body())!.tokens!.used, 1200000);
+      expect(parseCloudSummary(_body(limitMin: null))!.minutes, isNull);
     });
 
     test('integers on the wire are accepted as numbers', () {
-      final CloudSummary s = parseCloudSummary(_body(usedMin: 0, usedTokens: 0))!;
+      final CloudSummary s = parseCloudSummary(_body(usedMin: 0))!;
       expect(s.minutes!.used, 0);
-      expect(s.tokens!.used, 0);
     });
 
     for (final MapEntry<String, Object?> bad in <String, Object?>{
@@ -103,28 +88,13 @@ void main() {
       });
     }
 
-    test('a non-numeric USED kills THAT side — never a gauge reading 0', () {
-      final CloudSummary noMinutes = parseCloudSummary(_body(usedMin: 'twelve'))!;
-      expect(noMinutes.minutes, isNull);
-      expect(noMinutes.tokens, isNotNull);
-
-      final CloudSummary noTokens = parseCloudSummary(_body(usedTokens: <String>[]))!;
-      expect(noTokens.tokens, isNull);
-      expect(noTokens.minutes, isNotNull);
+    test('a non-numeric number kills the gauge — never a gauge reading 0', () {
+      expect(parseCloudSummary(_body(usedMin: 'twelve'))!.minutes, isNull);
+      expect(parseCloudSummary(_body(limitMin: 'lots'))!.minutes, isNull);
     });
 
-    test('a non-numeric LIMIT drops that side, exactly like a bad USED', () {
-      // SYMMETRIC on purpose since 2026-08-07: a ceiling we could not read
-      // leaves nothing truthful to draw, the same as a spend we could not read.
-      // Two absences, one honest answer — no bar on that end.
-      final CloudSummary s = parseCloudSummary(_body(limitMin: 'lots'))!;
-      expect(s.minutes, isNull);
-      expect(s.tokens, isNotNull, reason: 'the other end was readable');
-    });
-
-    test('BOTH sides unreadable ⇒ no summary at all', () {
-      // An empty rail under two empty labels is a control that answers nothing.
-      expect(parseCloudSummary(_body(usedMin: 'x', usedTokens: 'y')), isNull);
+    test('nothing readable at all ⇒ no summary', () {
+      expect(parseCloudSummary(_body(usedMin: 'x', continuousMinutes: null)), isNull);
     });
   });
 
@@ -147,18 +117,15 @@ void main() {
     test('🔴 an unreadable ceiling does not destroy the gauge, and vice versa',
         () {
       // Two questions, two consumers, two independent failures. An old server
-      // that answers the meters but not this field must still draw a gauge —
+      // that answers the minutes but not this field must still draw a gauge —
       // and a phone that CAN draw a gauge must not conclude it may record
       // without a ceiling.
       final CloudSummary noCeiling = parseCloudSummary(_body(continuousMinutes: null))!;
       expect(noCeiling.minutes, isNotNull);
-      expect(noCeiling.tokens, isNotNull);
 
-      final CloudSummary? noMeters =
-          parseCloudSummary(_body(usedMin: 'x', usedTokens: 'y'));
-      expect(noMeters, isNull,
-          reason: 'the ceiling alone is not a summary — the gauge is what this '
-              'body is fetched for');
+      final CloudSummary noMinutes = parseCloudSummary(_body(usedMin: 'x'))!;
+      expect(noMinutes.minutes, isNull);
+      expect(noMinutes.continuousMinutes, 30);
     });
 
     test('values that cannot describe a usable ceiling read as null', () {
@@ -201,9 +168,8 @@ void main() {
     test('absent: no reset instant, and the gauge is untouched', () {
       final CloudSummary s = parseCloudSummary(_body(period: null))!;
       expect(s.resetsAt, isNull);
-      // The point of the case: an old relay still draws both meters.
+      // The point of the case: an old relay still draws the minutes.
       expect(s.minutes!.used, 12);
-      expect(s.tokens!.limit, 5000000);
     });
 
     test('an unbelievable shape is 「absent」, never a corrected date', () {

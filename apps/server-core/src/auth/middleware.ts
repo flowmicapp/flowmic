@@ -34,6 +34,7 @@ import type { PayerReason } from './metering-principal';
 import { isValidTokenShape } from './token';
 import { verifyJwt, JwtError } from './jwt';
 import { logAuthRefusal } from './refusal-log';
+import { errorPlace } from '../obs/no-text';
 import {
   handshakeClientFacts, type ClientHandshakeLike, type HandshakeClientFacts,
 } from '../socket/handshake-client';
@@ -319,8 +320,14 @@ export function authMiddleware(
     // `kind` is null: at the handshake, a REFUSED token never got far enough
     // for `resolveLocally` to say pc vs mobile.
     const tokenForLog = typeof rawToken === 'string' ? rawToken : null;
-    const refuseWithLog = (code: 'AUTH_TOKEN_INVALID' | 'AUTH_TOKEN_UNVERIFIABLE'): void => {
-      logAuthRefusal({ code, where: 'handshake-token', kind: null, node: nodeId, token: tokenForLog, client });
+    const refuseWithLog = (code: 'AUTH_TOKEN_INVALID' | 'AUTH_TOKEN_UNVERIFIABLE', error?: string): void => {
+      logAuthRefusal({ code, where: 'handshake-token', kind: null, node: nodeId, token: tokenForLog, client, ...(error ? { error } : {}) });
+    };
+    // 🔴 NR-354 — OUR lookup failed, so nothing was learned about the token. A
+    // phone deletes its pairing on AUTH_TOKEN_INVALID and keeps it on this one.
+    const refuseUnchecked = (err: unknown): void => {
+      refuseWithLog('AUTH_TOKEN_UNVERIFIABLE', errorPlace(err));
+      next(new Error('AUTH_TOKEN_UNVERIFIABLE'));
     };
     if (!isValidTokenShape(rawToken)) {
       refuseWithLog('AUTH_TOKEN_INVALID');
@@ -360,7 +367,11 @@ export function authMiddleware(
       if (readThrough.resolveDetailed) {
         void readThrough.resolveDetailed(rawToken).then(
           (outcome) => {
-            if (outcome === 'landed' && resolveLocally(lookup, rawToken, data)) {
+            // The second lookup can fail as well. Thrown out of this callback it
+            // would be nobody's: no `next`, and the handshake never answered.
+            let landed = false;
+            try { landed = outcome === 'landed' && resolveLocally(lookup, rawToken, data); } catch (err) { refuseUnchecked(err); return; }
+            if (landed) {
               next();
               return;
             }
@@ -378,8 +389,10 @@ export function authMiddleware(
         return;
       }
       void readThrough.resolve(rawToken).then(
-        (landed) => {
-          if (landed && resolveLocally(lookup, rawToken, data)) {
+        (said) => {
+          let landed = false;
+          try { landed = said && resolveLocally(lookup, rawToken, data); } catch (err) { refuseUnchecked(err); return; }
+          if (landed) {
             next();
             return;
           }
@@ -392,10 +405,7 @@ export function authMiddleware(
         () => { refuseWithLog('AUTH_TOKEN_INVALID'); next(new Error('AUTH_TOKEN_INVALID')); },
       );
     } catch (err) {
-      refuseWithLog('AUTH_TOKEN_INVALID');
-      const wrapped = new Error('AUTH_TOKEN_INVALID');
-      (wrapped as Error & { cause?: unknown }).cause = err;
-      next(wrapped);
+      refuseUnchecked(err);
     }
   };
 }

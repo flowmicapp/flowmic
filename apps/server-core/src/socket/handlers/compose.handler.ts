@@ -16,6 +16,7 @@
 import type { Server, Socket } from 'socket.io';
 import { safeParseEvent } from '@flowmic/protocol';
 import type { QuotaGuard } from '../../billing/quota-guard';
+import { TRIAL_LIMIT_OF } from '../../billing/trial-compose-gate';
 import type { UsageTracker } from '../../billing/usage-tracker';
 import type { RoomStore } from '../../room/store';
 import type { ComposeOrchestrator } from '../../engine/orchestrator';
@@ -104,8 +105,18 @@ export function registerComposeHandlers(socket: Socket, deps: ComposeHandlerDeps
   // Nothing is re-derived here on purpose: whose allowance this turn spends was
   // decided when the socket was admitted, and asking again would answer a
   // different question with the same words.
+  //
+  // It is called before the frame that ends the turn, so it must not throw: a count
+  // that cannot be written costs us a number, and the speaker would wait for an answer
+  // that never comes. The line has the numbers that were not counted.
   function commitLlmUsage(userId: string, tokensIn: number, tokensOut: number, isByok: boolean): void {
-    usageTracker.recordLlmUsage(userId, { is_byok: isByok }, tokensIn, tokensOut, principalRefOf(socket));
+    try {
+      usageTracker.recordLlmUsage(userId, { is_byok: isByok }, tokensIn, tokensOut, principalRefOf(socket));
+    } catch (err) {
+      log.error('compose: what the model used could not be written down', {
+        user_id: userId, tokens_in: tokensIn, tokens_out: tokensOut, error: errorPlace(err),
+      });
+    }
   }
 
   socket.on('compose:start', async (payload: unknown, ack: unknown) => {
@@ -167,7 +178,20 @@ export function registerComposeHandlers(socket: Socket, deps: ComposeHandlerDeps
     // The phone renders it from its own compose copy table (compose_strings.dart
     // aiErrorCode, the `WEB_EVENT_NOT_ALLOWED` arm); the binding test
     // compose_error_copy_binding_test.dart lists this handler's code literals.
-    if (isIntegratorSession(deps, auth.deviceId ?? '')) {
+    // NR-477 — the two questions before the quota gate read the database outside any catch:
+    // a fault there gave the phone no answer at all. Same words as the gates below.
+    let integrator: boolean;
+    let graceRefusal: ReturnType<VerificationGraceGuard['check']>;
+    try {
+      integrator = isIntegratorSession(deps, auth.deviceId ?? '');
+      graceRefusal = integrator ? null : deps.verificationGrace?.check(auth.userId) ?? null;
+    } catch (err) {
+      const e = errorPayload(err);
+      log.error('compose:start could not be checked', { user_id: auth.userId, error: errorPlace(err) });
+      socket.emit('compose:error', { code: e.error, message: e.message ?? 'the request could not be checked', ...echo });
+      return safeAck(ack, e);
+    }
+    if (integrator) {
       log.warn('compose:start refused — integrator (embedded) rooms never reach a language model', {
         user_id: auth.userId,
         gate: 'integrator_room',
@@ -197,7 +221,6 @@ export function registerComposeHandlers(socket: Socket, deps: ComposeHandlerDeps
     // not told WHY. Making it a real, rendered sentence means minting a
     // protocol error code, which is owner-gated, and belongs with the client
     // half of this card. Registered here rather than left to be discovered.
-    const graceRefusal = deps.verificationGrace?.check(auth.userId) ?? null;
     if (graceRefusal !== null) {
       log.warn('compose:start refused — the unverified grace period has ended for this account', {
         user_id: auth.userId,
@@ -266,8 +289,12 @@ export function registerComposeHandlers(socket: Socket, deps: ComposeHandlerDeps
     if (trial !== null && trial.refusal !== null) {
       log.warn('trial compose refused', { ...trial.refusal });
       const message = `trial limit: ${trial.refusal.rule}`;
-      socket.emit('compose:error', { code: 'QUOTA_EXCEEDED', message, ...echo });
-      return safeAck(ack, { error: 'QUOTA_EXCEEDED', message });
+      // 04 §3.4-b — the one place that sends this field: an account's own limit has the
+      // same code and a sentence of its own on the phone.
+      const limit = TRIAL_LIMIT_OF[trial.refusal.rule];
+      const which = limit === null ? {} : { trial_limit: limit };
+      socket.emit('compose:error', { code: 'QUOTA_EXCEEDED', message, ...which, ...echo });
+      return safeAck(ack, { error: 'QUOTA_EXCEEDED', message, ...which });
     }
 
     // AUD-2 P1 — declared outside the try so the catch block can still read it.
@@ -301,6 +328,7 @@ export function registerComposeHandlers(socket: Socket, deps: ComposeHandlerDeps
         ...declared,
         // 04 §3.4-a — organize + non-blank only; otherwise no key at all.
         ...composeRequestArg(parsed.data),
+        ...(trial !== null ? { trialVisitor: true as const } : {}),
       });
       let output = '';
       for await (const delta of orchestrator.run({

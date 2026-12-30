@@ -20,6 +20,7 @@ import 'support/cloud_summary_fakes.dart';
 import 'support/di.dart';
 import 'support/inset_geometry.dart';
 import 'support/portable_fakes.dart';
+import 'support/real_latin_font.dart';
 import 'support/settings_fakes.dart';
 import 'support/update_fakes.dart';
 
@@ -54,6 +55,7 @@ class PendingFixture implements PendingRecoverySource {
 }
 
 void main() {
+  setUpAll(loadRealLatinFace);
   const AppStrings s = AppStringsZh();
   late ArticleRig rig;
   late AppSettingsController settings;
@@ -105,6 +107,12 @@ void main() {
                 onBack: () {},
                 isCloudInstance: cloud,
               ),
+              // The mode row takes a second line when its words do not fit one
+              // (mode_policy_row.dart), and square letters never fit: 48dp of
+              // this list would answer for the test face, not for a phone.
+              fontFamily: usesRealLatinFace(settings.locale)
+                  ? kRealLatinFamily
+                  : null,
             ),
           );
           await tester.pumpAndSettle();

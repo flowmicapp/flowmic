@@ -5,6 +5,7 @@
 //   node scripts/eval/speech-quality/run-stt.mjs --config hints
 //   node scripts/eval/speech-quality/run-stt.mjs --config ctx --tags jargon --lang en,mixed
 //   node scripts/eval/speech-quality/run-stt.mjs --variants only        # onset/noise files only
+//   node scripts/eval/speech-quality/run-stt.mjs --model stt-rt-v5      # another vendor model on the same files
 //   node scripts/eval/speech-quality/run-stt.mjs --dry-run              # plan + audio minutes, no calls
 //
 // Config variants (--config):
@@ -57,6 +58,8 @@ const size = Number(args.size ?? 150);
 const CHUNK_MS = 200;
 const CHUNK_BYTES = (16000 * 2 * CHUNK_MS) / 1000;
 const concurrency = Number(args.concurrency ?? 4);
+// Without --model the frame carries the product's own default (SONIOX_DEFAULT_MODEL).
+const model = typeof args.model === 'string' ? args.model : undefined;
 const capSec = Number(process.env.FLOWMIC_EVAL_SONIOX_CAP_SEC ?? 1500);
 
 const corpus = loadCorpus();
@@ -181,7 +184,7 @@ async function runJob(job) {
     });
     return ws;
   };
-  const cfg = { id: 'soniox', endpoint, api_key: apiKey, language: langOf(job.item), sample_rate: 16000, ...(ctxString ? { context: ctxString } : {}) };
+  const cfg = { id: 'soniox', endpoint, api_key: apiKey, language: langOf(job.item), sample_rate: 16000, ...(model ? { model } : {}), ...(ctxString ? { context: ctxString } : {}) };
   const engine = new sttCloud.SonioxEngine(cfg, host, { connect });
   let finalEv = null;
   engine.on('final', (ev) => { finalEv = ev; finalEv.at = Date.now(); });
@@ -217,14 +220,14 @@ async function runJob(job) {
   rec.error = errorMsg;
   rec.config_frame = configFrame;
   rec.tokens = tokens;
-  recordUsage({ kind: 'soniox', config, file: job.file, soniox_audio_sec: job.sec });
+  recordUsage({ kind: 'soniox', config, model: model ?? sttCloud.SONIOX_DEFAULT_MODEL, file: job.file, soniox_audio_sec: job.sec });
   return rec;
 }
 
 const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
 mkdirSync(RESULTS_DIR(), { recursive: true });
 const out = resolve(args.out ?? join(RESULTS_DIR(), `stt-${config}-${stamp}.jsonl`));
-writeFileSync(out, JSON.stringify({ meta: { config, endpoint, at: new Date().toISOString(), stt_cloud: sttCloudDir, stt_cloud_head: gitHead(sttCloudDir), server_core_head: scHead, vocab_terms: vocab.length, ctx_chars: ctxString?.length ?? 0, chunk_ms: CHUNK_MS } }) + '\n');
+writeFileSync(out, JSON.stringify({ meta: { config, model: model ?? sttCloud.SONIOX_DEFAULT_MODEL, endpoint, at: new Date().toISOString(), stt_cloud: sttCloudDir, stt_cloud_head: gitHead(sttCloudDir), server_core_head: scHead, vocab_terms: vocab.length, ctx_chars: ctxString?.length ?? 0, chunk_ms: CHUNK_MS } }) + '\n');
 let done = 0;
 await pool(jobs, concurrency, async (job) => {
   const rec = await runJob(job);

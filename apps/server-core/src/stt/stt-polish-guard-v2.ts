@@ -54,9 +54,11 @@ function sameOrderedValues(a: bigint[], b: bigint[]): boolean {
   return a.length === b.length && a.every((value, i) => value === b[i]);
 }
 
-export function checkMeaningPreservedV2(rawText: string, polishedText: string, opts: GuardOpts & { language?: string } = {}): ShadowResult {
+/** `decided`: the verdict of the live check on the same two texts, when the caller has it.
+ *  Without it the whole live check runs a second time, tens of milliseconds for a long text. */
+export function checkMeaningPreservedV2(rawText: string, polishedText: string, opts: GuardOpts & { language?: string } = {}, decided?: GuardResult): ShadowResult {
   const explained = { r1: 0, r2: 0, r3: 0 };
-  const live = checkMeaningPreserved(rawText, polishedText, opts);
+  const live = decided ?? checkMeaningPreserved(rawText, polishedText, opts);
   if (live.ok) return { ...live, explained }; // monotonicity: no stricter decision than v1
   // No negation count is ever explained away, even an adjacent repeated one.
   const originalClosed = closedClassMultiset(rawText), polishedClosed = closedClassMultiset(polishedText);

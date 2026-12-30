@@ -37,7 +37,7 @@ fn linux_capsule_preserves_real_external_focus() {
     let samples: Vec<serde_json::Value> = stdout.lines()
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
         .filter(|value| value.get("phase").is_some()).collect();
-    assert_eq!(samples.len(), 6, "all real capsule lifecycle phases");
+    assert_eq!(samples.len(), 7, "all real capsule lifecycle phases, one per phase of the probe");
     for sample in &samples {
         assert_eq!(sample["backend"], backend);
         assert_eq!(sample["accept_focus"], false, "native capsule accept-focus changed: {sample}");
@@ -52,6 +52,9 @@ fn linux_capsule_preserves_real_external_focus() {
     assert!(expect_visible == "0" || expect_visible == "1");
     if expect_visible == "1" {
         assert!(samples.iter().any(|s| s["phase"] == "second-show" && s["visible"] == true));
+        for shown in samples.iter().filter(|s| s["visible"] == true) {
+            assert_eq!(shown["position"], serde_json::json!([680.0, 12.0]), "the capsule lost its place: {shown}");
+        }
     } else {
         assert!(samples.iter().all(|s| s["visible"] == false), "unsupported ambient capsule must be suppressed");
         let forensic = std::fs::read_to_string(required("FLOWMIC_FORENSIC_PATH")).expect("production refusal trace");

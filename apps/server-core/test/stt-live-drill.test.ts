@@ -323,7 +323,7 @@ describe.skipIf(!LIVE)('🔴 LIVE: Soniox real link + failover drill', () => {
   beforeAll(() => {
     const env = readEnvFile(SONIOX_ENV);
     key = env['FLOWMIC_MANAGED_STT_API_KEY'] ?? '';
-    model = env['FLOWMIC_MANAGED_STT_MODEL'] ?? 'stt-rt-v5';
+    model = env['FLOWMIC_MANAGED_STT_MODEL'] ?? 'stt-rt-v6';
     expect(key.length, 'no key in .local/soniox.env').toBeGreaterThan(10);
     // The private package is not a dependency of server-core (that is what keeps
     // it out of the desktop sidecar), so point the loader at the built artefact —

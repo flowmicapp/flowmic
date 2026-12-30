@@ -70,7 +70,8 @@ const PRIVATE_FINGERPRINTS = [
   'stt-rt.soniox.com',   // the vendor WS endpoint (card §3)
   'SonioxEngine',        // the class
   'TokenAccumulator',    // the §3a accumulator
-  'stt-rt-v5',           // the vendor model id
+  'stt-rt-v6',           // the vendor model id the adapter asks for by default
+  'stt-rt-v5',           // the previous one, still accepted by the vendor until 2027-02-01
 ];
 
 /** Proof we are looking at a real server-core bundle and not an empty string. */

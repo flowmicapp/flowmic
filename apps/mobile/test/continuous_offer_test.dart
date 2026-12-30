@@ -19,14 +19,13 @@ import 'package:flowmic/src/session/instance_probe.dart' show ServerChannel;
 import 'package:flowmic/src/signaling/wire_payloads.dart' show FlowMode;
 import 'package:flutter_test/flutter_test.dart';
 
-/// A summary with both meters and a ceiling — the ordinary paid account.
+/// A summary with minutes and a ceiling — the ordinary paid account.
 CloudSummary _summary({
   double usedMin = 88,
   double limitMin = 900,
   int? cap = 30,
 }) => CloudSummary(
   minutes: CloudMeter(used: usedMin, limit: limitMin),
-  tokens: const CloudMeter(used: 1, limit: 20000000),
   continuousMinutes: cap,
 );
 
@@ -164,7 +163,7 @@ void main() {
       // 0 (「you have none left」 — a claim we do not have) and may not blur the
       // two numbers into one vaguer sentence.
       final ContinuousOffer o = _offer(
-        summary: const CloudSummary(minutes: null, tokens: null, continuousMinutes: 30),
+        summary: const CloudSummary(minutes: null, continuousMinutes: 30),
       );
       expect(o.enabled, isTrue);
       expect(o.capMinutes, 30);

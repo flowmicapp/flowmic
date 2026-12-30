@@ -29,6 +29,8 @@ export type HistoryStatus = 'injected' | 'cached' | 'failed' | 'noted';
  *  free $0 / pro $12 / max $28 per month (pro/max prices re-set by owner
  *  2026-09-23, docs/decisions/2026-09-23-owner-nr89-nr90-unshelve-price-and-
  *  token-caps.md; were $6 / $20).
+ *  ⚠️ CORRECTED 2026-12-28: pro is $6 a month, max $18 a month, no yearly plan
+ *  (docs/decisions/2026-12-28-owner-price-minutes-and-local-recognition-order.md).
  *
  *  🔴 「云端卖便利，永不卖能力」— the tiers may differ ONLY in managed STT
  *  minutes, managed LLM tokens and PC INSTANCE COUNT. Phone count and cloud

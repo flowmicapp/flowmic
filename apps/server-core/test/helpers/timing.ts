@@ -18,3 +18,15 @@ export async function fastestOf(
   }
   return min;
 }
+
+/**
+ * Processor time this process has used, in ms: for work that never waits. Time
+ * in which the machine runs something else does not count, so the same work
+ * reads the same beside a full check (12 tries of the polish cost on a machine
+ * with twice as many tasks as cores, 2026-12-28: 17.5 to 99.4 ms on the clock,
+ * 17.9 to 44.0 of processor time). It never reads less than the work took.
+ */
+export function cpuMs(): number {
+  const { user, system } = process.cpuUsage();
+  return (user + system) / 1000;
+}

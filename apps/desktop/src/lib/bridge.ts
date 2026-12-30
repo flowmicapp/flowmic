@@ -51,10 +51,11 @@ import { UI_NAVIGATE, UI_PREFS_SYNC } from './bridge-channels';
 
 /** Broadcast that a local appearance pref changed so the OTHER window
  *  rehydrates. No-op outside Tauri; an emit failure only delays the other
- *  window until its next launch (the shared store is already correct). */
-export function notifyPrefsChanged(): void {
+ *  window until its next launch (the shared store is already correct).
+ *  Callers use lib/prefs-sync.ts `sharePref`, which sends the value along. */
+export function notifyPrefsChanged(changed: { key: string; value: string; at: number }): void {
   if (!hasTauri()) return;
-  void emit(UI_PREFS_SYNC, {}).catch((e) => console.warn('[flowmic] prefs-sync emit failed', e));
+  void emit(UI_PREFS_SYNC, changed).catch((e) => console.warn('[flowmic] prefs-sync emit failed', e));
 }
 
 /** U6 — mirror the persisted UI locale into the Rust shell (`ui_locale_set`,

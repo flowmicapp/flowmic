@@ -19,7 +19,9 @@ import {
   parseSseStream,
   stripTrailingSlash,
 } from './types';
-import { DialRefusedError, userEndpointFetch } from '../../net/endpoint-dial';
+import { cutOffUsage, trackSent } from './cut-off-usage';
+import { headWithinLimit } from './limit';
+import { DialRefusedError, isUserSupplied, userEndpointFetch } from '../../net/endpoint-dial';
 
 const ANTHROPIC_VERSION = '2023-06-01';
 /** Unknown models and third-party "Anthropic-compatible" proxies: unchanged
@@ -202,37 +204,48 @@ export async function* streamAnthropic(opts: LlmStreamOpts): AsyncGenerator<LlmE
   const url = anthropicMessagesUrl(opts.cfg.endpoint);
   const body = buildBody(opts);
 
+  let full = '';
+  let tokensIn = 0;
+  let tokensOut = 0;
+  let sawUsage = false;
+  let sawSent = false; // `message_start`: what was sent, and a first count of what is written
+  let sawWritten = false; // `message_delta`: what was written, counted at the end
+  const reportedUsage = (): { usage?: LlmUsage } => sawUsage
+    ? { usage: { tokens_in: tokensIn, tokens_out: tokensOut } }
+    : {};
+  // Book 22 §4.6: a call cut off without figures is estimated, except with the user's own key.
+  const cutOff = (): { usage?: LlmUsage } => {
+    if (isUserSupplied(opts.cfg) || (sawSent && sawWritten)) return reportedUsage();
+    const reported = { ...(sawSent ? { tokens_in: tokensIn } : {}), tokens_out: tokensOut };
+    return { usage: cutOffUsage(opts, sawWritten ? '' : full, reported) };
+  };
+
   let res: Response;
+  let call: ReturnType<typeof trackSent<Response>> | undefined;
   try {
     const init: RequestInit = { method: 'POST', headers: buildHeaders(opts.cfg.api_key), body };
     if (opts.signal) init.signal = opts.signal;
-    res = await fetchImpl(url, init);
+    call = trackSent(() => fetchImpl(url, init));
+    res = await headWithinLimit(call.response, opts.signal);
   } catch (err) {
     // NR-15: 「the specified model is unavailable」 is true of a refused address; a timeout is not.
     if (err instanceof DialRefusedError) return void (yield { kind: 'error', code: 'LLM_INVALID_MODEL', message: err.message });
-    yield { kind: 'error', code: 'LLM_TIMEOUT', message: (err as Error)?.message ?? 'fetch failed' };
+    yield { kind: 'error', code: 'LLM_TIMEOUT', message: (err as Error)?.message ?? 'fetch failed', ...(call?.reached() ? cutOff() : {}) };
     return;
   }
 
   if (!res.ok) return void (yield { kind: 'error', ...mapHttpStatus(res.status), status: res.status }); // status: LLM-FALLBACK (types.ts LlmError)
   if (!res.body) return void (yield { kind: 'error', code: 'LLM_TIMEOUT', message: 'response body missing' });
 
-  let full = '';
-  let tokensIn = 0;
-  let tokensOut = 0;
-  let sawUsage = false;
-  const reportedUsage = (): { usage?: LlmUsage } => sawUsage
-    ? { usage: { tokens_in: tokensIn, tokens_out: tokensOut } }
-    : {};
   let served: string | undefined;
   let stopReason: string | null = null;
   let sawMessageStop = false;
   try {
-    for await (const data of parseSseStream(res.body)) {
+    for await (const data of parseSseStream(res.body, opts.signal)) {
       let parsed: AnthropicFrame;
       try { parsed = JSON.parse(data) as AnthropicFrame; } catch { continue; }
       if (parsed.type === 'message_start') {
-        if (parsed.message?.usage) sawUsage = true;
+        if (parsed.message?.usage) sawUsage = sawSent = true;
         tokensIn = parsed.message?.usage?.input_tokens ?? tokensIn;
         tokensOut = parsed.message?.usage?.output_tokens ?? tokensOut;
         const m = parsed.message?.model;
@@ -243,7 +256,7 @@ export async function* streamAnthropic(opts: LlmStreamOpts): AsyncGenerator<LlmE
         full += parsed.delta.text;
         yield { kind: 'delta', text: parsed.delta.text };
       } else if (parsed.type === 'message_delta') {
-        if (parsed.usage) sawUsage = true;
+        if (parsed.usage) sawUsage = sawWritten = true;
         tokensOut = parsed.usage?.output_tokens ?? tokensOut;
         const sr = parsed.delta?.stop_reason;
         if (typeof sr === 'string' && sr.length > 0) stopReason = sr;
@@ -255,14 +268,14 @@ export async function* streamAnthropic(opts: LlmStreamOpts): AsyncGenerator<LlmE
       }
     }
   } catch (err) {
-    yield { kind: 'error', code: 'LLM_TIMEOUT', message: (err as Error)?.message ?? 'stream read failed', ...reportedUsage(), finish_reason: telemetryFinishReason(stopReason) };
+    yield { kind: 'error', code: 'LLM_TIMEOUT', message: (err as Error)?.message ?? 'stream read failed', ...cutOff(), finish_reason: telemetryFinishReason(stopReason) };
     return;
   }
 
   // A body that closes without `message_stop` was cut off in transit — the
   // same partial-success shape as a mid-stream error, so the same loud answer.
   if (!sawMessageStop) {
-    return void (yield { kind: 'error', code: 'LLM_TIMEOUT', message: 'anthropic stream ended before message_stop', ...reportedUsage(), finish_reason: telemetryFinishReason(stopReason) });
+    return void (yield { kind: 'error', code: 'LLM_TIMEOUT', message: 'anthropic stream ended before message_stop', ...cutOff(), finish_reason: telemetryFinishReason(stopReason) });
   }
   if (stopReason !== null && !COMPLETE_STOP_REASONS.has(stopReason)) {
     return void (yield { kind: 'error', ...incompleteStop(stopReason), ...reportedUsage(), finish_reason: telemetryFinishReason(stopReason) });

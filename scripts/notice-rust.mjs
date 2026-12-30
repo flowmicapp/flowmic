@@ -12,6 +12,9 @@ const TARGETS = {
   'linux-x64': 'x86_64-unknown-linux-gnu',
 };
 const FEATURES = 'app,tauri/custom-protocol'; // tauri build --features app
+// Published crates we compile from a patched copy in apps/desktop/src-tauri/vendor
+// (`[patch.crates-io]` in its Cargo.toml). Licence and attribution stay the release's.
+const PATCHED_COPIES = new Set(['rust_socketio@0.6.0']);
 const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const normalize = (text) => text.replace(/\r\n?/g, '\n').replace(/[ \t]+$/gm, '').trim();
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -34,7 +37,7 @@ export function releasePackages(metadata, tree) {
     const pkg = packages.get(key);
     if (!pkg) throw new Error(`Cargo metadata missing ${key}`);
     if (pkg.id === metadata.resolve.root) continue;
-    if (!pkg.source?.startsWith('registry+')) {
+    if (!pkg.source?.startsWith('registry+') && !(pkg.source === null && PATCHED_COPIES.has(key))) {
       throw new Error(`Review non-registry dependency before adding its licenses: ${key}`);
     }
     selected.set(key, pkg);

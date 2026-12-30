@@ -585,6 +585,7 @@ pub(in crate::socket) fn mint_row(
 ///   · `entry_kind` — R6 T-4. `entry_type` is not on the frozen history wire shape, so
 ///     this PC's own knowledge of what it pasted is the only honest source for the image
 ///     chip.
+///   · `to_other_computer` — NR-424, see [`mark_other_computer`].
 pub(in crate::socket) fn forward_verdict(
     sink: &Option<BridgeSink>,
     channel: Channel,
@@ -599,7 +600,21 @@ pub(in crate::socket) fn forward_verdict(
             map.insert("entry_kind".into(), Value::from("image"));
         }
     }
+    mark_other_computer(&mut forwarded);
     bridge::forward(sink, bridge::channel::INJECT_RESULT, forwarded);
+}
+
+/// NR-424: the text went into a window that shows another computer (RustDesk, a VNC viewer), so
+/// this PC's own screens say that it was sent there, and not that it was injected. Only on the
+/// copy for our own window: `InjectResultSchema` has no such key. Contract: docs/rebuild/15 §0.
+pub(in crate::socket) fn mark_other_computer(result: &mut Value) {
+    let ok = result.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    let target = |key: &str| result.get("inject_target").and_then(|t| t.get(key)).and_then(Value::as_str).unwrap_or("");
+    if ok && crate::inject::typed_text::goes_to_another_computer(target("process_name"), target("window_title")) {
+        if let Some(map) = result.as_object_mut() {
+            map.insert("to_other_computer".into(), Value::from(true));
+        }
+    }
 }
 
 #[cfg(test)]

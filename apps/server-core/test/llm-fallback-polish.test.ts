@@ -44,7 +44,11 @@ describe('switch triggers (each answered by the fallback)', () => {
       expect(r.text).toBe(GOOD);
       expect(polishWireSignal(r)).toEqual({ polish: 'applied' });
       expect(r.route).toEqual({ model: 'gemini-3.5-flash-lite', fallback: true, cause: 'main_error' });
-      expect(r.usage).toEqual({ tokensIn: 10, tokensOut: 5 });
+      // The fallback's own figures; the call that broke off had reached the main model, so
+      // what was sent to it is estimated and added (book 22 §4.6). A refusal counts nothing.
+      const { tokensIn, tokensOut } = r.usage!;
+      expect([tokensIn > 10, tokensOut]).toEqual([reply.kind === 'destroy', 5]);
+      if (reply.kind !== 'destroy') expect(tokensIn).toBe(10);
       expect(warned('switching this request to the fallback model')).toBe(true);
     });
   }

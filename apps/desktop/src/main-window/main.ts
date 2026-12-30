@@ -15,7 +15,8 @@ import { installErrorBoundary } from '../lib/error-boundary';
 import { localKv } from '../lib/storage';
 import { getLocale, hydrateLocale, wireLocaleStore } from '../lib/strings/locale';
 import { hydrateTheme, initTheme, matchMediaThemeSource } from '../lib/theme';
-import { onChannel, reportSelfFocus, reportUiLocale, UI_PREFS_SYNC } from '../lib/bridge';
+import { reportSelfFocus, reportUiLocale } from '../lib/bridge';
+import { onPrefsChanged } from '../lib/prefs-sync';
 import { wireSelfFocusReporter } from '../lib/self-focus';
 
 wireLocaleStore(localKv);
@@ -27,7 +28,7 @@ hydrateLocale();
 // exists (created hidden), so one reporter is enough.
 reportUiLocale(getLocale());
 initTheme({ kv: localKv, system: matchMediaThemeSource(), root: document.documentElement });
-void onChannel(UI_PREFS_SYNC, () => {
+void onPrefsChanged(() => {
   hydrateLocale();
   hydrateTheme();
   reportUiLocale(getLocale());

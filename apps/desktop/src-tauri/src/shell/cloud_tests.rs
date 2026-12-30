@@ -199,7 +199,7 @@ fn r6_a5_same_account_renewal_clears_refused_handshake_slot() {
         );
         std::thread::spawn(move || {
             handle_auth_failure_in(
-                (&code, authority, Some("jwt-1")),
+                (&code, authority, Some("jwt-1"), false),
                 |apply| apply(&mut cfg_h.lock().unwrap()),
                 || {
                     wd_h.fetch_add(1, Ordering::SeqCst);
@@ -280,7 +280,7 @@ fn r6_a5_same_account_renewal_clears_refused_handshake_slot() {
         assert!(ok);
     }
     handle_auth_failure_in(
-        ("AUTH_TOKEN_INVALID", RefusalAuthority::DevicePageVerb, Some("jwt-1")),
+        ("AUTH_TOKEN_INVALID", RefusalAuthority::DevicePageVerb, Some("jwt-1"), false),
         |apply| apply(&mut cfg.lock().unwrap()),
         || {
             withdraws.fetch_add(1, Ordering::SeqCst);
@@ -301,7 +301,7 @@ fn r6_a5_same_account_renewal_clears_refused_handshake_slot() {
     assert!(sessions.lock().unwrap().cloud.is_some(), "verb refusal on stale key must leave slot intact");
 
     handle_auth_failure_in(
-        ("AUTH_TOKEN_EXPIRED", RefusalAuthority::IdentityHandshake, Some("jwt-2")),
+        ("AUTH_TOKEN_EXPIRED", RefusalAuthority::IdentityHandshake, Some("jwt-2"), false),
         |apply| apply(&mut cfg.lock().unwrap()),
         || {
             withdraws.fetch_add(1, Ordering::SeqCst);
@@ -421,5 +421,81 @@ fn r11_cloud_migrate_endpoint_noop_never_blocks_on_slow_disk_save_and_migrates_l
     assert_eq!(migrated.to, "https://relay.example");
     assert_eq!(state.snapshot().endpoint, "https://relay.example");
     assert!(path.exists(), "migration must persist config to disk");
+    let _ = std::fs::remove_file(&path);
+}
+
+/// NR-377, on a real session: this PC still holds the device token of the account it was signed in
+/// to before, and the nearest node only reads. Afterwards the next dial must be allowed, and it
+/// must be one that goes to the node that registers.
+#[test]
+fn a_second_account_is_not_stopped_by_a_node_that_cannot_register() {
+    use super::super::channel_session::drop_off_main_tests::{test_socket_config, StubAckRelay};
+    use super::super::sidecar_ctl::{plan_cloud_reconcile, registration_due, CloudSlotSnapshot, ReconcileStep};
+    use super::handle_auth_failure_in;
+    use crate::socket::channel::{Channel, CloudConfig, CloudReadiness};
+    use crate::socket::Credentials;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    let run = |token: Option<&str>| {
+        let relay = StubAckRelay::start_with_register_error("NODE_IS_REPLICA");
+        let adm = super::super::Sessions::new(Channel::Lan).admission.clone();
+        let mut sock_cfg = test_socket_config(&relay.url, Channel::Cloud, adm);
+        let creds_path = sock_cfg.credentials_path.clone();
+        let mut creds = Credentials::fresh("two accounts");
+        creds.token = token.map(str::to_string);
+        creds.save(&creds_path).unwrap();
+        let to_register = registration_due(&creds_path);
+        assert_eq!(to_register, token.is_none());
+        let cfg = Arc::new(Mutex::new(CloudConfig::default()));
+        cfg.lock().unwrap().set_key("jwt-b", "https://relay.example");
+        let (told, answers) = std::sync::mpsc::channel();
+        let cfg_h = cfg.clone();
+        sock_cfg.auth_failure = Some(Arc::new(move |code, authority| {
+            let told = told.clone();
+            handle_auth_failure_in(
+                (code, authority, Some("jwt-b"), to_register),
+                |apply| apply(&mut cfg_h.lock().unwrap()),
+                || panic!("the account is good"),
+                || (),
+                || _ = told.send(()),
+                || (),
+            );
+        }));
+        let session = crate::socket::connect(sock_cfg).unwrap();
+        answers.recv_timeout(Duration::from_secs(20)).expect("the slot is emptied and reconciled");
+        drop(session);
+        let cfg = cfg.lock().unwrap().clone();
+        (cfg, registration_due(&creds_path))
+    };
+
+    let (cfg, next_registers) = run(Some("token of the other account"));
+    assert!(next_registers, "the foreign token is gone, so the next dial goes to the node that registers");
+    assert_eq!(cfg.readiness(0), CloudReadiness::Ready);
+    assert_eq!(
+        plan_cloud_reconcile(&cfg, 0, false, false, &CloudSlotSnapshot::default()),
+        ReconcileStep::EnsureRedial
+    );
+
+    // The dial that already went there to register: said on the card as before, no endless dialing.
+    let (cfg, _) = run(None);
+    assert_eq!(cfg.readiness(0), CloudReadiness::Rejected("NODE_IS_REPLICA".into()));
+    assert_eq!(plan_cloud_reconcile(&cfg, 0, false, false, &CloudSlotSnapshot::default()), ReconcileStep::Keep);
+}
+
+/// A PC that is stuck today must come back with the update; another refusal stays.
+#[test]
+fn a_stored_refusal_by_a_node_that_cannot_register_does_not_outlive_a_restart() {
+    use crate::socket::channel::CloudConfig;
+    let path = std::env::temp_dir().join(format!("nr377-cloud-{}.bin", std::process::id()));
+    for (stored, read) in [("NODE_IS_REPLICA", None), ("PCS_LIMIT_EXCEEDED", Some("PCS_LIMIT_EXCEEDED"))] {
+        let mut cfg = CloudConfig::default();
+        cfg.set_key("jwt-b", "https://relay.example");
+        cfg.auth_error = Some(stored.into());
+        cfg.save(&path).unwrap();
+        let loaded = CloudConfig::load(&path);
+        assert_eq!(loaded.auth_error.as_deref(), read);
+        assert_eq!(loaded.jwt.as_deref(), Some("jwt-b"));
+    }
     let _ = std::fs::remove_file(&path);
 }

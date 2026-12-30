@@ -34,10 +34,17 @@ import '../audio/audio_capture.dart' show CapturedChunk;
 import '../audio/continuous_away.dart' show ContinuousAwayReturn;
 import '../audio/recovery_attempt_ledger.dart'
     show AttemptRoute, RecoveryAttemptLedger;
-import '../audio/retained_audio_manifest.dart' show AudioJournalFormat;
-import 'recovery_identity.dart' show RecoverySampleRange;
+import '../audio/local_stop_reasons.dart'
+    show kLineLostStopReasons, kLocalStopReasonReleasedLineLostWaiting;
+import '../audio/retained_audio_manifest.dart'
+    show AudioJournalFormat, kLiveSettlePendingGraceMs;
+import 'recovery_identity.dart'
+    show RecoverySampleRange, kConfigSnapshotWordsOnRows;
 import '../audio/retained_audio_spill.dart'
-    show LiveAudioAttempt, RetainedAudioOwedAfterStop, RetainedAudioSpill;
+    show
+        LiveAudioAttempt,
+        RetainedAudioOwedAfterStop,
+        RetainedAudioSpill;
 import '../audio/retained_audio_store.dart' show RetainedAudioNotice;
 import '../destination/destination_controller.dart';
 import '../diag/diag_log.dart';
@@ -248,6 +255,7 @@ class ChatController extends ChangeNotifier
 
   /// D-1c — the capture-ended edge; body in chat_link_watch.dart.
   void _onCaptureStopped() => _stopHeldLadderRouted(this);
+  void _onAuthValidChanged() => _giveUpOnRefusedPairing(this); // NR-354
   // NR-213 — a class member so add/removeListener see ONE tear-off (an
   // extension method's tear-off is not that); body in chat_ptt_lifecycle.dart.
   void _onContinuousAwayReturn() => _continuousAwayReturned();

@@ -21,6 +21,7 @@
 // words around a negation can be refused; a smoothing that drops a clause the
 // filler lists do not know is refused. Under smooth both fall back to one
 // strict attempt (stt-polish.ts).
+import { beforeSpaces, justBefore, runStart } from './stt-guard-look-back';
 import { CLOSED_CLASS_ADDED } from './stt-polish-guard-terms';
 import { foldYo, lemmaClasses, lemmaCount } from './stt-polish-guard-lemmas';
 import { isLatinContentWord } from './stt-polish-guard-content';
@@ -39,6 +40,7 @@ const SPLIT_BEFORE: Readonly<Record<string, string>> = {
 const KO_CLAUSE_END = /(?:고|며|지만|는데|면서|니까|어서|아서|으면|면|도록)$/u;
 
 function clauses(text: string, lang: string): string[] {
+  let opening: RegExp | undefined;
   const parts = foldYo(text).split(/[,;:.!?…、，。；：！？\n]+/u);
   const out: string[] = [];
   for (const p of parts) {
@@ -55,7 +57,7 @@ function clauses(text: string, lang: string): string[] {
     // ML-1 review F5: French elided qu' (qu'il, qu'on) opens a clause too; the
     // letter after the apostrophe belongs to the next word.
     const elided = lang === 'fr' ? "|qu['’]" : '';
-    if (before) out.push(...p.split(new RegExp(`(?<![\\p{L}])(?=(?:${before})(?![\\p{L}])${elided})`, 'iu')));
+    if (before) out.push(...p.split(opening ??= new RegExp(`(?<![\\p{L}])(?=(?:${before})(?![\\p{L}])${elided})`, 'iu')));
     else out.push(p);
   }
   return out.map((c) => c.trim()).filter((c) => c.length > 0);
@@ -111,22 +113,50 @@ function negations(clause: string, lang: string): number {
 interface Clause { neg: number; words: Set<string> }
 
 function read(text: string, lang: string): Clause[] {
-  return clauses(text, lang).map((c) => ({ neg: negations(c, lang), words: content(c, lang) }));
+  const known = new Map<string, Clause>();
+  return clauses(text, lang).map((c) => {
+    let clause = known.get(c);
+    if (clause === undefined) { clause = { neg: negations(c, lang), words: content(c, lang) }; known.set(c, clause); }
+    return clause;
+  });
 }
 
 /** A clause of `from` whose negations are not in the `to` clause it best
  *  matches by content. */
 function negationLeft(from: readonly Clause[], to: readonly Clause[]): boolean {
+  // Read by word, not every clause against every clause: a text of 40,000
+  // characters can be ten thousand short clauses. Clauses with the same words
+  // answer as one, the one with the most negations.
+  const alike = new Map<string, number>();
+  const neg: number[] = [];
+  const holding = new Map<string, number[]>();
+  for (const d of to) {
+    const key = [...d.words].join(' ');
+    const seen = alike.get(key);
+    if (seen !== undefined) { neg[seen] = Math.max(neg[seen]!, d.neg); continue; }
+    const k = neg.length;
+    alike.set(key, k);
+    neg.push(d.neg);
+    for (const w of d.words) { const l = holding.get(w); if (l === undefined) holding.set(w, [k]); else l.push(k); }
+  }
+  const shared = new Int32Array(neg.length);
+  const kept = new Map<string, number>();
   for (const c of from) {
     if (c.neg === 0 || c.words.size === 0) continue;
-    let best = 0;
-    let bestNeg = -1;
-    for (const d of to) {
-      let shared = 0;
-      for (const w of c.words) if (d.words.has(w)) shared += 1;
-      if (shared > best || (shared === best && shared > 0 && d.neg > bestNeg)) { best = shared; bestNeg = d.neg; }
+    const key = [...c.words].join(' ');
+    let bestNeg = kept.get(key);
+    if (bestNeg === undefined) {
+      shared.fill(0);
+      for (const w of c.words) for (const k of holding.get(w) ?? []) shared[k]! += 1;
+      let best = 0;
+      bestNeg = Infinity; // no clause shares a word with it: nothing to say
+      for (let k = 0; k < shared.length; k++) {
+        const n = shared[k]!;
+        if (n > best) { best = n; bestNeg = neg[k]!; } else if (n === best && n > 0 && neg[k]! > bestNeg) bestNeg = neg[k]!;
+      }
+      kept.set(key, bestNeg);
     }
-    if (best > 0 && bestNeg < c.neg) return true;
+    if (bestNeg < c.neg) return true;
   }
   return false;
 }
@@ -158,8 +188,9 @@ const T_V: Readonly<Record<string, readonly [RegExp, RegExp]>> = {
   fr: [/(?<![\p{L}])(?:tu|toi|te|ton|ta|tes)(?![\p{L}])|(?<![\p{L}])t['’](?=\p{L})/giu, /(?<![\p{L}])(?:vous|votre|vos)(?![\p{L}])/giu],
   es: [/(?<![\p{L}])(?:tú|ti|te|contigo|tu|tus|vos|vosotros|vosotras)(?![\p{L}])/giu, /(?<![\p{L}])(?:usted|ustedes|ud|uds|vd|vds)(?![\p{L}])/giu],
   de: [/(?<![\p{L}])(?:du|dich|dir|dein|deine|deinen|deinem|deiner|deines|euch|euer|eure|euren|eurem|eurer|eures)(?![\p{L}])/giu, /(?<![\p{L}])(?:Sie|Ihnen|Ihr|Ihre|Ihren|Ihrem|Ihrer|Ihres)(?![\p{L}])/gu],
-  ru: [/(?<![\p{L}])(?:ты|тебя|тебе|тобой|тобою|тво[йяеи]\p{L}*)(?![\p{L}])|\p{L}{2,}(?:ешь|ишь)(?![\p{L}])/giu,
-    /(?<![\p{L}])(?:вы|вас|вам|вами|ваш\p{L}*|можете|хотите|сможете|будете|знаете|скажите|подскажите|посмотрите|пришлите|напишите|перезвоните|дайте)(?![\p{L}])|\p{L}{2,}(?:ьте|йте)(?![\p{L}])/giu],
+  // An ending is looked for once per word, not once per letter of it.
+  ru: [/(?<![\p{L}])(?:ты|тебя|тебе|тобой|тобою|тво[йяеи]\p{L}*)(?![\p{L}])|(?<!\p{L})\p{L}{2,}(?:ешь|ишь)(?![\p{L}])/giu,
+    /(?<![\p{L}])(?:вы|вас|вам|вами|ваш\p{L}*|можете|хотите|сможете|будете|знаете|скажите|подскажите|посмотрите|пришлите|напишите|перезвоните|дайте)(?![\p{L}])|(?<!\p{L})\p{L}{2,}(?:ьте|йте)(?![\p{L}])/giu],
 };
 
 /** German Sie / Ihr at a sentence start may be "she" / "her": only mid-sentence counts. */
@@ -167,7 +198,7 @@ function count(re: RegExp, text: string, lang: string, formal: boolean): number 
   let n = 0;
   for (const m of foldYo(text).matchAll(re)) {
     if (lang === 'de' && formal) {
-      const before = text.slice(0, m.index).trimEnd();
+      const before = justBefore(text, m.index).trimEnd();
       if (before.length === 0 || /[.!?:;"„«»]$/u.test(before)) continue;
     }
     n += 1;
@@ -188,9 +219,16 @@ function endings(text: string, lang: string): { polite: boolean; plain: boolean 
   // (stt-polish-guard-dictation-words.ts); this reading keeps its own right
   // boundary.
   const cmd = new RegExp(lang === 'ja'
-    ? `\\s*(?:${sentenceEndCommandSource('ja')!})\\s*(?=[\\s。、.!?！？]|$)`
-    : `\\s*(?:${sentenceEndCommandSource('ko')!})(?![\\p{L}])`, 'gu');
-  for (const s of text.replace(cmd, '。').split(/(?<=[.!?。！？\n])/u).map((x) => x.replace(/[\p{P}\s]+$/u, '').trim())) {
+    ? `(?:${sentenceEndCommandSource('ja')!})\\s*(?=[\\s。、.!?！？]|$)`
+    : `(?:${sentenceEndCommandSource('ko')!})(?![\\p{L}])`, 'gu');
+  let marked = '';
+  let done = 0;
+  for (const m of text.matchAll(cmd)) {
+    marked += `${text.slice(done, Math.max(done, beforeSpaces(text, m.index)))}。`; // the spaces before the command go with it
+    done = m.index + m[0].length;
+  }
+  marked += text.slice(done);
+  for (const s of marked.split(/(?<=[.!?。！？\n])/u).map((x) => x.slice(0, runStart(x, x.length, /[\p{P}\s]/u)).trim())) {
     const letters = [...s].filter((c) => /\p{L}/u.test(c)).length;
     if (letters < 3) continue;
     if ((lang === 'ja' ? JA_POLITE : KO_POLITE).test(s)) out.polite = true;

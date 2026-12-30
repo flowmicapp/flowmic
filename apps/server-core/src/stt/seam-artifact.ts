@@ -67,6 +67,24 @@ export function stripOpenSeam(text: string): { text: string; open: boolean } {
   return { text: stripped + tail, open: true };
 }
 
+/** The name of a mark, said aloud, at the end of a Chinese or Japanese row. `trailingDictatedCommand` cannot see it there:
+ *  the guard has no Chinese table, and its まる needs a boundary before it. 「始まる。」 matches too and keeps its stop. */
+const SPOKEN_MARK_NAME = /(?:[句逗问問叹嘆顿頓冒分][号號]|破折[号號]|省略[号號]|句[点點]|まる|マル|丸)$/u;
+
+/**
+ * Card V6-SEAM — `stt-rt-v6` closes a phrase we cut in the middle with a plain full stop where v5 wrote a dash; the
+ * adapter says when that stop is only our cut (`FinalResult.closing_stop_doubted`). Takes off exactly one
+ * 「.」/「。」, never a second mark, never a dot that belongs to a word ({@link dotBelongsToWord}), never the one after a
+ * dictated mark ({@link SPOKEN_MARK_NAME}; the other languages through {@link repairRowEnd}); whitespace stays.
+ */
+function stripDoubtedStop(text: string, language: string): { text: string; open: boolean } {
+  const end = text.trimEnd().length;
+  const body = text.slice(0, end);
+  if (!/(?:^|[^.。!?！？…\s])[.。]$/u.test(body) || dotBelongsToWord(body, language)) return { text, open: false };
+  const stripped = body.slice(0, -1);
+  return stripped.trim() === '' || SPOKEN_MARK_NAME.test(stripped) ? { text, open: false } : { text: stripped + text.slice(end), open: true };
+}
+
 // Closed function-word lists, keyed by primary language subtag. Lower-case forms; ’ is read as '.
 // ⚠️ Deliberately absent: English I / I'm / I'll / I've / I'd (always capital), May and Will
 // (a month and a name), Per (a name); German Sie / Ihr / Ihnen (formal address, capital by rule)
@@ -197,9 +215,9 @@ export function keepOpenEnd(input: string, output: string, openEnd: boolean, lan
  * cut, `{}` otherwise (absent, never false — the question was not asked). Pure: the hang-up row
  * cut logs before it emits, so it asks with the same text the emit will repair.
  */
-export function seamOpenLogField(text: string, reason: SegmentCutReason, flushCloses: boolean, language: string): { seam_open?: boolean } {
+export function seamOpenLogField(text: string, reason: SegmentCutReason, flushCloses: boolean, language: string, stopDoubted = false): { seam_open?: boolean } {
   if (!flushCloses || !isMidSpeechRowCut(reason)) return {};
-  return { seam_open: repairRowEnd(seamText(text, reason), language).open };
+  return { seam_open: repairRowEnd(seamText(text, reason), language, stopDoubted).open };
 }
 
 /** Scripts written without spaces (Han, kana), CJK punctuation (U+3000–303F) and full-width forms
@@ -220,9 +238,11 @@ export function joinSafeEnd(text: string): boolean {
  * What a mid-speech row cut does with the row's end. `open`: the vendor's 「not finished」 mark is there
  * and is not after a dictated command — the cut landed mid-phrase (what `stt.cut` logs). `stripped`: the
  * mark was taken off, which also needs {@link joinSafeEnd}. `text`: the row as it leaves.
+ * `stopDoubted`: the vendor is unsure of the full stop this row ends on ({@link stripDoubtedStop}).
  */
-export function repairRowEnd(text: string, language: string): { text: string; open: boolean; stripped: boolean } {
-  const r = stripOpenSeam(text);
+export function repairRowEnd(text: string, language: string, stopDoubted = false): { text: string; open: boolean; stripped: boolean } {
+  let r = stripOpenSeam(text);
+  if (!r.open && stopDoubted) r = stripDoubtedStop(text, language);
   if (!r.open || trailingDictatedCommand(text, language) !== null) return { text, open: false, stripped: false };
   return joinSafeEnd(r.text) ? { text: r.text, open: true, stripped: true } : { text, open: true, stripped: false };
 }
@@ -254,10 +274,10 @@ export class OpenSeamCarry {
 
   /** A row's text as it leaves at a row cut: `seamText`, then (flush-closing engines, mid-speech
    *  cuts) the open-mark strip; remembers whether the next row continues an open phrase. */
-  cutRow(text: string, reason: SegmentCutReason, flushCloses: boolean, language: string, segmentIdx: number): string {
+  cutRow(text: string, reason: SegmentCutReason, flushCloses: boolean, language: string, segmentIdx: number, stopDoubted = false): string {
     const seamed = seamText(text, reason);
     if (!flushCloses || !isMidSpeechRowCut(reason)) { this.openIdx = null; this.lastCutOpen = null; this.lastCutStripped = false; return seamed; }
-    const r = repairRowEnd(seamed, language);
+    const r = repairRowEnd(seamed, language, stopDoubted);
     this.lastCutOpen = r.open; this.lastCutStripped = r.stripped;
     if (seamed.trim() !== '') this.openIdx = r.stripped ? segmentIdx : null; // an empty row leaves an open phrase open; a kept mark is not continued
     return r.text;
@@ -266,10 +286,10 @@ export class OpenSeamCarry {
   /** Review P5 / F2 — a row SEAM-2 leaves alone (a long recording, a recovery leg): today's `seamText`, and an
    *  open phrase before it is not carried past it. Review F1: the cut is still MEASURED — `logField` says whether
    *  it landed mid-phrase, exactly as {@link cutRow} would, with nothing stripped. */
-  untouchedRow(text: string, reason: SegmentCutReason, flushCloses: boolean, language: string): string {
+  untouchedRow(text: string, reason: SegmentCutReason, flushCloses: boolean, language: string, stopDoubted = false): string {
     const seamed = seamText(text, reason);
     if (text.trim() !== '') this.openIdx = null;
-    this.lastCutOpen = flushCloses && isMidSpeechRowCut(reason) ? repairRowEnd(seamed, language).open : null;
+    this.lastCutOpen = flushCloses && isMidSpeechRowCut(reason) ? repairRowEnd(seamed, language, stopDoubted).open : null;
     this.lastCutStripped = false;
     return seamed;
   }

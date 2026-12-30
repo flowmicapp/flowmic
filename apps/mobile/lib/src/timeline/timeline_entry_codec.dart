@@ -91,6 +91,8 @@ Map<String, Object?> timelineEntryToJson(TimelineEntry e) =>
   if (e.utteranceId != null) 'utterance_id': e.utteranceId,
   // NR-137 — same deal: absent on every row that is not a re-transcription.
   if (e.retranscribedFrom != null) 'retranscribed_from': e.retranscribedFrom,
+  // NR-362 — same deal: absent unless true.
+  if (e.keptUnsent) 'kept_unsent': true,
   // Device-local payload key; SQLite stores this JSON as-is (no schema migrate).
   'failure_reason': e.failureReason,
   // N2, same deal: the sqlite row is one JSON `payload` column, so a new
@@ -196,6 +198,7 @@ TimelineEntry? timelineEntryFromJson(Map<String, Object?> j) {
             (j['retranscribed_from'] as String).isNotEmpty
         ? j['retranscribed_from'] as String
         : null,
+    keptUnsent: j['kept_unsent'] == true,
     // Absent on every row written before REQ-12-13 → null, which is the truth:
     // those rows are not keypresses.
     controlKind:

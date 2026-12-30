@@ -125,7 +125,7 @@ const KNOWN_SENTENCES: readonly RegExp[] = [
   /^The recording ended with captured voice that no engine received \(no engine leg was open to take it\)$/,
   new RegExp(`^(?:No STT engine configured for language|The platform STT pool had no route for language|The selected STT engine cannot recognise language) ${LANGUAGE}$`),
   // `audio:start refused`
-  /^(?:audio:start from a socket with no mobile identity|invalid audio:start payload|(?:stt|llm) quota exceeded \(used [\d.]+\/[\d.]+\))$/,
+  /^(?:audio:start from a socket with no mobile identity|invalid audio:start payload|(?:stt|llm|llm input) quota exceeded \(used [\d.]+\/[\d.]+\))$/,
 ];
 
 const CLOSING_DIAL = 'The recording ended with captured voice that no engine received (the closing dial failed: ';

@@ -89,10 +89,40 @@ export const CODING_DEFAULT_TERMS: readonly string[] = [
  *  sent, so keeping it would be dead data). */
 export const CODING_DEFAULT_TERMS_CAP = 150;
 
+/** How much of the list an English session may be sent: its first 50 entries.
+ *  They follow the user's own terms, and the two together still stop at
+ *  {@link CODING_DEFAULT_TERMS_CAP}.
+ *  Soniox bills the vocabulary as input text on every request, and on English
+ *  the first 50 entries do as much as all 150 (owner, 2026-12-26).
+ *
+ *  Measured 2026-12-26 on stt-rt-v6, English, two or three runs each:
+ *
+ *  |                               | no list | 50 terms   | 150 terms  |
+ *  | 29 jargon items, edits        | 20      | 12, 12, 9  | 10, 9, 10  |
+ *  | 27 ordinary items, edits      | 9       | 6, 6, 6    | 6, 6, 6    |
+ *  | 40 dictation items, edits     | 45      | 40, 40     | 39, 40     |
+ *  | input text billed per request | 0       | 230 tokens | 595 tokens |
+ *
+ *  Not proven: the terms past the 50th were spoken only 10 times in that
+ *  speech (9 right at 50, 10 right at 150), so an English speaker who says many
+ *  of the rarer names may see more of them misspelled. */
+export const CODING_DEFAULT_TERMS_ENGLISH = 50;
+
+/** The part of [terms] a session may be sent, by its language. English only by
+ *  its own tag (`en`, `en-US`): somebody mixing Chinese and English runs a
+ *  Chinese session, and 50 did not help that speech (table above). No language, or one we do not know ⇒ the full list. */
+export function defaultTermsForLanguage(terms: readonly string[], language: string | undefined): readonly string[] {
+  const base = language?.trim().toLowerCase().split(/[-_]/u)[0];
+  return base === 'en' ? terms.slice(0, CODING_DEFAULT_TERMS_ENGLISH) : terms;
+}
+
 /** NR-245: the category default list, or none. The ONE gate both the
  *  recognizer's context (stt/engine-factory.ts sonioxDefaultTermsFor) and the
  *  polish guard's known terms (stt-polish-guard.ts) read: only a code editor
- *  or terminal gets the coding vocabulary. */
+ *  or terminal gets the coding vocabulary. This is the whole list in every
+ *  language: {@link defaultTermsForLanguage} limits what is sent to the recognizer
+ *  and is the factory's to apply; the guard asks which words are real terms, and
+ *  that answer costs nothing to keep complete. */
 export function categoryDefaultTerms(category: AppCategory | undefined): readonly string[] {
   return category === 'coding' ? CODING_DEFAULT_TERMS : [];
 }
