@@ -56,7 +56,8 @@ const addon = (): SherpaModule => ({
   OfflineRecognizer: class {
     static async createAsync(cfg: unknown): Promise<never> {
       if (failNextLoad) { failNextLoad = false; throw new Error('bad weights'); }
-      const from = /models-\d+\/[\w.-]+/.exec(JSON.stringify(cfg))![0];
+      // Windows joins file paths with "\", which JSON.stringify writes twice.
+      const from = /models-\d+[\\/]+[\w.-]+/.exec(JSON.stringify(cfg))![0].replace(/[\\/]+/g, '/');
       if (broken.has(`/${from}`)) throw new Error('std::bad_alloc');
       loads.push(from);
       return {} as never;

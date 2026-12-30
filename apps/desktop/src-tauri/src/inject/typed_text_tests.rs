@@ -303,7 +303,9 @@ fn a_box_that_stops_answering_is_no_success() {
         asked += 1;
         if asked < 5 { None } else { plain() }
     };
-    assert!(type_and_look(&desk.client(), LUNCH, None, (0, Kind::Other), &mut late, QUICK, soon()).is_ok());
+    // Longer than QUICK's, which a slow machine can spend on the five reads alone.
+    let waits = Waits { first: Duration::from_secs(2), ..QUICK };
+    assert!(type_and_look(&desk.client(), LUNCH, None, (0, Kind::Other), &mut late, waits, soon()).is_ok());
     assert_eq!(desk.text(), LUNCH);
 }
 
